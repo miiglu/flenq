@@ -1,0 +1,25 @@
+// Flenq shared — the type-level domain contract consumed by the editor,
+// interpreter, connectors, and API (see packages/shared README).
+
+// Block declaration schema (n8n baseline §1–2)
+export * from "./block/block";
+
+// Condition / IF grammar + evaluator (n8n baseline §3)
+export * from "./conditions/schema";
+export * from "./conditions/evaluator";
+
+// Conversation Message model (Langflow baseline §C2)
+export * from "./message/message";
+
+// Flow graph + binding resolution
+export * from "./flow/graph";
+export * from "./flow/bindings";
+
+// Core enums (channels, AI providers, groups)
+export * from "./enums";
+
+// Built-in block catalog
+export * from "./catalog/blocks";
+
+// D1 relational schema TS types (SQL migration lives in apps/api)
+export * from "./db/schema";

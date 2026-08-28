@@ -1,0 +1,62 @@
+/**
+ * Binding resolution contract — the `{{step.<id>.<field>}}` mechanism (spec
+ * §5, §6). A config value may be a literal OR an expression that references a
+ * prior node's output. This module resolves expressions against a value map at
+ * runtime.
+ *
+ * Value map shape at runtime: `{ [nodeId]: { [field]: unknown } }` — i.e. the
+ * outputs of each executed block, keyed by node id.
+ */
+
+/** Expression placeholder, e.g. `{{step.abcdef1234.body}}`. */
+export const BINDING_RE = /^\s*\{\{\s*step\.([\w-]+)(?:\.([\w.-]+))?\s*\}\}\s*$/;
+
+export type ValueMap = Record<string, Record<string, unknown>>;
+
+export interface ResolveOptions {
+  /** Per-node cached outputs keyed by node id. */
+  outputs: ValueMap;
+  /** Fallback lookup for unbound names (e.g. run globals). */
+  globals?: Record<string, unknown>;
+}
+
+function deepGet(obj: unknown, path: string): unknown {
+  return path.split(".").reduce<unknown>((acc, key) => {
+    if (acc === null || acc === undefined) return undefined;
+    if (typeof acc !== "object") return undefined;
+    return (acc as Record<string, unknown>)[key];
+  }, obj);
+}
+
+/**
+ * Resolve a single value: if it matches `{{step.<id>.<field>}}` return the
+ * referenced output (or undefined if missing); otherwise return it as-is.
+ * Non-matching expressions are unevaluated and returned verbatim.
+ */
+export function resolveBinding(value: unknown, opts: ResolveOptions): unknown {
+  if (typeof value !== "string") return value;
+  const match = value.match(BINDING_RE);
+  if (!match) return value;
+  const nodeId = match[1]!;
+  const field = match[2];
+  const nodeOutputs = opts.outputs[nodeId];
+  if (!nodeOutputs) return undefined;
+  if (field === undefined) return nodeOutputs;
+  return deepGet(nodeOutputs, field);
+}
+
+/** Resolve every value in a node config against the outputs map. */
+export function resolveNodeConfig(
+  config: Record<string, unknown>,
+  opts: ResolveOptions,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config)) {
+    out[key] = resolveBinding(value, opts);
+  }
+  return out;
+}
+
+export function isBinding(value: unknown): value is string {
+  return typeof value === "string" && BINDING_RE.test(value);
+}
