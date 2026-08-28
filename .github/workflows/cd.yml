@@ -1,0 +1,93 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+# Cloudflare deploy requires these repository secrets:
+#   CLOUDFLARE_API_TOKEN   — token with Workers/Pages + D1/KV/R2 edit access
+#   CLOUDFLARE_ACCOUNT_ID  — your Cloudflare account id
+#   FLENQ_ENV_*            — per-worker secrets (e.g. FLENQ_ENV_AI_PROVIDER_API_KEY)
+#
+# Workers are deployed in dependency order: shared is built first (workspace
+# packages resolved via pnpm), then connectors/ai/engine.
+#
+# NOTE: `wrangler deploy` for each app becomes active when that app's
+# `wrangler.jsonc` exists. Until then these conditional steps are no-ops.
+
+jobs:
+  deploy:
+    name: Deploy to Cloudflare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all (so shared/types are fresh)
+        run: pnpm build
+
+      - name: Deploy Engine Worker (Workflows)
+        if: ${{ hashFiles('apps/engine/wrangler.jsonc') != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/engine
+          command: deploy
+
+      - name: Deploy AI Worker
+        if: ${{ hashFiles('apps/ai/wrangler.jsonc') != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/ai
+          command: deploy
+
+      - name: Deploy Connector Workers
+        if: ${{ hashFiles('apps/connectors/wrangler.jsonc') != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/connectors
+          command: deploy
+
+      - name: Deploy Web App to Cloudflare Pages
+        if: ${{ hashFiles('apps/web/wrangler.toml') != '' || hashFiles('apps/web/wrangler.jsonc') != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/web
+          command: pages deploy dist --project-name=flenq-web
+
+      - name: Apply D1 migrations
+        if: ${{ hashFiles('apps/api/migrations/*.sql') != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/api
+          command: d1 migrations apply flenq --remote

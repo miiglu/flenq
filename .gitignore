@@ -4,6 +4,7 @@ dist/
 .dev.vars
 *.tsbuildinfo
 .turbo/
+coverage/
 .env
 .env.*
 !.env.example

@@ -61,9 +61,9 @@ export type ComparisonOptions = z.infer<typeof ComparisonOptions>;
 
 /** The full condition schema a condition node stores. */
 export const ConditionSchema = z.object({
-  options: ComparisonOptions,
-  conditions: z.array(Condition),
-  combinator: z.enum(["and", "or"]),
+  options: ComparisonOptions.default({}),
+  conditions: z.array(Condition).default([]),
+  combinator: z.enum(["and", "or"]).default("and"),
 });
 export type ConditionSchema = z.infer<typeof ConditionSchema>;
 
