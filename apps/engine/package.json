@@ -1,0 +1,35 @@
+{
+  "name": "@flenq/engine-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@browserbasehq/stagehand": "2.5.2",
+    "@cloudflare/playwright": "^1.0.0",
+    "@flenq/engine": "workspace:*",
+    "@flenq/shared": "workspace:*",
+    "drizzle-orm": "^0.45.2",
+    "zod": "3.25.60",
+    "zod-to-json-schema": "^3.24.6"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260827.1",
+    "@vitest/coverage-v8": "^4.1.11",
+    "drizzle-kit": "^0.31.10",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.11",
+    "wrangler": "^4.0.0"
+  }
+}

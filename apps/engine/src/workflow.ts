@@ -1,0 +1,103 @@
+/**
+ * The installed agent (spec §5.4). One live Workflow instance per installed
+ * agent. Each canvas node maps to a durable `step.do`; the instance parks in
+ * `step.waitForEvent` and is resumed by the queue consumer via `sendEvent`.
+ *
+ *   turn 1   run(graph, input=initial) → journal → waitForEvent("flenq.inbound")
+ *   resumed  run(graph, input=message) → journal → waitForEvent(...)  …
+ */
+import { buildRegistry, Interpreter } from "@flenq/engine";
+import type { NodeResult, Step } from "@flenq/engine";
+import type { FlowGraph } from "@flenq/shared";
+import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type WorkflowStepEvent } from "cloudflare:workers";
+import { workflowsStep } from "./step";
+import { workersAiAdapter } from "./adapters/ai";
+import { stagehandBrowserAdapter } from "./adapters/browser";
+import { createEngineDb, type EngineDb } from "./db/client";
+import { journals } from "./db/schema";
+import type { AgentParams } from "./params";
+import type { Env } from "./env";
+
+export const INBOUND_EVENT_TYPE = "flenq.inbound";
+const WAIT_TIMEOUT = "24 hours";
+
+/** Message payload sent by the queue consumer to resume an instance. */
+interface InboundResume {
+  event_id?: string;
+  payload?: Record<string, unknown>;
+}
+
+export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
+  async run(event: WorkflowEvent<AgentParams>, step: WorkflowStep): Promise<void> {
+    const { graph, initialInput } = event.payload;
+
+    const registry = buildRegistry({
+      ai: workersAiAdapter(this.env.AI, this.env.FLENQ_AI_GATEWAY),
+      browser: stagehandBrowserAdapter(this.env, { gatewayId: this.env.FLENQ_AI_GATEWAY }),
+    });
+
+    const durableStep = workflowsStep(step);
+    const db = createEngineDb(this.env.DB);
+
+    let pending: Record<string, unknown> | undefined = initialInput;
+
+    while (true) {
+      const resumed = (await (step.do as unknown as (name: string, cb: () => Promise<unknown>) => Promise<unknown>)(
+        "collect-inbound",
+        async () => {
+          const value = pending;
+          pending = undefined;
+          return value as unknown;
+        },
+      )) as InboundResume | undefined;
+
+      const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
+      await step.do("run-turn", async () => {
+        await this.runTurn(graph, input, durableStep, registry, db);
+      });
+
+      const next = (await step.waitForEvent("wait-for-inbound", {
+        type: INBOUND_EVENT_TYPE,
+        timeout: WAIT_TIMEOUT,
+      })) as WorkflowStepEvent<unknown>;
+
+      pending = (next?.payload ?? {}) as Record<string, unknown>;
+    }
+  }
+
+  private async runTurn(
+    graph: Record<string, unknown>,
+    input: Record<string, unknown>,
+    step: Step,
+    registry: ReturnType<typeof buildRegistry>,
+    db: EngineDb,
+  ): Promise<void> {
+    const interpreter = new Interpreter({
+      registry,
+      step,
+      onNode: (r) => void this.journal(r, db),
+    });
+    await interpreter.run({
+      graph: graph as unknown as FlowGraph,
+      input,
+      globals: { agent_id: this.env.FLENQ_ENV, ts: Date.now() },
+    });
+  }
+
+  private async journal(result: NodeResult, db: EngineDb): Promise<void> {
+    try {
+      await db
+        .insert(journals)
+        .values({
+          instanceId: this.env.FLENQ_ENV,
+          nodeId: result.nodeId,
+          success: result.success ? 1 : 0,
+          error: result.error ?? null,
+          outputJson: JSON.stringify(result.output),
+        })
+        .run();
+    } catch {
+      // Journaling must never break the run.
+    }
+  }
+}

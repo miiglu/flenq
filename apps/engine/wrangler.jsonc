@@ -1,0 +1,76 @@
+// Flenq engine Worker — the installed-agent runtime (spec §5, glyph deploy).
+// `wrangler deploy --env staging|production` selects each per-stage block;
+// local `wrangler dev` uses the top-level config + .dev.vars.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flenq-engine",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // The installed-agent Workflow: env.AGENT_WORKFLOW calls create()/sendEvent().
+  "workflows": [
+    {
+      "binding": "AGENT_WORKFLOW",
+      "name": "agent",
+      "class_name": "AgentWorkflow"
+    }
+  ],
+
+  // Inbound buffer: Connectors publish InboundEvents here; this Worker consumes
+  // them and resumes the matching agent via sendEvent (spec §5.3).
+  "queues": {
+    "producers": [
+      { "queue": "flenq-inbound", "binding": "INBOUND_QUEUE" }
+    ],
+    "consumers": [
+      { "queue": "flenq-inbound", "max_batch_size": 10, "max_retries": 3 }
+    ]
+  },
+
+  // Browser Run + Workers AI back the Browser and AI blocks (spec §5.5 / §5.6).
+  "browser": { "binding": "BROWSER" },
+  "ai": { "binding": "AI" },
+
+  // Stagehand (v2.5) is Playwright-based; @cloudflare/playwright is its
+  // Cloudflare-compatible runtime.
+  "alias": {
+    "playwright": "@cloudflare/playwright"
+  },
+
+  "kv_namespaces": [
+    { "binding": "SESSION_STATE", "id": "placeholder-kv-dev", "preview_id": "placeholder-kv-preview" }
+  ],
+
+  "d1_databases": [
+    { "binding": "DB", "database_name": "flenq-dev", "database_id": "local-dev", "preview_database_id": "local-dev" }
+  ],
+
+  "vars": {
+    "FLENQ_ENV": "development"
+  },
+
+  "env": {
+    "staging": {
+      "name": "flenq-engine-staging",
+      "vars": { "FLENQ_ENV": "staging" },
+      "kv_namespaces": [
+        { "binding": "SESSION_STATE", "id": "placeholder-kv-staging" }
+      ],
+      "d1_databases": [
+        { "binding": "DB", "database_name": "flenq-staging", "database_id": "placeholder-staging" }
+      ]
+    },
+    "production": {
+      "name": "flenq-engine",
+      "vars": { "FLENQ_ENV": "production" },
+      "kv_namespaces": [
+        { "binding": "SESSION_STATE", "id": "placeholder-kv-production" }
+      ],
+      "d1_databases": [
+        { "binding": "DB", "database_name": "flenq", "database_id": "placeholder-production" }
+      ]
+    }
+  }
+}

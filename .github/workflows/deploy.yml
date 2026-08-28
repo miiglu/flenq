@@ -91,6 +91,15 @@ jobs:
           workingDirectory: apps/web
           command: pages deploy dist --project-name=flenq-${{ inputs.stage }}
 
+      - name: Apply Engine D1 migrations (${{ inputs.stage }})
+        if: ${{ hashFiles('apps/engine/migrations/*.sql') != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/engine
+          command: d1 migrations apply flenq-${{ inputs.stage }} --remote
+
       - name: Apply D1 migrations (${{ inputs.stage }})
         if: ${{ hashFiles('apps/api/migrations/*.sql') != '' }}
         uses: cloudflare/wrangler-action@v3
