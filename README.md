@@ -6,6 +6,10 @@ conversation engine, a real browser, and a marketplace to monetise it all.
 No-code automation platform (canvas + conversation engine + native browser block +
 curated developer marketplace) on Cloudflare.
 
+> **Architecture diagrams (rendered):** open [`docs/architecture.html`](docs/architecture.html)
+> in a browser (self-contained, Mermaid via CDN). Source of truth:
+> [`docs/architecture.md`](docs/architecture.md).
+
 ## Stack (locked)
 
 - Canvas: **React Flow** (`@xyflow/react`), Node/edge graph stored as JSON

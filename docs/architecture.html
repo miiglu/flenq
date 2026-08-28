@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flenq — Architecture</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #161616;
+      --muted: #6f6f6f;
+      --line: #e0e0e0;
+      --accent: #0f62fe;
+      --code: #f4f4f4;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: var(--fg);
+      background: var(--bg);
+      line-height: 1.55;
+    }
+    header {
+      padding: 40px 24px 20px;
+      border-bottom: 1px solid var(--line);
+    }
+    header h1 { margin: 0; font-size: 1.7rem; letter-spacing: -0.02em; }
+    header .sub { color: var(--muted); margin-top: 6px; font-size: 0.95rem; }
+    main { max-width: 960px; margin: 0 auto; padding: 24px; }
+    section { margin: 32px 0; }
+    h2 {
+      font-size: 1.25rem;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 8px;
+      margin-bottom: 16px;
+    }
+    h3 { font-size: 1.05rem; margin-top: 24px; }
+    p, li { font-size: 0.95rem; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.85em;
+      background: var(--code);
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+    pre {
+      background: var(--code);
+      padding: 14px 16px;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      line-height: 1.5;
+    }
+    .diagram { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 16px 0; }
+    table { border-collapse: collapse; width: 100%; font-size: 0.9rem; margin: 12px 0; }
+    th, td { border: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; }
+    th { background: #f4f4f4; font-weight: 600; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+    .done { background: #defbe6; color: #0e6027; }
+    .next { background: #d0e2ff; color: #0043ce; }
+    .note { color: var(--muted); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Flenq — Architecture</h1>
+    <div class="sub">TypeScript · Cloudflare · IBM Carbon + React Flow · pnpm workspaces</div>
+    <div class="note">Rendered from <code>docs/architecture.md</code> (source of truth).</div>
+  </header>
+
+  <main>
+    <section>
+      <h2>1. High-level platform map (target)</h2>
+      <pre style="white-space: pre; overflow:auto">
+Frontend   user/user-cloudflare/ agents/flows/templates/marketplace/billing        Data
+Pages      ┌───────────────────────────────────────────────────────────────────────┐
+React Flow │ Dashboard · Canvas · Marketplace · Docs                                │
++ Carbon   └───────────────────────────────────────────────────────────────────────┘
+Connectors ┌───────────────────────────────────────────────────────────────────────┐
+one Worker │ whatsapp · gmail · email · web-chat · telegram · sms                  │
+per channel│ + native: Browser (Run) · AI (Workers AI / BYOK)  [ingress]           │
+           └───────────────────────────────────────────────────────────────────────┘
+Queue      ┌───────────────────────────────────────────────────────────────────────┐
+Cloudflare │ inbound → consumer → engine        (decouple buffer / retry / DLQ)     │
+Queues     └───────────────────────────────────────────────────────────────────────┘
+API layer  ┌───────────────────────────────────────────────────────────────────────┐
+Workers    │ auth · agents · flows · templates · marketplace · billing              │
+           └───────────────────────────────────────────────────────────────────────┘
+Engine     ┌───────────────────────────────────────────────────────────────────────┐
+Workflows  │ interprets flow_graph · durable · retryable · waits                   │
+           │   └─ Browser Run (AI agent + extract) → DO                            │
+           └───────────────────────────────────────────────────────────────────────┘
+Data       ┌───────────────────────────────────────────────────────────────────────┐
+D1/KV/R2   │ D1 (relational) · KV (hot cache) · R2 (archives)                      │
+           └───────────────────────────────────────────────────────────────────────┘</pre>
+    </section>
+
+    <section>
+      <h2>1.1 One Worker per connector → Queue → engine</h2>
+      <div class="diagram">
+        <pre class="mermaid">
+flowchart LR
+    C["Connector Worker<br/>(webhook / SSE / WS)"]
+    Q[("Cloudflare Queue")]
+    CON["Consumer"]
+    WF["Workflow instance<br/>(installed agent)"]
+    A["200 ack to provider"]
+
+    C -->|publish| Q
+    Q -->|consume| CON
+    CON -->|sendEvent | WF
+    C -.->|fast ack| A
+        </pre>
+      </div>
+    </section>
+
+    <section>
+      <h2>1.2 Engine = Cloudflare Workflows (durable runtime)</h2>
+      <ul>
+        <li><strong>1 instance = 1 live installed agent</strong>; lives indefinitely.</li>
+        <li>Graph is <strong>data (JSON)</strong>; runtime uses <code>step.waitForEvent()</code> (1s–365d) + <code>sendEvent()</code> for reactive chat/webhook/cron.</li>
+        <li><strong>Idle/waiting instances cost no CPU / no concurrency ≈ free.</strong></li>
+        <li>Durable Objects only for <strong>browser session persistence</strong> + optional chat ingress — not the graph engine.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>1.3–1.5 Browser · AI · Data</h2>
+      <ul>
+        <li><strong>Browser:</strong> Cloudflare Browser Run (no VPS), Puppeteer/Playwright/CDP, sessions in a DO, AI extraction + agentic via Playwright MCP / Stagehand.</li>
+        <li><strong>AI:</strong> dedicated Worker → AI Gateway; default Workers AI (<code>env.AI.run()</code>); optional BYOK via Secrets Store keyed <code>{user_id}_{provider}</code>. Sole model-call egress.</li>
+        <li><strong>Data:</strong> D1 (relational) + KV (cache) + R2 (archives); keep heavy data out of D1.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>2. The four pillars</h2>
+      <table>
+        <tr><th>Pillar</th><th>Implementation</th></tr>
+        <tr><td><strong>1. Conversation Engine</strong></td><td>Chat agents with session-scoped message memory, real-time via <code>waitForEvent</code>/<code>sendEvent</code></td></tr>
+        <tr><td><strong>2. Native Browser</strong></td><td>Cloudflare Browser Run — open/extract/fill/click + AI extraction as a canvas block</td></tr>
+        <tr><td><strong>3. Developer Marketplace</strong></td><td>Verified Developer Program, 70/30 recurring split (Flenq-ledger + bulk transfer)</td></tr>
+        <tr><td><strong>4. Channel-agnostic</strong></td><td>Web chat default; WhatsApp/Gmail/Email/Telegram/SMS via user BYO credentials</td></tr>
+      </table>
+    </section>
+
+    <section>
+      <h2>3. Data flow — dynamic canvas → durable execution</h2>
+      <div class="diagram">
+        <pre class="mermaid">
+flowchart LR
+    subgraph Build["Build-time (canvas)"]
+        RF["React Flow editor<br/>Carbon UI"] --> G["flow_graph JSON<br/>nodes + edges"]
+    end
+    subgraph Data["Persistence (D1)"]
+        G --> DB[("agents.flow_graph<br/>instances.config")]
+    end
+    subgraph Runtime["Run-time (per installed agent)"]
+        IN["Inbound event<br/>webhook / chat / cron"]
+        EV["sendEvent()"]
+        WF["Workflow instance<br/>durable + retryable"]
+        IP["Interpreter<br/>walks graph"]
+        EX["Executors<br/>condition · ai · http ·<br/>browser · data · chat"]
+        JD["Journal<br/>node results"]
+        IN --> EV --> WF --> IP --> EX --> JD
+    end
+    DB --> WF
+    EX -- "bindings {{step.id.field}}" --> EX
+    JD --> R2["conversations / archives (R2)"]
+        </pre>
+      </div>
+    </section>
+
+    <section>
+      <h2>3.1 Block declaration model (borrowed from n8n, MIT)</h2>
+<pre>type BlockType = {
+  type: string;            // "condition" | "ai" | "http" | "browser" | ...
+  inputs: string[];        // ["main"]
+  outputs: string[];       // ["main"] or ["main","main"]
+  outputNames?: string[];  // ["true","false"]
+  properties: Property[];  // the form fields the user fills
+};</pre>
+      <p>The editor, interpreter, validator, and the user's config form all consume
+      the same declaration — a block is <strong>declared, not hardcoded</strong>.</p>
+    </section>
+
+    <section>
+      <h2>3.2 Condition grammar (borrowed from n8n)</h2>
+      <p>A condition node stores <code>{ options, conditions:[{leftValue, operator, rightValue}], combinator:"and"|"or" }</code>, evaluates to a boolean, and routes to the <code>true</code>/<code>false</code> output; the interpreter follows the matching edge.</p>
+    </section>
+
+    <section>
+      <h2>4. Current repository structure</h2>
+      <div class="diagram">
+        <pre class="mermaid">
+graph TD
+    ROOT["flenq/ · pnpm workspace"] --> SHARED["@flenq/shared"]
+    ROOT --> ENGINE["@flenq/engine"]
+    ROOT --> CFG["wrangler configs + .github/workflows"]
+
+    SHARED --> B["block · declaration schema"]
+    SHARED --> C["conditions · grammar + evaluator"]
+    SHARED --> M["message · conversation model"]
+    SHARED --> F["flow · graph + bindings"]
+    SHARED --> K["catalog · built-in block types"]
+    SHARED --> D["db · D1 types (contract only)"]
+
+    ENGINE --> T["types · executor/step/journal contracts"]
+    ENGINE --> I["interpreter · walks flow_graph"]
+    ENGINE --> X["executors · condition/delay/http/ai/browser/data/chat"]
+    ENGINE --> R["registry · block-type → executor, adapters injected"]
+
+    I --> SHARED
+    X --> SHARED
+
+    subgraph future["Target (not yet implemented)"]
+        WEB["apps/web · React Flow + Carbon canvas"]
+        WENG["apps/engine · Workflows Worker"]
+        WAI["apps/ai · AI Worker"]
+        WCONN["apps/connectors · one Worker per channel"]
+        WAPI["apps/api · auth/agents/billing"]
+    end
+        </pre>
+      </div>
+    </section>
+
+    <section>
+      <h2>5. Interpreter execution model</h2>
+      <div class="diagram">
+        <pre class="mermaid">
+sequenceDiagram
+    participant Q as Run start
+    participant I as Interpreter
+    participant E as Executor
+    participant J as Journal
+    Q->>I: run(flow_graph, instanceConfig)
+    loop for each reachable node
+        I->>I: pick entry / next node
+        I->>I: merge config + resolve bindings
+        I->>E: execute(config, outputs, step)
+        E-->>I: node output
+        I->>I: route: true/false edge or fan-out
+        I->>J: append NodeResult
+    end
+    I-->>Q: journal[]
+        </pre>
+      </div>
+    </section>
+
+    <section>
+      <h2>6. Staging &amp; production deployment</h2>
+      <div class="diagram">
+        <pre class="mermaid">
+flowchart LR
+    A["main"] -->|CI green| ST["CD · Staging<br/>auto"]
+    A -->|PR/merge gate| CI["CI: typecheck · lint · build · test · coverage"]
+    B["production<br/>or v* tag"] -->|CI green| PR["CD · Production<br/>protected env · human approver"]
+    CI --> A
+    CI --> B
+    ST --> CF["flenq-staging projects / D1<br/>--env staging"]
+    PR --> CP["flenq-production projects / D1<br/>--env production"]
+        </pre>
+      </div>
+    </section>
+
+    <section>
+      <h2>7. Status</h2>
+      <table>
+        <tr><th>Area</th><th>State</th></tr>
+        <tr><td>Monorepo scaffold + tooling</td><td><span class="badge done">done</span></td></tr>
+        <tr><td>packages/shared (contract + evaluators)</td><td><span class="badge done">done</span> · 44 tests</td></tr>
+        <tr><td>packages/engine (interpreter + executors)</td><td><span class="badge done">done</span> · 33 tests</td></tr>
+        <tr><td>CI/CD staging + production workflows</td><td><span class="badge done">in-repo</span> · needs repo secrets</td></tr>
+        <tr><td>apps/web (canvas)</td><td><span class="badge next">next</span></td></tr>
+        <tr><td>apps/engine (Workflows Worker)</td><td><span class="badge next">next</span></td></tr>
+        <tr><td>apps/ai (AI Worker)</td><td><span class="badge next">next</span></td></tr>
+        <tr><td>apps/connectors</td><td><span class="badge next">next</span></td></tr>
+        <tr><td>apps/api + D1 migration</td><td><span class="badge next">next</span></td></tr>
+      </table>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({ startOnLoad: true, theme: "default", flowchart: { htmlLabels: true } });
+  </script>
+</body>
+</html>
