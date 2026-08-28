@@ -1,0 +1,56 @@
+import { OpenAPIHono } from "@hono/zod-openapi";
+import { Scalar } from "@scalar/hono-api-reference";
+import { cors } from "hono/cors";
+import type { Env } from "./env";
+import { auth } from "./middleware/auth";
+import { errorHandler } from "./middleware/error";
+import { agentsRoute } from "./modules/agents/agent.route";
+import { instancesRoute } from "./modules/instances/instance.route";
+import { templatesRoute } from "./modules/templates/template.route";
+import { usersRoute } from "./modules/users/user.route";
+import { journalsRoute } from "./modules/journals/journal.route";
+import { subscriptionsRoute } from "./modules/subscriptions/subscription.route";
+import { billingRoute } from "./modules/billing/billing.route";
+import { marketplaceRoute } from "./modules/marketplace/marketplace.route";
+import { recordsRoute } from "./modules/records/record.route";
+import { adminRoute } from "./modules/admin/admin.route";
+
+type Variables = { user?: import("./middleware/auth").AuthUser; rbac?: unknown; validated_json?: unknown };
+
+const app = new OpenAPIHono<{ Bindings: Env; Variables: Variables }>();
+
+app.use("*", cors());
+app.use("*", auth);
+app.onError(errorHandler);
+
+// ── OpenAPI doc + Scalar UI ──────────────────────────────────────────
+app.doc("/openapi.json", {
+  openapi: "3.0.0",
+  info: { title: "Flenq API", version: "0.1.0", description: "Control plane for Flenq — agents, instances, templates, marketplace, billing (fintech-grade), journals. RBAC via `x-user-id`/`x-user-role` (dev)." },
+  servers: [{ url: "http://localhost:8789", description: "Local" }],
+});
+
+app.get("/docs", Scalar({ url: "/openapi.json", theme: "kepler" } as never));
+app.get("/reference", Scalar({ url: "/openapi.json" } as never));
+
+// ── Health ───────────────────────────────────────────────────────────
+app.get("/", (c) => c.json({ ok: true, service: "flenq-api", env: c.env.FLENQ_ENV }));
+app.get("/health", (c) => c.json({ ok: true }));
+
+// ── Domain modules (plain Hono sub-routers — kept for now; OpenAPI routes are defined inside each module via app.openapi) ──
+app.route("/agents", agentsRoute);
+app.route("/instances", instancesRoute);
+app.route("/templates", templatesRoute);
+app.route("/users", usersRoute);
+app.route("/journals", journalsRoute);
+app.route("/subscriptions", subscriptionsRoute);
+app.route("/billing", billingRoute);
+app.route("/marketplace", marketplaceRoute);
+app.route("/records", recordsRoute);
+app.route("/admin", adminRoute);
+
+app.notFound((c) => c.json({ error: "Not Found" }, 404));
+
+export default {
+  fetch: app.fetch,
+};

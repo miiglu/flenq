@@ -1,0 +1,10 @@
+import type { D1Database, KVNamespace, Fetcher } from "@cloudflare/workers-types";
+
+export interface Env {
+  DB: D1Database;
+  SESSION_STATE: KVNamespace;
+  ENGINE: Fetcher; // service binding to flenq-engine
+  FLENQ_ENV: string;
+  FLENQ_FLUTTERWAVE_SECRET?: string;
+  FLENQ_FLUTTERWAVE_HASH?: string; // webhook verification hash
+}

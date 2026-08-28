@@ -1,0 +1,55 @@
+// Flenq API Worker — control plane (spec §5.7, §8).
+// `wrangler deploy --env staging|production` selects env block; local dev uses top-level.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flenq-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  "kv_namespaces": [
+    { "binding": "SESSION_STATE", "id": "placeholder-kv-dev", "preview_id": "placeholder-kv-preview" }
+  ],
+
+  "d1_databases": [
+    { "binding": "DB", "database_name": "flenq-api-dev", "database_id": "local-api-dev", "preview_database_id": "local-api-dev" }
+  ],
+
+  "services": [
+    { "binding": "ENGINE", "service": "flenq-engine" }
+  ],
+
+  "vars": {
+    "FLENQ_ENV": "development"
+  },
+
+  "env": {
+    "staging": {
+      "name": "flenq-api-staging",
+      "vars": { "FLENQ_ENV": "staging" },
+      "kv_namespaces": [
+        { "binding": "SESSION_STATE", "id": "placeholder-kv-staging" }
+      ],
+      "d1_databases": [
+        { "binding": "DB", "database_name": "flenq-api-staging", "database_id": "placeholder-api-staging" }
+      ],
+      "services": [
+        { "binding": "ENGINE", "service": "flenq-engine-staging" }
+      ]
+    },
+    "production": {
+      "name": "flenq-api",
+      "vars": { "FLENQ_ENV": "production" },
+      "kv_namespaces": [
+        { "binding": "SESSION_STATE", "id": "placeholder-kv-production" }
+      ],
+      "d1_databases": [
+        { "binding": "DB", "database_name": "flenq-api", "database_id": "placeholder-api-production" }
+      ],
+      "services": [
+        { "binding": "ENGINE", "service": "flenq-engine" }
+      ]
+    }
+  }
+}
