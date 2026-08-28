@@ -50,15 +50,36 @@ pnpm -r test:coverage    # run tests with coverage gate (80% lines / 75% branch)
 - **Unit tests:** each package ships `vitest` tests under `packages/<pkg>/tests/`.
   Coverage thresholds are enforced via `vitest.config.ts` (v8 provider, 80% lines /
   75% branch) — `test:coverage` fails if the gate isn't met.
-- **CI (`github/workflows/ci.yml`):** on every push/PR to `main` — install →
-  typecheck → lint → build → test (with coverage gate). Merges require a green run.
-- **CD (`github/workflows/cd.yml`):** on merge to `main` — deploys the engine, AI,
-  and connector Workers via `wrangler deploy` and the web app to Cloudflare Pages,
-  then applies D1 migrations. Requires `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`
-  repo secrets. Steps activate as each app gains its `wrangler.jsonc`.
+
+### Stages
+
+Two Cloudflare stages, split by branch:
+
+```
+main       → STAGING      (auto: every merge)
+production → PRODUCTION   (requires human approval via protected env, or a v* tag)
+```
+
+Each stage maps to its own Cloudflare projects, D1 databases, and secrets via the
+`--env <stage>` flag in each app's `wrangler.jsonc` (`env.staging` / `env.production`
+blocks → project + database names like `flenq-staging` / `flenq-production`).
+
+### Workflows (GitHub Actions)
+
+- **CI (`ci.yml`):** on every push/PR to `main` or `production` — install →
+  typecheck → lint → build → test (coverage gate). Merges require a green run.
+- **CD Staging (`cd-staging.yml`):** on merge to `main` → deploys engine/AI/connector
+  Workers and the web app to the `staging` stage, applies staging D1 migrations (auto).
+- **CD Production (`cd-production.yml`):** on push to `production` or a `v*` tag →
+  deploys to the `production` stage (gated by the protected `production` Environment's
+  required reviewer), applies production D1 migrations.
+
+Requires repo secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, plus per-stage
+`FLENQ_ENV_*`. Steps activate as each app gains its `wrangler.jsonc`.
 
 ## Status
 
 Planning complete; spec + baseline docs locked. Repo stage: **monorepo scaffold +
-`packages/shared` (typed contract + unit tests) + CI/CD workflows (in-repo, awaiting
-GitHub remote + secrets)**. Apps/packages to be added in phases.
+`packages/shared` (typed contract + unit tests) + CI/CD workflows for staging +
+production (in-repo, awaiting GitHub remote + secrets)**. Apps/packages to be added in
+phases.

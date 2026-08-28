@@ -1,28 +1,36 @@
-name: CD
+name: Deploy
+
+# Reusable workflow. Called by cd-staging.yml (main → staging) and
+# cd-production.yml (production branch/tag). The `stage` input selects which
+# Cloudflare projects, D1 databases, and secrets to use; each app's wrangler
+# config maps stage → project/database (see apps/*/wrangler.jsonc `env` blocks).
+#
+# Cloudflare repo secrets required:
+#   CLOUDFLARE_API_TOKEN    — token with Workers/Pages + D1/KV/R2 edit access
+#   CLOUDFLARE_ACCOUNT_ID   — Cloudflare account id
+#   FLENQ_ENV_<STAGE>_*     — per-stage secrets (e.g. FLENQ_ENV_STAGING_AI_API_KEY)
 
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-concurrency:
-  group: cd-${{ github.ref }}
-  cancel-in-progress: false
-
-# Cloudflare deploy requires these repository secrets:
-#   CLOUDFLARE_API_TOKEN   — token with Workers/Pages + D1/KV/R2 edit access
-#   CLOUDFLARE_ACCOUNT_ID  — your Cloudflare account id
-#   FLENQ_ENV_*            — per-worker secrets (e.g. FLENQ_ENV_AI_PROVIDER_API_KEY)
-#
-# Workers are deployed in dependency order: shared is built first (workspace
-# packages resolved via pnpm), then connectors/ai/engine.
-#
-# NOTE: `wrangler deploy` for each app becomes active when that app's
-# `wrangler.jsonc` exists. Until then these conditional steps are no-ops.
+  workflow_call:
+    inputs:
+      stage:
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
 
 jobs:
   deploy:
-    name: Deploy to Cloudflare
+    name: Deploy ${{ inputs.stage }}
+    # Production deploys are gated by a protected GitHub Environment with a
+    # required human approver; staging deploys are automatic.
+    environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -47,47 +55,47 @@ jobs:
       - name: Build all (so shared/types are fresh)
         run: pnpm build
 
-      - name: Deploy Engine Worker (Workflows)
+      - name: Deploy Engine Worker (${{ inputs.stage }})
         if: ${{ hashFiles('apps/engine/wrangler.jsonc') != '' }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: apps/engine
-          command: deploy
+          command: deploy --env ${{ inputs.stage }}
 
-      - name: Deploy AI Worker
+      - name: Deploy AI Worker (${{ inputs.stage }})
         if: ${{ hashFiles('apps/ai/wrangler.jsonc') != '' }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: apps/ai
-          command: deploy
+          command: deploy --env ${{ inputs.stage }}
 
-      - name: Deploy Connector Workers
+      - name: Deploy Connector Workers (${{ inputs.stage }})
         if: ${{ hashFiles('apps/connectors/wrangler.jsonc') != '' }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: apps/connectors
-          command: deploy
+          command: deploy --env ${{ inputs.stage }}
 
-      - name: Deploy Web App to Cloudflare Pages
-        if: ${{ hashFiles('apps/web/wrangler.toml') != '' || hashFiles('apps/web/wrangler.jsonc') != '' }}
+      - name: Deploy Web App to Pages (${{ inputs.stage }})
+        if: ${{ hashFiles('apps/web/wrangler.toml', 'apps/web/wrangler.jsonc') != '' }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: apps/web
-          command: pages deploy dist --project-name=flenq-web
+          command: pages deploy dist --project-name=flenq-${{ inputs.stage }}
 
-      - name: Apply D1 migrations
+      - name: Apply D1 migrations (${{ inputs.stage }})
         if: ${{ hashFiles('apps/api/migrations/*.sql') != '' }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: apps/api
-          command: d1 migrations apply flenq --remote
+          command: d1 migrations apply flenq-${{ inputs.stage }} --remote

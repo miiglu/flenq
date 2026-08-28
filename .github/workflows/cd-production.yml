@@ -1,0 +1,25 @@
+name: CD · Production
+
+# Triggered by a push to `production` OR a semantic-version release tag
+# (v1.2.3). Production deploys are gated by the protected `production` GitHub
+# Environment, which requires a human approver before the job runs.
+on:
+  push:
+    branches: [production]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+jobs:
+  production:
+    name: Deploy to Production
+    uses: ./.github/workflows/deploy.yml
+    with:
+      stage: production
+      environment: production
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
