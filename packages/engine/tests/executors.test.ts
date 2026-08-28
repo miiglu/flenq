@@ -1,0 +1,163 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { conditionExecutor, delayExecutor } from "../src/executors/logic";
+import { httpExecutor } from "../src/executors/http";
+import { aiExecutor } from "../src/executors/ai";
+import { browserExecutor } from "../src/executors/browser";
+import { dataExecutor } from "../src/executors/data";
+import { chatInputExecutor, chatOutputExecutor } from "../src/executors/chat";
+import type { ExecutorInput } from "../src/types";
+
+const base = {
+  nodeId: "n1",
+  nodeType: "x",
+  config: {},
+  outputs: {},
+  step: (async (_id: string, fn: () => Promise<unknown>) => fn()) as ExecutorInput["step"],
+  log: () => {},
+  signal: new AbortController().signal,
+};
+
+function input(partial: Partial<ExecutorInput>): ExecutorInput {
+  return { ...base, ...partial } as ExecutorInput;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("conditionExecutor", () => {
+  it("evaluates a schema and returns a boolean result", async () => {
+    const out = await conditionExecutor(input({
+      config: { conditions: { combinator: "and", conditions: [{ operator: { type: "number", operation: "lt" }, leftValue: 5, rightValue: 10 }] } },
+    }));
+    expect(out.result).toBe(true);
+  });
+
+  it("defaults to true when there are no conditions", async () => {
+    const out = await conditionExecutor(input({ config: {} }));
+    expect(out.result).toBe(true);
+  });
+});
+
+describe("delayExecutor", () => {
+  it("converts seconds to ms", async () => {
+    const out = await delayExecutor(input({ config: { amount: 1, unit: "seconds" } }));
+    expect(out.waitedMs).toBe(1000);
+  });
+  it("converts minutes to ms", async () => {
+    const out = await delayExecutor(input({ config: { amount: 2, unit: "minutes" } }));
+    expect(out.waitedMs).toBe(120_000);
+  });
+  it("defaults to seconds", async () => {
+    const out = await delayExecutor(input({ config: { amount: 3 } }));
+    expect(out.waitedMs).toBe(3000);
+  });
+});
+
+describe("httpExecutor", () => {
+  it("performs a fetch and returns parsed JSON", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      status: 200,
+      ok: true,
+      headers: new Headers({ "content-type": "application/json" }),
+      text: async () => JSON.stringify({ hello: "world" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await httpExecutor(input({ config: { url: "https://api.example.com/x", method: "GET" } }));
+    expect(out).toMatchObject({ status: 200, ok: true });
+    expect(out.body).toEqual({ hello: "world" });
+    expect(fetchMock).toHaveBeenCalledWith("https://api.example.com/x", expect.objectContaining({ method: "GET" }));
+  });
+
+  it("sends stringified JSON body for POST", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ status: 201, ok: true, headers: new Headers(), text: async () => "" });
+    vi.stubGlobal("fetch", fetchMock);
+    await httpExecutor(input({ config: { url: "https://x", method: "POST", body: { a: 1 }, headers: { "content-type": "application/json" } } }));
+    const [url, opts] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://x");
+    expect(opts.body).toBe(JSON.stringify({ a: 1 }));
+    expect(opts.headers).toEqual({ "content-type": "application/json" });
+  });
+
+  it("throws on invalid method", async () => {
+    await expect(httpExecutor(input({ config: { url: "https://x", method: "TRACE" } }))).rejects.toThrow(/Unsupported HTTP method/);
+  });
+
+  it("throws when url is missing", async () => {
+    await expect(httpExecutor(input({ config: {} }))).rejects.toThrow(/Missing required property/);
+  });
+});
+
+describe("aiExecutor", () => {
+  it("falls back gracefully without an adapter", async () => {
+    const out = await aiExecutor(undefined)(input({ config: { operation: "generate" } }));
+    expect(out.fallback).toBe(true);
+  });
+
+  it("calls the adapter and returns text/usage", async () => {
+    const gen = vi.fn().mockResolvedValue({ text: "hi", usage: { inputTokens: 3, outputTokens: 2 } });
+    const out = await aiExecutor({ generate: gen })(input({ config: { operation: "reason", provider: "claude", model: "claude-x", prompt: "why", temperature: 0.2 } }));
+    expect(out.text).toBe("hi");
+    expect(gen).toHaveBeenCalledWith(expect.objectContaining({ provider: "claude", model: "claude-x", prompt: "why", temperature: 0.2 }));
+  });
+});
+
+describe("browserExecutor", () => {
+  it("falls back gracefully without an adapter", async () => {
+    const out = await browserExecutor(undefined)(input({ config: { url: "https://x" } }));
+    expect(out.fallback).toBe(true);
+  });
+
+  it("navigates via adapter for goto", async () => {
+    const nav = vi.fn().mockResolvedValue({ ok: true });
+    const out = await browserExecutor({ navigate: nav } as never)(input({ config: { url: "https://x", action: "goto" } }));
+    expect(out.ok).toBe(true);
+    expect(nav).toHaveBeenCalled();
+  });
+
+  it("extracts via adapter for ai_extract", async () => {
+    const ext = vi.fn().mockResolvedValue({ data: { price: 10 } });
+    const out = await browserExecutor({ extract: ext })(input({ config: { url: "https://x", action: "ai_extract", prompt: "get price" } }));
+    expect(out.data).toEqual({ price: 10 });
+  });
+
+  it("throws when url missing", async () => {
+    await expect(browserExecutor(undefined)(input({ config: {} }))).rejects.toThrow(/Missing required property "url"/);
+  });
+});
+
+describe("dataExecutor", () => {
+  it("stores via adapter", async () => {
+    const store = vi.fn().mockResolvedValue({ id: "rec1" });
+    const out = await dataExecutor({ store, query: async () => ({ rows: [] }) })(input({ config: { operation: "store", payload: { v: 1 } } }));
+    expect(out.id).toBe("rec1");
+  });
+  it("queries via adapter", async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ a: 1 }] });
+    const out = await dataExecutor({ store: async () => ({ id: "" }), query })(input({ config: { operation: "query" } }));
+    expect(out.rows).toEqual([{ a: 1 }]);
+  });
+  it("falls back without an adapter", async () => {
+    const out = await dataExecutor(undefined)(input({ config: { operation: "store" } }));
+    expect(out.fallback).toBe(true);
+  });
+});
+
+describe("chat executors", () => {
+  it("chat_input yields channel + message", async () => {
+    const out = await chatInputExecutor(input({ config: { channel: "web-chat", message: "hello" } }));
+    expect(out).toMatchObject({ channel: "web-chat", message: "hello", sender: "User" });
+  });
+
+  it("chat_output falls back without an adapter", async () => {
+    const out = await chatOutputExecutor(undefined)(input({ config: { channel: "web-chat", text: "hi" } }));
+    expect(out.fallback).toBe(true);
+  });
+
+  it("chat_output sends via adapter", async () => {
+    const send = vi.fn().mockResolvedValue({ messageId: "m1" });
+    const out = await chatOutputExecutor({ send })(input({ config: { channel: "whatsapp", text: "reply" } }));
+    expect(out.messageId).toBe("m1");
+    expect(send).toHaveBeenCalledWith({ channel: "whatsapp", text: "reply" });
+  });
+});

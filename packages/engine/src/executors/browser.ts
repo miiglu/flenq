@@ -1,0 +1,37 @@
+import type { Executor, ExecutorInput } from "../types";
+import { runExecutor, field, requireField } from "./util";
+
+/** Definitions of what a browser action yields, kept rich for later Browser Run wiring. */
+export interface BrowserAdapter {
+  extract(params: { url: string; selector?: string; prompt?: string; maxSeconds?: number; signal?: AbortSignal }): Promise<{ data: unknown }>;
+  navigate(params: { url: string; selector?: string; maxSeconds?: number; signal?: AbortSignal }): Promise<{ ok: true }>;
+}
+
+/**
+ * Browser executor (spec §9.5 / §5.5 — Cloudflare Browser Run). Two behaviors:
+ * `navigate` for goto/click/fill, `extract` for data + AI extraction. Falls
+ * back gracefully before the Browser Run DO-backed session is wired.
+ */
+export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor => {
+  return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
+    return runExecutor(input, async (config, step) => {
+      requireField(config, "url");
+      const url = field<string>(config, "url", "");
+      const action = field<string>(config, "action", "goto");
+      const selector = field<string | undefined>(config, "selector", undefined);
+      const prompt = field<string | undefined>(config, "prompt", undefined);
+      const maxSeconds = field<number>(config, "maxSeconds", 10);
+
+      if (!adapter) {
+        return { action, url, ok: false, fallback: true };
+      }
+      const out = await step<{ data?: unknown; ok?: boolean }>(`browser:${action}`, () => {
+        if (action === "goto" || action === "click" || action === "fill") {
+          return adapter.navigate({ url, selector, maxSeconds, signal: input.signal });
+        }
+        return adapter.extract({ url, selector, prompt, maxSeconds, signal: input.signal });
+      });
+      return { action, url, ...out };
+    });
+  };
+};

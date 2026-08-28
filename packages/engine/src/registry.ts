@@ -1,0 +1,44 @@
+import type { ExecutorRegistry, Executor } from "./types";
+import { conditionExecutor, delayExecutor } from "./executors/logic";
+import { httpExecutor } from "./executors/http";
+import { aiExecutor, type AiAdapter } from "./executors/ai";
+import { browserExecutor, type BrowserAdapter } from "./executors/browser";
+import { dataExecutor, type DataAdapter } from "./executors/data";
+import { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
+
+/** Optional external adapters; when absent the executor returns a `fallback` result. */
+export interface Adapters {
+  ai?: AiAdapter;
+  browser?: BrowserAdapter;
+  data?: DataAdapter;
+  chat?: ChatAdapter;
+}
+
+/** Build the default executor registry from block type → executor. */
+export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
+  const registry: ExecutorRegistry = {
+    condition: conditionExecutor,
+    delay: delayExecutor,
+    http_request: httpExecutor,
+
+    ai: aiExecutor(adapters.ai),
+    browser: browserExecutor(adapters.browser),
+    data_store: dataExecutor(adapters.data),
+    chat_input: chatInputExecutor,
+    chat_output: chatOutputExecutor(adapters.chat),
+  };
+
+  // Trigger blocks: their ingest is handled out-of-band (connector/queue); a
+  // trigger node simply carries the run input into the graph.
+  registry.trigger_http_webhook = passthroughTrigger;
+  registry.trigger_scheduler = passthroughTrigger;
+
+  return registry;
+}
+
+const passthroughTrigger: Executor = async (input) => {
+  const inbound = (input as unknown as { inbound?: Record<string, unknown> }).inbound ?? {};
+  return { ...inbound };
+};
+
+export type { Executor };

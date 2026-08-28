@@ -139,7 +139,8 @@ export function evaluateConditions(
   schema: Pick<ConditionSchema, "options" | "conditions" | "combinator">,
   resolve: (value: unknown) => unknown = (v) => v,
 ): boolean {
-  const results = schema.conditions.map((c) => evaluateCondition(c, schema.options, resolve));
+  const options = schema.options ?? { caseSensitive: true, typeValidation: "strict" as const };
+  const results = schema.conditions.map((c) => evaluateCondition(c, options, resolve));
   if (schema.combinator === "or") return results.some(Boolean);
   return results.every(Boolean);
 }

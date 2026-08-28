@@ -167,4 +167,12 @@ describe("evaluateConditions", () => {
     expect(evaluateConditions(schema, resolver)).toBe(true);
     expect(evaluateConditions(schema)).toBe(false); // unresolvable string ≠ true
   });
+
+  it("defaults options when omitted", () => {
+    const schema = {
+      combinator: "and" as const,
+      conditions: [{ operator: { type: "number", operation: "lt" }, leftValue: 5, rightValue: 10 }],
+    };
+    expect(evaluateConditions(schema)).toBe(true);
+  });
 });

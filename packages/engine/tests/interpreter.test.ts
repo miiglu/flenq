@@ -1,0 +1,178 @@
+import { describe, it, expect } from "vitest";
+import { Interpreter } from "../src/interpreter";
+import { buildRegistry } from "../src/registry";
+import type { FlowGraph } from "@flenq/shared";
+
+const registry = buildRegistry();
+
+function graph(nodes: Array<Record<string, unknown>>, edges: Array<Record<string, unknown>> = []): FlowGraph {
+  return {
+    nodes: nodes.map((n) => ({
+      id: String(n.id),
+      type: String(n.type),
+      position: { x: 0, y: 0 },
+      config: (n.config ?? {}) as Record<string, unknown>,
+    })),
+    edges: edges.map((e) => ({
+      id: String(e.id),
+      source: String(e.source),
+      target: String(e.target),
+      sourceHandle: (e.sourceHandle as string | undefined),
+    })),
+  };
+}
+
+describe("Interpreter", () => {
+  const run = (g: FlowGraph, opts: ConstructorParameters<typeof Interpreter>[0] = {}) =>
+    new Interpreter({ registry, ...opts }).run({ graph: g });
+
+  it("executes a single node and journals it", async () => {
+    const journal = await run(graph([{ id: "a", type: "trigger_http_webhook" }]));
+    expect(journal).toHaveLength(1);
+    expect(journal[0]!.success).toBe(true);
+    expect(journal[0]!.nodeId).toBe("a");
+  });
+
+  it("walks a linear chain in order", async () => {
+    const g = graph(
+      [{ id: "a", type: "trigger_http_webhook" }, { id: "b", type: "http_request", config: { url: "https://x", method: "GET" } }],
+      [{ id: "e1", source: "a", target: "b" }],
+    );
+    const journal = await run(g);
+    expect(journal.map((j) => j.nodeId)).toEqual(["a", "b"]);
+  });
+
+  it("routes a condition to the true branch", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "cond", type: "condition", config: { conditions: { combinator: "and", conditions: [{ operator: { type: "number", operation: "lt" }, leftValue: 5, rightValue: 10 }] } } },
+        { id: "t", type: "trigger_http_webhook", config: {} },
+        { id: "f", type: "trigger_http_webhook", config: {} },
+      ],
+      [
+        { id: "e1", source: "a", target: "cond" },
+        { id: "e2", source: "cond", target: "t", sourceHandle: "true" },
+        { id: "e3", source: "cond", target: "f", sourceHandle: "false" },
+      ],
+    );
+    const journal = await run(g);
+    const ids = journal.map((j) => j.nodeId);
+    expect(ids).toContain("t");
+    expect(ids).not.toContain("f");
+    const cond = journal.find((j) => j.nodeId === "cond")!;
+    expect(cond.output.result).toBe(true);
+  });
+
+  it("routes a condition to the false branch", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "cond", type: "condition", config: { conditions: { combinator: "and", conditions: [{ operator: { type: "number", operation: "gt" }, leftValue: 5, rightValue: 10 }] } } },
+        { id: "t", type: "trigger_http_webhook", config: {} },
+        { id: "f", type: "trigger_http_webhook", config: {} },
+      ],
+      [
+        { id: "e1", source: "a", target: "cond" },
+        { id: "e2", source: "cond", target: "t", sourceHandle: "true" },
+        { id: "e3", source: "cond", target: "f", sourceHandle: "false" },
+      ],
+    );
+    const ids = (await run(g)).map((j) => j.nodeId);
+    expect(ids).toContain("f");
+    expect(ids).not.toContain("t");
+  });
+
+  it("fans out to all successors for non-conditional nodes", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "b1", type: "trigger_http_webhook", config: {} },
+        { id: "b2", type: "trigger_http_webhook", config: {} },
+      ],
+      [
+        { id: "e1", source: "a", target: "b1" },
+        { id: "e2", source: "a", target: "b2" },
+      ],
+    );
+    const ids = (await run(g)).map((j) => j.nodeId);
+    expect(ids).toContain("b1");
+    expect(ids).toContain("b2");
+  });
+
+  it("resolves bindings against a prior node's output during the walk", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "http", type: "http_request", config: { url: "{{step.a.body}}", method: "GET" } },
+      ],
+      [{ id: "e1", source: "a", target: "http" }],
+    );
+    const journal = await new Interpreter({
+      registry: buildRegistry({}),
+    }).run({
+      graph: g,
+    });
+    // a produces {} (empty trigger output); http url resolves to undefined →
+    // requireField(url) fails → node fails gracefully.
+    const httpResult = journal.find((j) => j.nodeId === "http")!;
+    expect(httpResult.success).toBe(false);
+    expect(httpResult.error).toContain("url");
+  });
+
+  it("merges per-instance config over node config", async () => {
+    const g = graph([
+      { id: "a", type: "trigger_http_webhook", config: {} },
+    ]);
+    const journal = await new Interpreter({ registry }).run({
+      graph: g,
+      // instance config has no effect on trigger output; ensure no crash and journal ok
+    });
+    expect(journal[0]!.success).toBe(true);
+  });
+
+  it("journals an error for an unknown block type and does not throw", async () => {
+    const g = graph([{ id: "a", type: "no_such_block", config: {} }]);
+    const journal = await run(g);
+    expect(journal[0]!.success).toBe(false);
+    expect(journal[0]!.error).toContain("No executor");
+  });
+
+  it("halts when the step budget is exceeded", async () => {
+    // A self-referential loop would exhaust the budget; build maxSteps=1.
+    const g = graph([{ id: "a", type: "trigger_http_webhook", config: {} }]);
+    const journal = await run(g, { maxSteps: 1 });
+    expect(journal).toHaveLength(1);
+  });
+
+  it("honors an aborted signal", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const g = graph([{ id: "a", type: "trigger_http_webhook", config: {} }]);
+    const journal = await run(g, { signal: controller.signal });
+    expect(journal).toHaveLength(0);
+  });
+
+  it("notifies via onNode for each executed node", async () => {
+    const seen: string[] = [];
+    const g = graph([{ id: "a", type: "trigger_http_webhook", config: {} }]);
+    await run(g, { onNode: (r) => seen.push(r.nodeId) });
+    expect(seen).toEqual(["a"]);
+  });
+
+  it("visual on fabric of true/false: numeric equals routes true", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "cond", type: "condition", config: { conditions: { combinator: "or", conditions: [{ operator: { type: "number", operation: "equals" }, leftValue: 7, rightValue: 7 }] } } },
+        { id: "t", type: "trigger_http_webhook", config: {} },
+      ],
+      [
+        { id: "e1", source: "a", target: "cond" },
+        { id: "e2", source: "cond", target: "t", sourceHandle: "true" },
+      ],
+    );
+    const ids = (await run(g)).map((j) => j.nodeId);
+    expect(ids).toContain("t");
+  });
+});

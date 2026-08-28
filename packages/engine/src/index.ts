@@ -1,0 +1,13 @@
+// Flenq engine — the graph interpreter + executors (spec §6). Deployment-free:
+// the interpreter only needs a `Step` surface (Workflows in production, inline
+// in tests).
+
+export * from "./types";
+export { Interpreter, type InterpreterOptions } from "./interpreter";
+export { buildRegistry, type Adapters } from "./registry";
+export { conditionExecutor, delayExecutor } from "./executors/logic";
+export { httpExecutor } from "./executors/http";
+export { aiExecutor, type AiAdapter } from "./executors/ai";
+export { browserExecutor, type BrowserAdapter } from "./executors/browser";
+export { dataExecutor, type DataAdapter } from "./executors/data";
+export { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
