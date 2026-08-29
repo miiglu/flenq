@@ -6,6 +6,9 @@ import { browserExecutor, type BrowserAdapter } from "./executors/browser";
 import { dataExecutor, type DataAdapter } from "./executors/data";
 import { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
 import { mediaExecutor, type MediaAdapter } from "./executors/media";
+import { agentExecutor } from "./executors/agent";
+import { memoryExecutor } from "./executors/memoryNode";
+import type { MemoryStore } from "./memory";
 
 /** Optional external adapters; when absent the executor returns a `fallback` result. */
 export interface Adapters {
@@ -14,6 +17,7 @@ export interface Adapters {
   data?: DataAdapter;
   chat?: ChatAdapter;
   media?: MediaAdapter;
+  memory?: MemoryStore;
 }
 
 /** Build the default executor registry from block type → executor. */
@@ -30,6 +34,8 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     media: mediaExecutor(adapters.media),
     chat_input: chatInputExecutor,
     chat_output: chatOutputExecutor(adapters.chat),
+    agent: agentExecutor(adapters.ai, adapters.memory),
+    memory: memoryExecutor(adapters.memory),
   };
 
   // Trigger blocks: their ingest is handled out-of-band (connector/queue); a

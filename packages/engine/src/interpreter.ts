@@ -49,6 +49,25 @@ export class Interpreter {
     this.log = options.log ?? (() => {});
   }
 
+  /** Runs another block type inline as a tool (used by the agent executor). */
+  private async runTool(
+    blockType: string,
+    config: Record<string, unknown>,
+    outputs: ValueMap,
+  ): Promise<Record<string, unknown>> {
+    const executor = this.registry[blockType];
+    if (!executor) return { error: `unknown tool "${blockType}"` };
+    return executor({
+      nodeId: `tool:${blockType}`,
+      nodeType: blockType,
+      config,
+      outputs,
+      step: this.step,
+      log: this.log,
+      signal: this.signal,
+    });
+  }
+
   async run(context: RunContext): Promise<Journal> {
     const graph = parseFlowGraph(context.graph as unknown as Record<string, unknown>);
     const outputs: ValueMap = {};
@@ -93,6 +112,24 @@ export class Interpreter {
       const merged = { ...(node.config ?? {}), ...(context.instanceConfig?.[node.id] ?? {}) };
       const resolved = resolveNodeConfig(merged, { outputs, globals: context.globals });
 
+      // An agent gets its memory from a wired Memory node (incoming edge on the
+      // "memory" input). Resolve that node's session key so agent + memory share
+      // the same store; default the key to the run's session id when unset.
+      if (node.type === "agent") {
+        const memEdge = (incoming.get(node.id) ?? []).find((e) => e.targetHandle === "memory");
+        if (memEdge) {
+          const memNode = graph.nodes.find((n) => n.id === memEdge.source);
+          if (memNode) {
+            const memMerged = { ...(memNode.config ?? {}), ...(context.instanceConfig?.[memNode.id] ?? {}) };
+            const memResolved = resolveNodeConfig(memMerged, { outputs, globals: context.globals });
+            resolved.memoryKey =
+              typeof memResolved.sessionKey === "string" && memResolved.sessionKey
+                ? memResolved.sessionKey
+                : (context.globals?.sessionId as string | undefined) ?? memNode.id;
+          }
+        }
+      }
+
       const start = Date.now();
       let result: NodeResult;
       try {
@@ -104,6 +141,7 @@ export class Interpreter {
           step: this.step,
           log: this.log,
           signal: this.signal,
+          toolRunner: (blockType, cfg) => this.runTool(blockType, cfg, outputs),
         });
         outputs[nodeId] = output;
         result = { nodeId, success: true, output, durationMs: Date.now() - start };

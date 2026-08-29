@@ -47,6 +47,12 @@ export interface RunContext {
   globals?: Record<string, unknown>;
 }
 
+/** Runs another block type inline as a tool (used by the agent executor). */
+export type ToolRunner = (
+  blockType: string,
+  config: Record<string, unknown>,
+) => Promise<NodeOutput>;
+
 /** The gap the interpreter must cross: an async executor per block type. */
 export interface ExecutorInput {
   nodeId: string;
@@ -61,6 +67,8 @@ export interface ExecutorInput {
   log: (msg: string) => void;
   /** Abort signal honoring external cancellation. */
   signal: AbortSignal;
+  /** Lets an executor invoke another block as a sub-step (agent tools). */
+  toolRunner?: ToolRunner;
 }
 
 export interface Executor {

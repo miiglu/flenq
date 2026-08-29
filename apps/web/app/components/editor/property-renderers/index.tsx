@@ -4,6 +4,7 @@ import { DatetimeRenderer } from "./DatetimeRenderer";
 import { ConditionBuilder } from "./ConditionBuilder";
 import { CodeRenderer } from "./CodeRenderer";
 import { SwitchBuilder } from "./SwitchBuilder";
+import { ToolsRenderer } from "./ToolsRenderer";
 import { resolveOptions, type ResolvedOptions } from "./options";
 
 export function PropertyRenderer({
@@ -89,6 +90,9 @@ export function PropertyRenderer({
     case "filter":
       return <ConditionBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
     case "collection":
+      if (prop.name === "tools") {
+        return <ToolsRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
+      }
       return (
         <>
           <FormLabel>{prop.displayName}</FormLabel>

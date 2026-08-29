@@ -59,7 +59,7 @@ export function CodeRenderer({
   return (
     <div style={{ width: "100%" }}>
       <Tag type="teal" size="sm" style={{ marginBottom: "0.35rem" }} disabled={false}>
-        {language === "json" ? "JSON" : "Bindable"}
+        {language === "json" ? "JSON" : "Dynamic"}
       </Tag>
       <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: "0 0 0.25rem" }}>{prop.displayName}</p>
       <TextArea
@@ -68,7 +68,7 @@ export function CodeRenderer({
         placeholder={
           language === "json"
             ? '{ "key": "value" }'
-            : 'Plain text or {{ step.trigger.body.field }}'
+            : "Describe the task for the AI…"
         }
         value={active}
         onChange={(e) => commit((e.target as HTMLTextAreaElement).value)}
@@ -89,7 +89,9 @@ export function CodeRenderer({
           )
         ) : (
           <span className="cds--label-description">
-            {bindCount > 0 ? `${bindCount} bindable variable${bindCount > 1 ? "s" : ""} — supports {{ }} references` : "Supports {{ }} variable references"}
+            {bindCount > 0
+              ? `${bindCount} value${bindCount > 1 ? "s" : ""} from earlier blocks inserted`
+              : "Describe the task. You can pull in a value from an earlier block."}
           </span>
         )}
       </div>

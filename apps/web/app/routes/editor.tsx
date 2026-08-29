@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent } from "@carbon/react";
-import { Save, Play, Sun, Moon } from "@carbon/icons-react";
+import { Save, Play, Sun, Moon, Undo, Redo } from "@carbon/icons-react";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
@@ -14,9 +14,74 @@ export function meta() {
 }
 
 export default function Editor() {
-  const [rfNodes, setRfNodes] = useState<Node[]>([]);
-  const [rfEdges, setRfEdges] = useState<Edge[]>([]);
+  const [rfNodes, setRfNodesRaw] = useState<Node[]>([]);
+  const [rfEdges, setRfEdgesRaw] = useState<Edge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  // ── Undo/redo history (coalesced, synced with inspector edits) ────────────
+  const nodesRef = useRef(rfNodes);
+  nodesRef.current = rfNodes;
+  const edgesRef = useRef(rfEdges);
+  edgesRef.current = rfEdges;
+  const history = useRef<{ n: Node[]; e: Edge[] }[]>([]);
+  const future = useRef<{ n: Node[]; e: Edge[] }[]>([]);
+  const baseline = useRef<{ n: Node[]; e: Edge[] } | null>(null);
+  const recTimer = useRef<number | null>(null);
+
+  const syncFlags = useCallback(() => {
+    setCanUndo(history.current.length > 0);
+    setCanRedo(future.current.length > 0);
+  }, []);
+
+  const record = useCallback(() => {
+    // Capture the pre-burst state once, then commit it shortly after edits settle
+    // so a burst of keystrokes / a drag counts as a single undo step.
+    if (!baseline.current) baseline.current = { n: nodesRef.current, e: edgesRef.current };
+    if (recTimer.current) clearTimeout(recTimer.current);
+    recTimer.current = window.setTimeout(() => {
+      if (baseline.current) {
+        history.current.push(baseline.current);
+        if (history.current.length > 100) history.current.shift();
+        future.current = [];
+        baseline.current = null;
+        syncFlags();
+      }
+    }, 400);
+  }, [syncFlags]);
+
+  const setRfNodes = useCallback((updater: Node[] | ((prev: Node[]) => Node[])) => {
+    record();
+    setRfNodesRaw(updater);
+  }, [record]);
+
+  const setRfEdges = useCallback((updater: Edge[] | ((prev: Edge[]) => Edge[])) => {
+    record();
+    setRfEdgesRaw(updater);
+  }, [record]);
+
+  const undo = useCallback(() => {
+    if (!history.current.length) return;
+    const prev = history.current.pop()!;
+    future.current.push({ n: nodesRef.current, e: edgesRef.current });
+    baseline.current = null;
+    if (recTimer.current) clearTimeout(recTimer.current);
+    setRfNodesRaw(prev.n);
+    setRfEdgesRaw(prev.e);
+    syncFlags();
+  }, [syncFlags]);
+
+  const redo = useCallback(() => {
+    if (!future.current.length) return;
+    const next = future.current.pop()!;
+    history.current.push({ n: nodesRef.current, e: edgesRef.current });
+    baseline.current = null;
+    if (recTimer.current) clearTimeout(recTimer.current);
+    setRfNodesRaw(next.n);
+    setRfEdgesRaw(next.e);
+    syncFlags();
+  }, [syncFlags]);
   const [theme, setTheme] = useState<"white" | "g100">("white");
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
@@ -50,6 +115,24 @@ export default function Editor() {
     document.documentElement.setAttribute("data-carbon-theme", next);
     document.documentElement.classList.toggle("dark", next === "g100");
   }, [theme]);
+
+  // Undo/redo keyboard shortcuts (Cmd/Ctrl+Z, Shift+Z or Ctrl+Y to redo).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (k === "y") {
+        e.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undo, redo]);
 
   const handleAddBlock = useCallback((type: string) => {
     const def = BLOCK_TYPES[type];
@@ -104,6 +187,8 @@ export default function Editor() {
           </HeaderNavigation>
           <div style={{ flex: 1 }} />
           <div style={{ display: "flex", gap: "0.25rem", alignItems: "center", paddingRight: "1rem" }}>
+            <Button kind="ghost" size="sm" renderIcon={Undo} disabled={!canUndo} iconDescription="Undo (Ctrl+Z)" tooltipPosition="bottom" hasIconOnly onClick={undo} />
+            <Button kind="ghost" size="sm" renderIcon={Redo} disabled={!canRedo} iconDescription="Redo (Ctrl+Shift+Z)" tooltipPosition="bottom" hasIconOnly onClick={redo} />
             <Button kind="ghost" size="sm" renderIcon={theme === "white" ? Moon : Sun} iconDescription="Toggle theme" tooltipPosition="bottom" hasIconOnly onClick={toggleTheme} />
             <Button kind="ghost" size="sm" renderIcon={Play} onClick={handleValidate}>
               Validate

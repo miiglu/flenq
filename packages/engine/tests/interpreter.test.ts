@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { Interpreter } from "../src/interpreter";
 import { buildRegistry } from "../src/registry";
+import { InMemoryStore } from "../src/memory";
+import type { AiAdapter } from "../src/executors/ai";
 import type { FlowGraph } from "@flenq/shared";
 
 const registry = buildRegistry();
@@ -18,6 +20,7 @@ function graph(nodes: Array<Record<string, unknown>>, edges: Array<Record<string
       source: String(e.source),
       target: String(e.target),
       sourceHandle: (e.sourceHandle as string | undefined),
+      targetHandle: (e.targetHandle as string | undefined),
     })),
   };
 }
@@ -232,5 +235,26 @@ describe("Interpreter (switch routing)", () => {
     const journal = await run(g);
     const ids = journal.map((j) => j.nodeId).sort();
     expect(ids).toEqual(["a", "c", "s"]);
+  });
+
+  it("agent resolves memory from a wired Memory node (no id field needed)", async () => {
+    const store = new InMemoryStore();
+    const ai: AiAdapter = { generate: async () => ({ text: "ANSWER: done" }) };
+    const reg = buildRegistry({ ai, memory: store });
+    const g = graph(
+      [
+        { id: "mem1", type: "memory", config: { sessionKey: "convABC", maxTurns: 20 } },
+        { id: "ag1", type: "agent", config: { prompt: "hi", maxSteps: 3 } },
+        { id: "out", type: "chat_output", config: { reply: "{{ step.ag1.text }}" } },
+      ],
+      [
+        { id: "e1", source: "mem1", target: "ag1", sourceHandle: "main", targetHandle: "memory" },
+        { id: "e2", source: "ag1", target: "out" },
+      ],
+    );
+    await new Interpreter({ registry: reg }).run({ graph: g, globals: { sessionId: "sessXYZ" } });
+    // Uses the Memory node's session key, NOT the run's session id.
+    expect((await store.load("mem:convABC")).length).toBeGreaterThan(0);
+    expect(await store.load("mem:sessXYZ")).toHaveLength(0);
   });
 });

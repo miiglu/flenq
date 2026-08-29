@@ -151,6 +151,45 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     executor: "ai",
   },
 
+  // ── Memory (shareable, measurable conversation store) ─────────────────────
+  memory: {
+    type: "memory",
+    displayName: "Memory",
+    group: CATALOG_GROUP.Data,
+    inputs: [],
+    outputs: ["main"],
+    properties: [
+      { type: "options", name: "store", displayName: "Backing store", options: [
+        { value: "session", name: "Session (fast, short-term)" },
+        { value: "d1", name: "Database (durable)" },
+        { value: "r2", name: "Blob storage (large transcripts)" },
+      ], defaultValue: "session" },
+      { type: "string", name: "sessionKey", displayName: "Session key (optional)", placeholder: "custom scope", description: "Defaults to the conversation/session id, so each chat keeps its own history. Set this to share one memory across conversations." },
+      { type: "number", name: "maxTurns", displayName: "Max turns kept", defaultValue: 20, min: 1, max: 200, step: 1 },
+      { type: "number", name: "retentionDays", displayName: "Retention (days)", defaultValue: 90, min: 1, max: 3650, step: 1 },
+    ],
+    executor: "memory",
+  },
+
+  // ── Agent (tool-calling + memory) ────────────────────────────────────────
+  agent: {
+    type: "agent",
+    displayName: "AI Agent",
+    group: CATALOG_GROUP.Ai,
+    inputs: ["main", "memory"],
+    outputs: ["main"],
+    properties: [
+      { type: "notice", name: "notice", displayName: "Notice", noticeText: "The agent works step by step: it decides what to do, uses the tool blocks you wire in, sees the result, and repeats until it has an answer. Wire a Memory node into the 'memory' input to give it context." },
+      { type: "options", name: "provider", displayName: "Provider", loadOptionsMethod: "aiProviders", description: "Defaults to Workers AI; override with a BYOK provider." },
+      { type: "options", name: "model", displayName: "Model", loadOptionsMethod: "aiModels" },
+      { type: "code", name: "systemPrompt", displayName: "System prompt (bindable)", language: "js" },
+      { type: "code", name: "prompt", displayName: "User message (bindable)", language: "js" },
+      { type: "collection", name: "tools", displayName: "Tools (block types it may call)" },
+      { type: "number", name: "maxSteps", displayName: "Max tool steps", defaultValue: 5, min: 1, max: 10, step: 1 },
+    ],
+    executor: "agent",
+  },
+
   // ── Browser ─────────────────────────────────────────────────────────────
   browser: {
     type: "browser",

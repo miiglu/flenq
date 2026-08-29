@@ -1,12 +1,14 @@
-import { memo } from "react";
+import { memo, useContext } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { Tile } from "@carbon/react";
+import { Tile, IconButton } from "@carbon/react";
 import {
   Calendar,
   Plug,
   Branch,
+  Split,
   Time,
   DataBase,
+  Book,
   Api,
   Screen,
   ChatLaunch,
@@ -14,12 +16,17 @@ import {
   Document,
   AiGenerate,
   MachineLearning,
+  Chip,
+  OverflowMenuVertical,
 } from "@carbon/icons-react";
+import { BLOCK_TYPES } from "@flenq/shared";
+import { NodeMenuContext } from "../nodeMenu";
 
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
   trigger_scheduler: Calendar,
   condition: Branch,
+  switch: Split,
   delay: Time,
   data_store: DataBase,
   http_request: Api,
@@ -27,6 +34,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   chat_input: ChatLaunch,
   chat_output: Send,
   ai: AiGenerate,
+  agent: Chip,
+  memory: Book,
   media: Document,
 };
 
@@ -34,6 +43,7 @@ const groupColor: Record<string, string> = {
   trigger_http_webhook: "#14b8a6",
   trigger_scheduler: "#14b8a6",
   condition: "#f59e0b",
+  switch: "#f59e0b",
   delay: "#f59e0b",
   ai: "#8b5cf6",
   data_store: "#0ea5e9",
@@ -41,6 +51,8 @@ const groupColor: Record<string, string> = {
   browser: "#ec4899",
   chat_input: "#14b8a6",
   chat_output: "#14b8a6",
+  agent: "#8b5cf6",
+  memory: "#0ea5e9",
   media: "#6366f1",
 };
 
@@ -51,6 +63,9 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
   const label = (props.data as { label?: string })?.label ?? type;
   const selected = props.selected;
   const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string };
+  const inputs: string[] =
+    (BLOCK_TYPES[type]?.inputs as Array<string> | undefined) ?? ["main"];
+  const menu = useContext(NodeMenuContext);
 
   // Output handles: switch -> one per case name + default; condition -> Match/Else;
   // everything else -> single main output.
@@ -78,15 +93,62 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         transition: "box-shadow 150ms ease, border-color 150ms ease",
       }}
     >
-      <Handle type="target" position={Position.Left} style={{ background: accent, width: 8, height: 8 }} />
-      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-        <Icon size={16} />
-        <span style={{ fontFamily: "Geist", fontWeight: 600, fontSize: "0.875rem", lineHeight: "1.2" }}>{label}</span>
+      {inputs.length > 0 && (
+        <>
+          <Handle type="target" position={Position.Left} style={{ background: accent, width: 8, height: 8 }} id={inputs[0]} />
+          {inputs.slice(1).map((inp, i) => (
+            <Handle
+              key={inp}
+              type="target"
+              position={Position.Left}
+              id={inp}
+              style={{ top: `${((i + 2) / (inputs.length + 1)) * 100}%`, background: accent, width: 8, height: 8 }}
+            />
+          ))}
+        </>
+      )}
+      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 40,
+              height: 40,
+              borderRadius: "50%",
+              border: `1px solid ${accent}`,
+              color: accent,
+              flexShrink: 0,
+            }}
+          >
+            <Icon size={22} />
+          </div>
+          <span style={{ fontFamily: "Geist", fontWeight: 600, fontSize: "0.875rem", lineHeight: "1.2" }}>{label}</span>
+        </div>
+        <IconButton
+          size="sm"
+          kind="ghost"
+          label="Node actions"
+          style={{ minWidth: 0, padding: 4 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            menu.open(props.id ?? type, r.right, r.bottom);
+          }}
+        >
+          <OverflowMenuVertical size={16} />
+        </IconButton>
       </div>
       <div style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)", marginTop: "0.25rem" }}>{type}</div>
-      <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginTop: "0.5rem" }}>
+      {inputs.length > 1 && (
+        <div style={{ fontSize: "0.65rem", color: "var(--cds-text-secondary)", marginTop: "0.15rem" }}>
+          inputs: {inputs.join(", ")}
+        </div>
+      )}
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginTop: "0.5rem", alignItems: "flex-end" }}>
         {outputs.map((o, i) => (
-          <div key={o.id} style={{ position: "relative", paddingRight: "0.75rem", fontSize: "0.7rem", color: "var(--cds-text-secondary)" }}>
+          <div key={o.id} style={{ position: "relative", paddingRight: "0.5rem", fontSize: "0.7rem", color: "var(--cds-text-secondary)", textAlign: "right" }}>
             {o.label}
             <Handle
               type="source"

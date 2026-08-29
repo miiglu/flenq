@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -18,20 +18,29 @@ import { Tile, ClickableTile } from "@carbon/react";
 import { Plug, Calendar } from "@carbon/icons-react";
 import { BaseNode } from "./nodes/BaseNode";
 import { createNodeId } from "~/lib/graph";
+import { BLOCK_TYPES } from "@flenq/shared";
+import { NodeMenuContext, type NodeMenuApi } from "./nodeMenu";
 
-const nodeTypes = {
-  trigger_http_webhook: BaseNode,
-  trigger_scheduler: BaseNode,
-  condition: BaseNode,
-  delay: BaseNode,
-  ai: BaseNode,
-  browser: BaseNode,
-  http_request: BaseNode,
-  data_store: BaseNode,
-  chat_input: BaseNode,
-  chat_output: BaseNode,
-  media: BaseNode,
+// Every declared block renders through the generic BaseNode. Deriving from
+// BLOCK_TYPES guarantees new blocks (agent, memory, …) appear on the canvas
+// without a hand-edited nodeTypes entry.
+const nodeTypes = Object.fromEntries(
+  Object.keys(BLOCK_TYPES).map((t) => [t, BaseNode]),
+);
+
+const menuItemStyle: React.CSSProperties = {
+  display: "block",
+  width: "100%",
+  textAlign: "left",
+  padding: "0.5rem 0.75rem",
+  border: "none",
+  background: "transparent",
+  color: "var(--cds-text-primary)",
+  font: "inherit",
+  fontSize: "0.875rem",
+  cursor: "pointer",
 };
+menuItemStyle.cursor = "pointer";
 
 /**
  * Fully controlled React Flow. The parent is the single source of truth for
@@ -76,6 +85,47 @@ export function FlowCanvas({
     [onSelectionChange],
   );
 
+  // ── Right-click / kebab context menu (Delete, Duplicate) ──────────────────
+  const [menu, setMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
+  const menuApi: NodeMenuApi = { open: (nodeId, x, y) => setMenu({ nodeId, x, y }) };
+
+  const onNodeContextMenu = useCallback(
+    (e: React.MouseEvent, node: Node) => {
+      e.preventDefault();
+      setMenu({ nodeId: node.id, x: e.clientX, y: e.clientY });
+    },
+    [],
+  );
+
+  const closeMenu = useCallback(() => setMenu(null), []);
+
+  const handleDelete = useCallback(
+    (nodeId: string) => {
+      onNodesChange?.((nodes as Node[]).filter((n) => n.id !== nodeId));
+      onEdgesChange?.((edges as Edge[]).filter((e) => e.source !== nodeId && e.target !== nodeId));
+      onSelectionChange?.(null);
+      closeMenu();
+    },
+    [edges, onNodesChange, onEdgesChange, onSelectionChange, closeMenu],
+  );
+
+  const handleDuplicate = useCallback(
+    (nodeId: string) => {
+      const src = (nodes as Node[]).find((n) => n.id === nodeId);
+      if (!src) return closeMenu();
+      const copy: Node = {
+        ...src,
+        id: createNodeId(),
+        position: { x: (src.position?.x ?? 0) + 40, y: (src.position?.y ?? 0) + 40 },
+        selected: false,
+        data: { ...src.data },
+      };
+      onNodesChange?.([...(nodes as Node[]), copy]);
+      setMenu(null);
+    },
+    [nodes, onNodesChange],
+  );
+
   const onDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
@@ -104,32 +154,71 @@ export function FlowCanvas({
   const isEmpty = nodes.length === 0;
 
   return (
-    <div style={{ flex: 1, height: "100%", position: "relative" }}>
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        onNodesChange={handleNodesChange}
-        onEdgesChange={handleEdgesChange}
-        onConnect={onConnect}
-        onSelectionChange={onSelection}
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        nodeTypes={nodeTypes as never}
-        proOptions={{ hideAttribution: true }}
-        style={{ background: "var(--cds-background)" }}
-      >
-        <Background gap={16} size={1} color="var(--cds-border-subtle-01)" />
-        <Controls
-          style={
-            {
-              background: "var(--cds-layer-01)",
-              border: "1px solid var(--cds-border-subtle-01)",
-              borderRadius: "4px",
-            } as never
-          }
-        />
-        <MiniMap style={{ background: "var(--cds-layer-01)" }} maskColor="rgba(20,184,166,0.08)" />
-      </ReactFlow>
+    <div style={{ flex: 1, height: "100%", position: "relative" }} onClick={closeMenu}>
+      <NodeMenuContext.Provider value={menuApi}>
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={handleNodesChange}
+          onEdgesChange={handleEdgesChange}
+          onConnect={onConnect}
+          onSelectionChange={onSelection}
+          onNodeContextMenu={onNodeContextMenu}
+          onDragOver={onDragOver}
+          onDrop={onDrop}
+          nodeTypes={nodeTypes as never}
+          proOptions={{ hideAttribution: true }}
+          style={{ background: "var(--cds-background)" }}
+        >
+          <Background gap={16} size={1} color="var(--cds-border-subtle-01)" />
+          <Controls
+            style={
+              {
+                background: "var(--cds-layer-01)",
+                border: "1px solid var(--cds-border-subtle-01)",
+                borderRadius: "4px",
+              } as never
+            }
+          />
+          <MiniMap style={{ background: "var(--cds-layer-01)" }} maskColor="rgba(20,184,166,0.08)" />
+        </ReactFlow>
+      </NodeMenuContext.Provider>
+
+      {menu && (
+        <div
+          style={{
+            position: "fixed",
+            top: menu.y,
+            left: menu.x,
+            zIndex: 1000,
+            background: "var(--cds-layer-01)",
+            border: "1px solid var(--cds-border-subtle-01)",
+            borderRadius: "4px",
+            boxShadow: "0 2px 8px rgba(0,0,0,0.2)",
+            minWidth: 160,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            style={menuItemStyle}
+            onClick={() => {
+              onSelectionChange?.(menu.nodeId);
+              closeMenu();
+            }}
+          >
+            Select
+          </button>
+          <button style={menuItemStyle} onClick={() => handleDuplicate(menu.nodeId)}>
+            Duplicate
+          </button>
+          <button
+            style={{ ...menuItemStyle, color: "var(--cds-support-error)" }}
+            onClick={() => handleDelete(menu.nodeId)}
+          >
+            Delete
+          </button>
+        </div>
+      )}
 
       {isEmpty && onAdd && (
         <div

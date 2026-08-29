@@ -6,8 +6,10 @@ import {
   Calendar,
   Plug,
   Branch,
+  Split,
   Time,
   DataBase,
+  Book,
   Api,
   Screen,
   ChatLaunch,
@@ -15,12 +17,14 @@ import {
   Send,
   Document,
   AiGenerate,
+  Chip,
 } from "@carbon/icons-react";
 
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
   trigger_scheduler: Calendar,
   condition: Branch,
+  switch: Split,
   delay: Time,
   data_store: DataBase,
   http_request: Api,
@@ -28,6 +32,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   chat_input: ChatLaunch,
   chat_output: Send,
   ai: AiGenerate,
+  agent: Chip,
+  memory: Book,
   media: Document,
 };
 
@@ -36,6 +42,7 @@ const groupOrder = [
   CATALOG_GROUP.Logic,
   CATALOG_GROUP.Ai,
   CATALOG_GROUP.Data,
+  CATALOG_GROUP.Channel,
   CATALOG_GROUP.Browser,
   CATALOG_GROUP.Chat,
 ];
