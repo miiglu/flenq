@@ -29,6 +29,17 @@ export async function auth(c: Context, next: Next): Promise<void> {
   const role: Role = roleHeader && ["user", "developer", "admin"].includes(roleHeader) ? roleHeader : "user";
   const user: AuthUser = { id: userId, role };
   c.set("user", user);
+
+  // Dev-only: ensure the authenticated identity has a `users` row so FK
+  // constraints (agents.owner_id -> users.id, etc.) don't fail. Idempotent.
+  if (c.env.FLENQ_ENV === "development") {
+    await c.env.DB.prepare(
+      "INSERT OR IGNORE INTO users (id, email, role) VALUES (?, ?, ?)",
+    )
+      .bind(userId, `${userId}@local`, role)
+      .run();
+  }
+
   await next();
 }
 

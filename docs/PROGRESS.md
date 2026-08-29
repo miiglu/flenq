@@ -1,9 +1,15 @@
 # Flenq — Implementation Progress
 
 Capture of what has been **built in the codebase** (editor + engine), as of this session.
-Planning context lives in `session-summary.md`; architecture in `docs/architecture.md`.
+Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`.
 
 > Status legend: ✅ done · 🟡 partial (UI done, runtime stub) · ⬜ not started
+
+> **Phase A (persistence) — nearly finalized:** ✅ Editor Save/Load (web → `apps/api` → D1)
+> confirmed working; ✅ `connections`/`secrets` backend built. Only the **real `DataAdapter`**
+> (Hyperdrive/REST) + `resolveConnection` + per-owner quota remain before persistence is fully
+> closed. Runtime (Phase B) is scoped as a **static-interpreter-first / Dynamic-Workers-hybrid**
+> design (see `docs/spec.md` §2).
 
 ---
 
@@ -96,22 +102,67 @@ Planning context lives in `session-summary.md`; architecture in `docs/architectu
 
 - **Triggers have no input port** — they are entry points (webhook fires on request,
   scheduler on cron). They are *not* tools.
-- **Tools** = built-in action block *types* run inline by name. **Callable functions** = a
-  future user-authored named sub-flow invoked as a subroutine (`callFlow`). Different things.
+- **Tools** = built-in action block *types* run inline by name.
+- **Custom block** = a user-authored, reusable block that appears in the palette and is
+  **wired on the canvas** like any native block (usable in *any* flow, not agent-specific).
+  It encapsulates logic or a sub-flow; other users could publish it to the marketplace.
+- **Callable function (agent tool)** = a user-authored sub-flow the **AI agent invokes at
+  runtime by name** (`TOOL:`). Distinct from a custom block: custom block = *wired*; callable =
+  *model-called*. They share "reusable user logic" but are **separate building blocks**.
 - **Binding** = `{{ step.<id>.<field> }}` resolved at runtime; wire = execution order,
   binding = data reference.
 - **Memory** works by **wiring** (Memory → Agent `memory` port), not by binding.
 - **Store** persistence is intentionally a stub awaiting the `DataAdapter` + connection layer.
+- **Custom block ≠ callable function ≠ template.** Custom block = wired palette node
+  (references a sub-flow). Callable function = user sub-flow the **agent** invokes by name
+  (`TOOL:`). Template = pasted nodes (not a block). Custom block + callable share the
+  `callFlow` seam but are separate surfaces.
+- **`callFlow`** runs a saved sub-flow in a scoped/namespaced context (prefixed node IDs),
+  depth-guarded + cycle-detected; extracts exposed outputs. Used by `customExecutor` (wired)
+  and `toolRunner` (agent callable). Not built yet.
+- **Tools vs callable.** Built-in tools (block *types*) run via `runTool` — **already works**.
+  Callables run via `callFlow` (pending). `agent.tools` is an allowlist; ReAct loop feeds
+  tool observations back. Agent built-in tool usage is functional today; callables need `callFlow`.
+- **Data adapter (BYOD).** `connection` → `resolveConnection` (Secrets Store) →
+  `buildDataAdapter` (`platform` D1 / Hyperdrive `postgres`+`mysql` / `rest` fetch). Per-owner
+  **quota** enforced in the adapter (plan-tiered size cap on shared D1). **Parameterized
+  queries mandatory** (no SQL injection). Drizzle to unify D1+Postgres.
+- **Connectors taxonomy.** Channel connectors = per-Worker ingress (WhatsApp/Telegram/email/…);
+  action blocks = tool blocks, no Worker (Sheets/Calendar/social-post). Blocks are executors,
+  not per-Worker. (Source: `docs/architecture.md` §7.5.)
+- **Event / change triggers.** A `trigger_data_change` block (no input port) fires a flow on
+  source changes via **webhook** (push: Airtable/Notion/Supabase/Graph), **poll + watermark**
+  (Google Sheets / BYOD DB without webhooks; cursor in KV/D1), or **platform-native** (managed
+  D1 adapter publishes a write-event). Mirrors n8n's "On new row" triggers.
+- **Runtime model (decided): static-interpreter-first, Dynamic Workers as an enhancement (hybrid).**
+  v1 = `apps/engine` as a **normal Workflows Worker** with our interpreter (graph is *data*;
+  triggers call `env.WORKFLOWS.create({ params: { flowId } })`). Later adopt **Dynamic Workflows**
+  (`@cloudflare/dynamic-workflows`) for per-flow sandbox isolation and `@cloudflare/codemode`
+  `DynamicWorkerExecutor` for the untrusted `code` block. Full spec + business model in
+  `docs/spec.md` (§2, §4).
 
 ---
 
 ## 5. Pending / not yet built
 
 - ⬜ **Real `DataAdapter`** (D1/Postgres/…) + `connection` → client resolution (apps/api).
-- ⬜ **Connections/Secrets store** UI in Settings (web_search key, store connection).
+  - Must enforce a **per-owner storage quota** (plan-tiered size cap on the shared multi-tenant
+    D1: track bytes/rows per `ownerId`, reject writes over cap). D1's native limit alone does
+    **not** protect a single user in a shared DB. *(Last remaining Phase A item.)*
+- ✅ **Editor Save/Load wiring** — `apps/web` calls `POST/PATCH/GET /agents` (flowGraph); connection
+  picker fetches `/connections`. **Confirmed working** end-to-end.
+- ✅ **Connections/Secrets backend** — built (POST/GET/DELETE `/connections` + `/secrets`, RBAC,
+  value never returned). Settings **UI pending**.
+- ⬜ **Runtime (Phase B):** wire triggers → `env.WORKFLOWS.create()` on the static Workflows Worker;
+  later the Dynamic Workflows Loader (`docs/architecture.md` §7.8). `apps/engine` interpreter already
+  exists (`workflow.ts` + `packages/engine`).
 - ⬜ **`media` catalog block** (engine `mediaExecutor` exists, not placeable).
 - ⬜ **Vector memory backend** (embedding adapter + Vectorize) — deferred.
-- ⬜ **Callable / function (sub-flow) block** + `callFlow` interpreter seam.
+- ⬜ **Custom block type** (user-authored palette block: declaration + palette entry + wiring +
+  interpreter executes its body/sub-flow). Separate from agent callables.
+- ⬜ **Callable function (agent) block** + `callFlow` interpreter seam (sub-flow the agent invokes
+  at runtime by name).
+- ⬜ **`trigger_data_change` block** (webhook / poll+watermark / platform-native change events).
 - ⬜ **AI-assisted builder** (prompt → streamed flow onto canvas) — design agreed, not built.
 - ⬜ **Official Carbon theming migration** (currently `theme === "white" ? Moon : Sun`).
 

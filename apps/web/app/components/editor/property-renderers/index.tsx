@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { TextInput, NumberInput, Toggle, Dropdown, TextArea, InlineNotification, FormLabel } from "@carbon/react";
 import type { Property } from "@flenq/shared";
 import { DatetimeRenderer } from "./DatetimeRenderer";
@@ -6,6 +7,7 @@ import { CodeRenderer } from "./CodeRenderer";
 import { SwitchBuilder } from "./SwitchBuilder";
 import { ToolsRenderer } from "./ToolsRenderer";
 import { resolveOptions, type ResolvedOptions } from "./options";
+import { useConnections } from "../hooks/useConnections";
 import type { BindSource } from "./bindings";
 
 export function PropertyRenderer({
@@ -64,30 +66,8 @@ export function PropertyRenderer({
           onToggle={(checked) => onChange(checked)}
         />
       );
-    case "options": {
-      const items: ResolvedOptions =
-        (prop.options && prop.options.length > 0 ? prop.options : resolveOptions(prop.loadOptionsMethod, config)).map((o) => ({
-          id: o.value,
-          text: o.name,
-        })) ?? [];
-      const selected = items.find((i) => i.id === value) ?? null;
-      return (
-        <>
-          <FormLabel>{prop.displayName}</FormLabel>
-          {prop.description && <p className="cds--label-description">{prop.description}</p>}
-          <Dropdown
-            id={id}
-            titleText=""
-            label={items.length === 0 ? "No options" : prop.displayName}
-            items={items}
-            itemToString={(i) => (i ? i.text : "")}
-            selectedItem={selected}
-            onChange={({ selectedItem }) => onChange(selectedItem?.id)}
-            size="sm"
-          />
-        </>
-      );
-    }
+    case "options":
+      return <OptionsField prop={prop} value={value} onChange={onChange} config={config} />;
     case "code":
       return <CodeRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;
     case "filter":
@@ -126,4 +106,41 @@ export function PropertyRenderer({
         />
       );
   }
+}
+
+function OptionsField({
+  prop,
+  value,
+  onChange,
+  config,
+}: {
+  prop: Property;
+  value: unknown;
+  onChange: (v: unknown) => void;
+  config?: Record<string, unknown>;
+}) {
+  const id = `opt-${prop.name}`;
+  const connectionOptions = useConnections();
+  const base: ResolvedOptions =
+    (prop.options && prop.options.length > 0 ? prop.options : resolveOptions(prop.loadOptionsMethod, config)) ?? [];
+  const options = prop.loadOptionsMethod === "connections" ? connectionOptions : base;
+  const items = options.map((o) => ({ id: o.value, text: o.name }));
+  const selected = items.find((i) => i.id === value) ?? null;
+
+  return (
+    <>
+      <FormLabel>{prop.displayName}</FormLabel>
+      {prop.description && <p className="cds--label-description">{prop.description}</p>}
+      <Dropdown
+        id={id}
+        titleText=""
+        label={items.length === 0 ? "No options" : prop.displayName}
+        items={items}
+        itemToString={(i) => (i ? i.text : "")}
+        selectedItem={selected}
+        onChange={({ selectedItem }) => onChange(selectedItem?.id)}
+        size="sm"
+      />
+    </>
+  );
 }

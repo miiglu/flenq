@@ -118,6 +118,65 @@ export type RecordRow = {
   created_at: string;
 };
 
+/** User-authored reusable sub-flows (custom blocks + agent callables).
+ *  `kind` distinguishes the two surfaces; both store a flow_graph definition. */
+export type UserFlowRow = {
+  id: string;
+  owner_id: string; // → users.id
+  kind: "custom_block" | "callable";
+  name: string;
+  description?: string | null;
+  icon?: string | null;
+  graph: unknown; // FlowGraph JSON (the sub-flow body)
+  inputs: unknown; // exposed input ports / param schema (JSON)
+  outputs: unknown; // exposed output ports (JSON)
+  params: unknown; // parameter definitions (JSON)
+  published: boolean; // marketplace-eligible
+  created_at: string;
+  updated_at: string;
+};
+
+/** External connection descriptors (BYOD DBs, OAuth apps, REST bases).
+ *  Non-secret config only; secrets live in `secrets`. */
+export type ConnectionRow = {
+  id: string;
+  owner_id: string; // → users.id
+  name: string;
+  type: "platform" | "postgres" | "mysql" | "rest" | "d1" | "oauth";
+  config: unknown; // non-secret (host, hyperdrive id, base url, scopes…)
+  created_at: string;
+  updated_at: string;
+};
+
+/** Encrypted secrets (API keys, DB URLs, OAuth tokens). Keyed by owner + name. */
+export type SecretRow = {
+  id: string;
+  owner_id: string; // → users.id
+  connection_id?: string | null; // → connections.id when tied to a connection
+  name: string;
+  value: string; // encrypted at rest
+  created_at: string;
+};
+
+/** Per-owner storage quota usage for the managed (platform) D1 store. */
+export type StoreUsageRow = {
+  owner_id: string; // PK → users.id
+  bytes_used: number;
+  rows_used: number;
+  updated_at: string;
+};
+
+/** Watermark/cursor state for poll-based change triggers.
+ *  Preferred store is a Durable Object (`PollTrigger`, one per trigger_key) that also
+ *  owns the alarm; this D1 row is an optional fallback. */
+export type TriggerStateRow = {
+  id: string;
+  owner_id: string; // → users.id
+  trigger_key: string; // unique per trigger instance
+  cursor: unknown; // last-seen cursor/checksum (JSON)
+  updated_at: string;
+};
+
 /** Table registry for typed helpers (keys = table names). */
 export const TABLES = [
   "users",
@@ -129,5 +188,10 @@ export const TABLES = [
   "marketplace_sales",
   "royalty_ledger",
   "records",
+  "user_flows",
+  "connections",
+  "secrets",
+  "store_usage",
+  "trigger_state",
 ] as const;
 export type TableName = (typeof TABLES)[number];

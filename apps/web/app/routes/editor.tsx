@@ -5,7 +5,8 @@ import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { computeBindSources } from "~/components/editor/property-renderers/bindings";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
-import { validateGraph, createNodeId, fromReactFlow } from "~/lib/graph";
+import { validateGraph, createNodeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
+import { getAgent, createAgent, updateAgent } from "~/lib/api";
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { Node, Edge } from "@xyflow/react";
 import styles from "./editor.module.scss";
@@ -20,6 +21,8 @@ export default function Editor() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  const [agentId, setAgentId] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // ── Undo/redo history (coalesced, synced with inspector edits) ────────────
   const nodesRef = useRef(rfNodes);
@@ -140,6 +143,30 @@ export default function Editor() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo, redo]);
 
+  // Resolve which agent to load from the URL (?agent=) or the last-saved id.
+  // Done in an effect (client-only) — `window` is unavailable during SSR.
+  useEffect(() => {
+    const fromUrl = new URLSearchParams(window.location.search).get("agent");
+    const id = fromUrl ?? localStorage.getItem("flenq-agent-id");
+    if (id) setAgentId(id);
+  }, []);
+
+  // Load an existing flow when opened with ?agent=<id> (or the last saved id)
+  useEffect(() => {
+    if (!agentId) return;
+    let cancelled = false;
+    getAgent(agentId)
+      .then((row: { flowGraph?: { nodes?: unknown[]; edges?: unknown[] } }) => {
+        if (cancelled || !row.flowGraph) return;
+        if (row.flowGraph.nodes) setRfNodes(toReactFlowNodes(row.flowGraph.nodes as never));
+        if (row.flowGraph.edges) setRfEdges(toReactFlowEdges(row.flowGraph.edges as never));
+      })
+      .catch((e) => setSaveState({ ok: false, msg: `Load failed: ${e instanceof Error ? e.message : String(e)}` }));
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId]);
+
   const handleAddBlock = useCallback((type: string) => {
     const def = BLOCK_TYPES[type];
     const id = createNodeId();
@@ -172,9 +199,30 @@ export default function Editor() {
   }, [rfNodes, rfEdges]);
 
   const handleSave = useCallback(async () => {
-    handleValidate();
-    // TODO: POST to apps/api /agents/:id/graph — toast will show validate result as overlay
-  }, [handleValidate]);
+    const res = validateGraph(fromReactFlow(rfNodes as never, rfEdges as never));
+    if (!res.ok) {
+      setValidation({ ok: false, error: res.error });
+      setTimeout(() => setValidation(null), 3000);
+      return;
+    }
+    setSaveState({ ok: true, msg: "Saving…" });
+    try {
+      const payload = { name: "Flow", flowGraph: res.graph };
+      const row = agentId ? await updateAgent(agentId, payload) : await createAgent(payload);
+      const id = (row as { id: string }).id ?? agentId;
+      if (id) {
+        setAgentId(id);
+        localStorage.setItem("flenq-agent-id", id);
+        const url = new URL(window.location.href);
+        url.searchParams.set("agent", id);
+        window.history.replaceState({}, "", url);
+      }
+      setSaveState({ ok: true, msg: "Saved" });
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
+    setTimeout(() => setSaveState(null), 3000);
+  }, [agentId, rfNodes, rfEdges]);
 
   return (
     <Theme theme={theme}>
@@ -216,6 +264,18 @@ export default function Editor() {
                 subtitle={validation.error ?? (validation.ok ? "Ready to save" : "")}
                 timeout={3000}
                 onCloseButtonClick={() => setValidation(null)}
+                lowContrast
+              />
+            </div>
+          )}
+          {saveState && (
+            <div className={styles.toast}>
+              <ToastNotification
+                kind={saveState.ok ? "success" : "error"}
+                title={saveState.ok ? "Flow" : "Save error"}
+                subtitle={saveState.msg}
+                timeout={3000}
+                onCloseButtonClick={() => setSaveState(null)}
                 lowContrast
               />
             </div>

@@ -14,6 +14,8 @@ import { billingRoute } from "./modules/billing/billing.route";
 import { marketplaceRoute } from "./modules/marketplace/marketplace.route";
 import { recordsRoute } from "./modules/records/record.route";
 import { adminRoute } from "./modules/admin/admin.route";
+import { connectionsRoute } from "./modules/connections/connections.route";
+import { secretsRoute } from "./modules/secrets/secrets.route";
 
 type Variables = { user?: import("./middleware/auth").AuthUser; rbac?: unknown; validated_json?: unknown };
 
@@ -48,6 +50,8 @@ app.route("/billing", billingRoute);
 app.route("/marketplace", marketplaceRoute);
 app.route("/records", recordsRoute);
 app.route("/admin", adminRoute);
+app.route("/connections", connectionsRoute);
+app.route("/secrets", secretsRoute);
 
 app.notFound((c) => c.json({ error: "Not Found" }, 404));
 

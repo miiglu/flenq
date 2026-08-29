@@ -21,6 +21,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "ledger:read:own",
     "journals:read:own",
     "records:manage:own",
+    "connections:manage:own",
+    "secrets:manage:own",
   ],
   developer: [
     "users:read:self",
@@ -38,6 +40,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "ledger:read:own",
     "journals:read:own",
     "records:manage:own",
+    "connections:manage:own",
+    "secrets:manage:own",
   ],
   admin: [
     // admin has every permission
@@ -72,6 +76,10 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "journals:read:all",
     "records:manage:own",
     "records:read:all",
+    "connections:manage:own",
+    "connections:read:all",
+    "secrets:manage:own",
+    "secrets:read:all",
     "admin:access",
   ],
 };

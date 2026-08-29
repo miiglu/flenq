@@ -52,6 +52,12 @@ export const PERMISSIONS = [
   "records:manage:own",
   "records:read:all",
 
+  // connections / secrets (BYOD)
+  "connections:manage:own",
+  "connections:read:all",
+  "secrets:manage:own",
+  "secrets:read:all",
+
   // admin
   "admin:access",
 ] as const;

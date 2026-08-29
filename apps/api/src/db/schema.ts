@@ -9,7 +9,7 @@
  *
  * Money: integer minor units (cents/kobo), never float (fintech-grade).
  */
-import { sqliteTable, text, integer, index, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, index, uniqueIndex, primaryKey } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
 // ── replica of engine's journals (see apps/engine/src/db/schema.ts) ──
@@ -165,9 +165,87 @@ export const records = sqliteTable(
   (t) => [index("idx_records_owner_kind").on(t.ownerId, t.kind), index("idx_records_session").on(t.sessionId)],
 );
 
+// ── User-authored sub-flows (custom blocks + agent callables) ──
+export const userFlows = sqliteTable(
+  "user_flows",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id").notNull().references(() => users.id),
+    kind: text("kind", { enum: ["custom_block", "callable"] }).notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    icon: text("icon"),
+    graph: text("graph", { mode: "json" }).$type<unknown>().notNull(),
+    inputs: text("inputs", { mode: "json" }).$type<unknown>().notNull().default(sql`'[]'`),
+    outputs: text("outputs", { mode: "json" }).$type<unknown>().notNull().default(sql`'[]'`),
+    params: text("params", { mode: "json" }).$type<unknown>().notNull().default(sql`'[]'`),
+    published: integer("published", { mode: "boolean" }).notNull().default(false),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_userflows_owner").on(t.ownerId, t.kind)],
+);
+
+// ── Connections (BYOD descriptors; non-secret config only) ──
+export const connections = sqliteTable(
+  "connections",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id").notNull().references(() => users.id),
+    name: text("name").notNull(),
+    type: text("type", { enum: ["platform", "postgres", "mysql", "rest", "d1", "oauth"] }).notNull(),
+    config: text("config", { mode: "json" }).$type<unknown>().notNull().default(sql`'{}'`),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_connections_owner").on(t.ownerId)],
+);
+
+// ── Secrets (encrypted at rest) ──
+export const secrets = sqliteTable(
+  "secrets",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id").notNull().references(() => users.id),
+    connectionId: text("connection_id").references(() => connections.id),
+    name: text("name").notNull(),
+    value: text("value").notNull(), // encrypted at rest
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_secrets_owner").on(t.ownerId)],
+);
+
+// ── Per-owner storage quota (managed platform D1) ──
+export const storeUsage = sqliteTable(
+  "store_usage",
+  {
+    ownerId: text("owner_id").primaryKey().references(() => users.id),
+    bytesUsed: integer("bytes_used").notNull().default(0),
+    rowsUsed: integer("rows_used").notNull().default(0),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+);
+
+// ── Poll-trigger cursor (fallback; primary store is a PollTrigger Durable Object) ──
+export const triggerState = sqliteTable(
+  "trigger_state",
+  {
+    ownerId: text("owner_id").notNull().references(() => users.id),
+    triggerKey: text("trigger_key").notNull(),
+    cursor: text("cursor", { mode: "json" }).$type<unknown>().notNull().default(sql`'{}'`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [primaryKey({ columns: [t.ownerId, t.triggerKey] })],
+);
+
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type Agent = typeof agents.$inferSelect;
 export type Instance = typeof instances.$inferSelect;
 export type Template = typeof templates.$inferSelect;
 export type Journal = typeof journals.$inferSelect;
+export type UserFlow = typeof userFlows.$inferSelect;
+export type Connection = typeof connections.$inferSelect;
+export type Secret = typeof secrets.$inferSelect;
+export type StoreUsage = typeof storeUsage.$inferSelect;
+export type TriggerState = typeof triggerState.$inferSelect;

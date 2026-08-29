@@ -59,6 +59,9 @@ Connector Worker ──publish──▶ Cloudflare Queue ──consumer──▶
   parked agents nearly free.
 - Durable Objects are used only for **browser session persistence** + optional
   chat ingress shard — NOT as the graph engine.
+- See §7.8 — the engine is delivered as a **Worker Loader** that runs each flow as a
+  **Dynamic Workflow** (loaded on demand, isolated, per-flow governed), not one static
+  interpreter class.
 
 ### 1.3 Browser = Cloudflare Browser Run (no VPS)
 Headless Chrome on Cloudflare's network (Puppeteer/Playwright/CDP). Sessions
@@ -228,6 +231,9 @@ State of each seam today:
 - **data** — `DataAdapter` interface + `dataExecutor` are coded and type-correct, but
   **no implementation exists**; without `adapters.data` the store runs in `fallback`
   mode (no persistence). The `connection` field is the planned key → client resolver.
+  When implemented, the adapter enforces a **per-owner storage quota** (plan-tiered size
+  cap on the shared multi-tenant D1) — track bytes/rows per `ownerId`, reject writes over
+  cap. D1's native per-DB limit does not protect a single user in a shared DB.
 - **chat** — channel send adapter.
 - **media** — R2 adapter exists in `apps/engine`; the `media` block is **not yet in the
   catalog** (engine-only today).
@@ -284,7 +290,187 @@ flowchart LR
 
 ---
 
-## 7. Status
+## 7. Block / tool / data / connector design (editor + engine phase)
+
+These decisions were locked during the editor/engine build-out and refine §1–§4.
+
+### 7.1 Custom block vs callable function vs template (distinct)
+- **Custom block (macro)** — user-authored, reusable block in the palette, **wired on the
+  canvas** like a native block; references a saved sub-flow definition. Usable in *any* flow,
+  not agent-specific. Publishable to the marketplace.
+- **Callable function (agent tool)** — a user-authored sub-flow the **agent invokes at
+  runtime by name** (`TOOL:`). Not a canvas node; a runtime capability. Wired (custom block)
+  vs model-called (callable) — different surfaces, same `callFlow` seam.
+- **Template** — a pasted copy of nodes, *not* a block. Separate from both.
+
+### 7.2 `callFlow` execution seam
+- `callFlow(ref, inputs)` runs a saved sub-flow definition in a **scoped, namespaced**
+  context (prefixed node IDs so `{{ step.x.y }}` resolves locally, no parent collision).
+  Depth-guarded (~5–10) + cycle detection. Maps caller inputs → sub-flow entry inputs;
+  extracts exposed outputs → returns as the block's `NodeResult`. Shared by `customExecutor`
+  (wired) and `toolRunner` (agent callable). **Not yet implemented.**
+
+### 7.3 Agent tools model
+- `agent.tools` = **allowlist** of tool names (security boundary). Built-in tools (block
+  *types*) run via `runTool` (inline — **already works**). Callables run via `callFlow`
+  (pending). `toolRunner` dispatches by name. ReAct loop (`TOOL:`/`ANSWER:` protocol) feeds
+  observations back until `ANSWER:` or max iterations.
+
+### 7.4 Data adapter (external / BYOD) + per-user quota
+- Engine stays provider-agnostic via `DataAdapter`. `connection` → `resolveConnection`
+  (Secrets Store) → `buildDataAdapter(type, secrets)`.
+- Types: `platform` (managed multi-tenant D1, `ownerId` isolation + **quota**),
+  `postgres`/`mysql` (**Hyperdrive** edge pooler), `rest` (`fetch` to Supabase/REST/HTTP DB),
+  `d1` (user's own — lower priority).
+- **Per-owner quota** enforced in the adapter: track bytes/rows per `ownerId` (plan-tiered
+  cap); reject over cap. D1's native per-DB limit is insufficient in a shared DB. BYOD has no
+  platform cap (user owns size/cost).
+- **Parameterized queries mandatory** — `where`/`values` passed as bound params, never
+  string-concatenated (SQL-injection safe). Drizzle suggested to unify D1 + Postgres dialects.
+- State: `DataAdapter` interface + `dataExecutor` coded, stub (`fallback`); no real adapter.
+
+### 7.5 Connectors taxonomy
+- **Channel connectors** (per-Worker, ingress): services that *push* events (webhooks) —
+  WhatsApp, Telegram, SMS, web-chat, email, Gmail, LinkedIn/X/IG DMs. Each its own Worker →
+  Queue → triggers a flow.
+- **Action / integration blocks** (tool blocks, **NO Worker**): outbound API calls — Google
+  Sheets, Notion, Slack, Google Calendar, Outlook (calendar), social posting. Run via the
+  engine (http/SDK) + a Connection secret; agent-callable as tools.
+- A service may be **both** (Gmail/Outlook: channel + action). Marketplace: developers
+  publish both. **Blocks are executors, not per-Worker** — one flow = one engine runtime.
+
+### 7.6 Persistence / Save-Load (phase A — Save/Load ✅ confirmed 2026-08-29)
+- Flows persist: editor → `apps/api` (`createAgent` / `updateAgent` / `getAgent`) → D1
+  (`agents.flow_graph`). Editor Save/Load wired and confirmed working; load-on-open via
+  `?agent=` URL param or `localStorage`. Also persists connections/secrets (backend built).
+- Remaining: real `DataAdapter` (Hyperdrive/REST) + per-owner quota + `resolveConnection`
+  (backend wiring), then the runtime/trigger layer (§7.8).
+
+### 7.7 Event / change triggers ("listen for data changes")
+- A **`trigger_data_change`** block (no input port, like all triggers) fires a flow when a
+  source changes. Three mechanisms:
+  - **webhook (push)** — source emits events → connector Worker → Queue → flow. Used for
+    Airtable/Notion/Stripe, Supabase/Neon, Microsoft Graph (Excel/Outlook) change notifications.
+  - **poll + watermark** — a per-trigger **Durable Object** (`PollTrigger`) holds the cursor
+    and owns the alarm (ticks on `interval`). On alarm it fetches the source, diffs against the
+    stored cursor, fires the flow on delta, then updates the cursor — single-instance atomic,
+    nearly free when idle. Used for Google Sheets / static Excel / BYOD DBs without webhooks.
+    (A D1 `trigger_state` row is a fallback, but DO is preferred.)
+  - **platform-native** — managed D1 `DataAdapter` publishes a change event on every write →
+    Queue → flow (real-time, no polling).
+- Source→mechanism table lives in the editor/engine build notes. Mirrors n8n's
+  "On new row / On row updated" triggers.
+
+### 7.8 Runtime substrate — Dynamic Workers + Dynamic Workflows (decided 2026-08-29)
+
+Cloudflare **Dynamic Workers** (open beta, Workers Paid) spins up an isolated Worker
+*at runtime* from code supplied at request time. **Dynamic Workflows**
+(`@cloudflare/dynamic-workflows`, MIT) runs a Cloudflare Workflow *inside* a Dynamic
+Worker, so the workflow **definition is loaded per flow/tenant** instead of being fixed
+at deploy time. This is the runtime substrate for deployed flows — it replaces the
+hand-built "one engine Worker interprets all graphs" model.
+
+**Why (scaling):**
+- One Flenq deployment serves **unlimited distinct flows** — no per-flow Worker/deploy/registration.
+- **Near-zero idle cost**: a flow's isolate is created on demand and hibernates between
+  `step.sleep` / `step.waitForEvent`; dormant flows cost ≈ nothing. Cost scales with
+  *active* executions, not customer count.
+- **Isolate-level multi-tenancy** on the edge (ms boot, no VM/container cold start); the
+  Workflows engine handles persistence/retries/resume across isolate recycles.
+- **Per-flow isolation + governance**: each flow runs as its own Dynamic Worker, so we can
+  attach per-flow CPU/subrequest **limits**, **egress allow-lists**, and **BYOD quota**
+  (DO Facets give per-flow SQLite) — the pricing/connector/quota model. Untrusted user code
+  (the `code` block, agent-generated JS) is sandboxed per flow.
+
+**Model (three parts):**
+1. **Worker Loader** — the single deployed Worker (`apps/engine`); has a `worker_loaders`
+   binding (`LOADER`) + a `workflows` binding to a `DynamicWorkflow` class.
+2. **Dynamic Worker** — the per-flow code, loaded on demand by `env.LOADER.get(flowId, loaderFn)`.
+   For us this is our interpreter bundle (`packages/engine`), which reads the flow graph from
+   D1 by `flowId` and walks it with `step.do()` per node.
+3. **`DynamicWorkflow` class** — `createDynamicWorkflowEntrypoint(...)` reloads the correct
+   flow's Dynamic Worker when the engine resumes a step, using `flowId`/`ownerId` from instance
+   metadata.
+
+**Glue:** `wrapWorkflowBinding({ flowId, ownerId })` tags every `create()` so the engine routes
+back to the right flow on resume. The Dynamic Worker sees a normal `Workflow` binding
+(`env.WORKFLOWS`).
+
+**Integration (MVP, design "a" — interpreter-inside-Dynamic-Worker):**
+- Triggers (`trigger_http_webhook` / `trigger_scheduler` / `trigger_data_change`) call
+  `env.WORKFLOWS.create({ params: { flowId } })`.
+- `loadFlow(flowId)` returns the interpreter module + `env: { WORKFLOWS: wrapWorkflowBinding({ flowId, ownerId }), DB, SECRETS, ... }`;
+  the interpreter's `run(event, step)` reads the graph from D1 and `step.do()`s each node.
+- Scheduler sleeps → `step.sleep()`; approval waits → `step.waitForEvent()` (native).
+- Per-flow limits/egress/quota attached via the Dynamic Worker's bindings (plan tiers, connector
+  allow-lists, DO-Facet SQLite for the BYOD cap).
+
+**vs the "normal" (static) Workflow we use today:** static = one workflow *class* in our deploy
+switching on `flowId` data (our current interpreter); dynamic = the workflow *code* is loaded per
+flow as isolated, governed, reclaimable code. Both know the customer via `flowId`; the difference
+is **isolation + governance + idle-cost**, not "knowing which customer."
+
+**Major caveats / open items:**
+- **Dynamic Workers is open beta on the Workers Paid plan** (entitlement required for prod;
+  local dev works via `wrangler dev` — the playground runs on `localhost`).
+- Requires `worker_loaders` + `workflows` bindings in `apps/engine/wrangler.jsonc`.
+- **Never put secrets in `wrapWorkflowBinding` metadata** (persisted in the event payload,
+  readable via `instance.status()`). Route only `flowId`/`ownerId`; fetch secrets from the
+  Secrets Store binding at runtime.
+- **Pricing dimension**: billed on requests + CPU time + **unique Dynamic Workers created per
+  day** — keep a stable per-`flowId` mapping (not per-invocation) so isolates are reused.
+- **Local module supply**: `LOADER.get(id, loaderFn)` needs the interpreter as a module string;
+  in dev we inline/import the `packages/engine` bundle, in prod we fetch/compile per flow (TBD).
+- The `apps/engine` pivot is a **refactor, not a rewrite** — `packages/engine` interpreter is
+  reused; we add the Loader + `DynamicWorkflow` wrapper and route triggers through `create()`.
+
+### 7.8.1 Implementation specifics (from full Dynamic Workers docs)
+
+These close the open items flagged above and turn §7.8 into a concrete build plan:
+
+- **`get(id, cb)` not `load()`** — `load(code)` creates a fresh Worker every call (billed as 1
+  unique Dynamic Worker per invocation). `get(flowId, cb)` **caches by ID**, reuses warm isolates,
+  and only runs `cb` on miss; `cb` must return identical code for the same id (change code → new
+  id). We key by `flowId` → 1 unique DW/day per active flow (not per run) and warm reuse cuts
+  repeated startup CPU (Dynamic Workers bill isolate-init + parse).
+- **`globalOutbound` = egress control** — `null` blocks all network (`fetch`/`connect` throw);
+  a loopback `ctx.exports` Service Binding redirects all outbound through our policy Worker. This
+  implements the §7.5 connector allow-list **at the sandbox boundary**, not in app code.
+- **`env` + `ctx.exports` loopback bindings** — inject per-flow bindings (DB, SECRETS, AI,
+  BROWSER, tool proxies) and per-flow identity (`flowId`/`ownerId` via `ctx.props`) **without
+  putting secrets in metadata** (which is persisted in the payload). Closes the metadata-secret
+  caveat cleanly.
+- **Build-time bundling** — Dynamic Workers accept no build step; TS must be pre-compiled.
+  `@cloudflare/worker-bundler`'s `createWorker()` compiles + bundles. Do it at **deploy time**,
+  embed the interpreter bundle string in the Loader, and `get()` returns it (no runtime bundling
+  cost). Resolves the "local module supply" open item.
+- **`@cloudflare/codemode` `DynamicWorkerExecutor`** — runs LLM-generated JS in an isolated
+  Dynamic Worker with `globalOutbound: null` (network blocked, only tool RPC proxies) + 30s timeout.
+  This is the safe sandbox for the `code` block and agent "code mode" — no custom work needed.
+- **`tails`** — attach a Tail Worker (`tails: [ctx.exports.FlowTail({ props: { flowId } })]`) for
+  per-flow log/error observability.
+- **Per-flow `limits` binding** (`cpuMs`/`subrequests`) enforces plan tiers at the sandbox — the
+  technical half of the charging model (see `docs/spec.md`).
+
+### 7.9 Sequencing decision — static-interpreter-first (hybrid)
+
+Dynamic Workers is an **enhancement, not a prerequisite**. Recommended path:
+
+- **v1 (now):** ship `apps/engine` as a **normal static Workflows Worker** with our interpreter
+  (already built in `packages/engine` + `apps/engine/workflow.ts`). One `WorkflowEntrypoint` class;
+  the graph is *data*; triggers call `env.WORKFLOWS.create({ params: { flowId } })`. Scales to 50k
+  concurrent/account, idle ≈ free, unlimited flows from one deploy. Per-flow governance
+  (limits/egress/quota) enforced *in-app* rather than at the sandbox boundary.
+- **Gap:** untrusted user code (`code` block / agent code-mode) needs a real sandbox. Options:
+  (a) defer the free-form `code` block (ship only the curated catalog), or (b) adopt Dynamic
+  Workers **only** for that block via `DynamicWorkerExecutor`.
+- **Hybrid (recommended):** static interpreter for orchestration now; add Dynamic Workers later
+  for full per-flow isolation, or adopt `@cloudflare/codemode` just for the `code` block. Avoids
+  betting the core runtime on a Paid-plan beta while still shipping.
+
+---
+
+## 8. Status
 
 | Area | State |
 |---|---|
@@ -292,8 +478,14 @@ flowchart LR
 | `packages/shared` (contract + evaluators) | ✅ done · 44 tests |
 | `packages/engine` (interpreter + executors) | ✅ done · 77 tests |
 | CI/CD staging + production workflows | ✅ in-repo (needs repo secrets + remote secrets to run) |
-| `apps/web` (React Flow + Carbon canvas) | 🟡 canvas + per-block inspectors built; save/load + adapter wiring pending |
-| `apps/engine` (Workflows Worker binding) | ⬜ next |
+| `apps/web` (React Flow + Carbon canvas) | 🟢 canvas + per-block inspectors + Save/Load (✅ confirmed); `DataAdapter` wiring pending |
+| `apps/api` (auth/agents + connections/secrets) | 🟢 Hono + Drizzle; agents CRUD (Save/Load backend) + `connections`/`secrets` modules + D1 migrations generated |
+| `apps/engine` (Workflows Worker) | 🟡 static interpreter **built**; Dynamic Workflows Loader design decided (§7.8 + §7.9 hybrid); pivot pending |
+| `DataAdapter` / runtime wiring | 🟡 interface + `dataExecutor` coded; real impl (Hyperdrive/REST) + `resolveConnection` + per-owner quota **pending** |
 | `apps/ai` (AI Worker) | ⬜ next |
 | `apps/connectors` (one Worker per channel) | ⬜ next |
-| `apps/api` (auth/agents/billing) + D1 migration | ⬜ next |
+
+> **Phase A (persistence) status:** ✅ Editor Save/Load (web → `apps/api` → D1) confirmed working;
+> ✅ `connections`/`secrets` backend modules built. Remaining tail = the **real `DataAdapter`**
+> (Hyperdrive/REST) + `resolveConnection` + per-owner quota, and wiring connections into the
+> running engine. The Dynamic Workflows Loader (§7.8) is the designated Phase B runtime.

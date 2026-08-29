@@ -89,7 +89,7 @@ export function resolveOptions(method: string | undefined, config: Record<string
  * the account at runtime); these are curated defaults so the editor is usable
  * before the connection API is wired.
  */
-const CONNECTIONS: ResolvedOptions = [
+export const CONNECTIONS: ResolvedOptions = [
   { name: "Platform (managed store)", value: "platform" },
   { name: "Postgres (BYOD)", value: "postgres" },
   { name: "MySQL (BYOD)", value: "mysql" },
