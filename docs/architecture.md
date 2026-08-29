@@ -290,9 +290,9 @@ flowchart LR
 |---|---|
 | Monorepo scaffold + tooling | ✅ done |
 | `packages/shared` (contract + evaluators) | ✅ done · 44 tests |
-| `packages/engine` (interpreter + executors) | ✅ done · 33 tests |
+| `packages/engine` (interpreter + executors) | ✅ done · 77 tests |
 | CI/CD staging + production workflows | ✅ in-repo (needs repo secrets + remote secrets to run) |
-| `apps/web` (React Flow + Carbon canvas) | ⬜ next |
+| `apps/web` (React Flow + Carbon canvas) | 🟡 canvas + per-block inspectors built; save/load + adapter wiring pending |
 | `apps/engine` (Workflows Worker binding) | ⬜ next |
 | `apps/ai` (AI Worker) | ⬜ next |
 | `apps/connectors` (one Worker per channel) | ⬜ next |
