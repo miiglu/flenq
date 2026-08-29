@@ -5,6 +5,7 @@ import { aiExecutor, type AiAdapter } from "./executors/ai";
 import { browserExecutor, type BrowserAdapter } from "./executors/browser";
 import { dataExecutor, type DataAdapter } from "./executors/data";
 import { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
+import { mediaExecutor, type MediaAdapter } from "./executors/media";
 
 /** Optional external adapters; when absent the executor returns a `fallback` result. */
 export interface Adapters {
@@ -12,6 +13,7 @@ export interface Adapters {
   browser?: BrowserAdapter;
   data?: DataAdapter;
   chat?: ChatAdapter;
+  media?: MediaAdapter;
 }
 
 /** Build the default executor registry from block type → executor. */
@@ -24,6 +26,7 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     ai: aiExecutor(adapters.ai),
     browser: browserExecutor(adapters.browser),
     data_store: dataExecutor(adapters.data),
+    media: mediaExecutor(adapters.media),
     chat_input: chatInputExecutor,
     chat_output: chatOutputExecutor(adapters.chat),
   };

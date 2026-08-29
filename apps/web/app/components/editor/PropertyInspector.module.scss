@@ -1,0 +1,57 @@
+@use "@carbon/styles/scss/spacing" as *;
+
+.inspector {
+  width: 20rem; // 320px compact
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--cds-border-subtle-01);
+  background: var(--cds-layer-01);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.header {
+  padding: $spacing-04 $spacing-05;
+  border-bottom: 1px solid var(--cds-border-subtle-01);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.title {
+  font-family: "Geist", sans-serif;
+  font-weight: 600;
+  font-size: 0.875rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subtitle {
+  font-size: 0.7rem;
+  color: var(--cds-text-secondary);
+}
+
+.body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: $spacing-05;
+}
+
+.footer {
+  padding: $spacing-04 $spacing-05;
+  border-top: 1px solid var(--cds-border-subtle-01);
+  display: flex;
+  gap: $spacing-03;
+}
+
+.empty {
+  width: 20rem;
+  border-left: 1px solid var(--cds-border-subtle-01);
+  background: var(--cds-layer-01);
+  padding: $spacing-05;
+  flex-shrink: 0;
+  overflow: hidden;
+}

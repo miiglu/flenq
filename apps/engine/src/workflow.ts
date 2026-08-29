@@ -13,6 +13,7 @@ import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type Workflo
 import { workflowsStep } from "./step";
 import { workersAiAdapter } from "./adapters/ai";
 import { stagehandBrowserAdapter } from "./adapters/browser";
+import { storageAdapter } from "./adapters/storage";
 import { createEngineDb, type EngineDb } from "./db/client";
 import { journals } from "./db/schema";
 import type { AgentParams } from "./params";
@@ -33,7 +34,8 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
     const registry = buildRegistry({
       ai: workersAiAdapter(this.env.AI, this.env.FLENQ_AI_GATEWAY),
-      browser: stagehandBrowserAdapter(this.env, { gatewayId: this.env.FLENQ_AI_GATEWAY }),
+      browser: stagehandBrowserAdapter(this.env, { gatewayId: this.env.FLENQ_AI_GATEWAY, media: storageAdapter(this.env.ROOT_STORAGE) }),
+      media: storageAdapter(this.env.ROOT_STORAGE),
     });
 
     const durableStep = workflowsStep(step);

@@ -47,6 +47,10 @@
     { "binding": "DB", "database_name": "flenq-dev", "database_id": "local-dev", "preview_database_id": "local-dev" }
   ],
 
+  "r2_buckets": [
+    { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media-dev", "preview_bucket_name": "flenq-engine-media-dev" }
+  ],
+
   "vars": {
     "FLENQ_ENV": "development"
   },
@@ -60,6 +64,9 @@
       ],
       "d1_databases": [
         { "binding": "DB", "database_name": "flenq-staging", "database_id": "placeholder-staging" }
+      ],
+      "r2_buckets": [
+        { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media-staging" }
       ]
     },
     "production": {
@@ -70,6 +77,9 @@
       ],
       "d1_databases": [
         { "binding": "DB", "database_name": "flenq", "database_id": "placeholder-production" }
+      ],
+      "r2_buckets": [
+        { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media" }
       ]
     }
   }

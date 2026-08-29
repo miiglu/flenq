@@ -5,6 +5,7 @@ import { aiExecutor } from "../src/executors/ai";
 import { browserExecutor } from "../src/executors/browser";
 import { dataExecutor } from "../src/executors/data";
 import { chatInputExecutor, chatOutputExecutor } from "../src/executors/chat";
+import { mediaExecutor } from "../src/executors/media";
 import type { ExecutorInput } from "../src/types";
 
 const base = {
@@ -124,6 +125,26 @@ describe("browserExecutor", () => {
   it("throws when url missing", async () => {
     await expect(browserExecutor(undefined)(input({ config: {} }))).rejects.toThrow(/Missing required property "url"/);
   });
+
+  it("captures a screenshot via the adapter and returns the storage url", async () => {
+    const shot = vi.fn().mockResolvedValue({
+      data: new Uint8Array([1, 2, 3]).buffer,
+      contentType: "image/png",
+      url: "/media/media/i/s/screenshot.png",
+    });
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), screenshot: shot })(input({
+      config: { url: "https://x", action: "screenshot", saveToStorage: true },
+    }));
+    expect(out.url).toContain("screenshot.png");
+    expect(shot).toHaveBeenCalledWith(expect.objectContaining({ saveToStorage: true, url: "https://x" }));
+  });
+
+  it("falls back when screenshot is not implemented", async () => {
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }) } as never)(input({
+      config: { url: "https://x", action: "screenshot", saveToStorage: true },
+    }));
+    expect(out.fallback).toBe(true);
+  });
 });
 
 describe("dataExecutor", () => {
@@ -158,6 +179,54 @@ describe("chat executors", () => {
     const send = vi.fn().mockResolvedValue({ messageId: "m1" });
     const out = await chatOutputExecutor({ send })(input({ config: { channel: "whatsapp", text: "reply" } }));
     expect(out.messageId).toBe("m1");
-    expect(send).toHaveBeenCalledWith({ channel: "whatsapp", text: "reply" });
+    expect(send).toHaveBeenCalledWith({ channel: "whatsapp", sessionId: undefined, text: "reply", media: undefined });
+  });
+
+  it("chat_output sends media attachments from a prior node url", async () => {
+    const send = vi.fn().mockResolvedValue({ messageId: "m2" });
+    const out = await chatOutputExecutor({ send })(input({
+      config: { channel: "web-chat", text: "here you go", mediaUrl: "/media/media/i1/s1/shot.png", mediaType: "image/png" },
+    }));
+    expect(send).toHaveBeenCalledWith({
+      channel: "web-chat",
+      sessionId: undefined,
+      text: "here you go",
+      media: [{ url: "/media/media/i1/s1/shot.png", contentType: "image/png" }],
+    });
+    expect(out.media).toHaveLength(1);
+  });
+});
+
+describe("mediaExecutor", () => {
+  it("falls back gracefully without an adapter", async () => {
+    const out = await mediaExecutor(undefined)(input({ config: { operation: "put" } }));
+    expect(out.fallback).toBe(true);
+  });
+
+  it("puts bytes and returns a storage url/key", async () => {
+    const put = vi.fn().mockResolvedValue({ key: "media/i/s/shot.png", url: "/media/media/i/s/shot.png", contentType: "image/png", size: 4 });
+    const out = await mediaExecutor({ put, get: async () => null, delete: async () => ({ ok: true }) })(input({
+      config: { operation: "put", fileName: "shot", contentType: "image/png", data: "\u0000\u0001\u0002\u0003" },
+    }));
+    expect(out).toMatchObject({ operation: "put", ok: true, key: "media/i/s/shot.png", contentType: "image/png" });
+    expect(out.url).toContain("shot");
+  });
+
+  it("gets bytes by key and decodes text", async () => {
+    const bytes = new TextEncoder().encode('{"a":1}').buffer;
+    const get = vi.fn().mockResolvedValue({ key: "media/i/s/x.json", data: bytes, contentType: "application/json" });
+    const out = await mediaExecutor({ put: async () => ({ key: "", url: "", contentType: "", size: 0 }), get, delete: async () => ({ ok: true }) })(input({
+      config: { operation: "get", key: "media/i/s/x.json" },
+    }));
+    expect(out).toMatchObject({ operation: "get", ok: true, found: true });
+    expect(out.data).toEqual({ a: 1 });
+  });
+
+  it("reports not found for a missing key", async () => {
+    const get = vi.fn().mockResolvedValue(null);
+    const out = await mediaExecutor({ put: async () => ({ key: "", url: "", contentType: "", size: 0 }), get, delete: async () => ({ ok: true }) })(input({
+      config: { operation: "get", key: "media/i/s/missing.png" },
+    }));
+    expect(out).toMatchObject({ operation: "get", ok: false, found: false });
   });
 });

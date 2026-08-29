@@ -1,0 +1,14 @@
+@import "@carbon/styles/css/styles.css";
+
+html {
+  font-family: "Geist", "Geist Sans", ui-sans-serif, system-ui, sans-serif;
+}
+html {
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.cds--side-nav--rail,
+.cds--side-nav--ux {
+  top: 0 !important;
+  margin-top: 0 !important;
+  padding-top: 0 !important;
+}

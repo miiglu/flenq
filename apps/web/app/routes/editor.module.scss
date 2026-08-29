@@ -1,0 +1,44 @@
+@use "@carbon/styles/scss/spacing" as *;
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--cds-background);
+  color: var(--cds-text-primary);
+}
+
+.content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  margin-top: 3rem; // offset for fixed Header (3rem)
+  position: relative;
+}
+
+.main {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+}
+
+.statusBar {
+  border-top: 1px solid var(--cds-border-subtle-01);
+  padding: $spacing-03 $spacing-05;
+  font-size: 0.75rem;
+  color: var(--cds-text-secondary);
+  background: var(--cds-layer-01);
+  flex-shrink: 0;
+  display: flex;
+  justify-content: space-between;
+}
+
+.toast {
+  position: absolute;
+  top: $spacing-05;
+  right: $spacing-05;
+  z-index: 5;
+  max-width: 400px;
+}

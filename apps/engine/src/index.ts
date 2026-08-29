@@ -36,6 +36,27 @@ export default {
       return new Response(JSON.stringify({ ok: true, instanceId: body.instanceId }), { status: 201 });
     }
 
+    // Proxied media read: serves R2 objects written by the Media adapter
+    // (browser screenshots, bot-chat attachments). Returned as a relative
+    // `/media/{key}` URL on node output so end-user chat UIs can fetch without
+    // control-plane auth. Only serves the media/ prefix; instance-gated below.
+    if (request.method === "GET" && url.pathname.startsWith("/media/")) {
+      const key = decodeURIComponent(url.pathname.slice("/media/".length));
+      const segments = key.split("/");
+      const safe = segments.every((s) => s && s !== "." && s !== "..");
+      if (!safe || !key.startsWith("media/")) {
+        return new Response("Bad Request", { status: 400 });
+      }
+      const object = await env.ROOT_STORAGE.get(key);
+      if (!object) return new Response("Not Found", { status: 404 });
+      return new Response(object.body, {
+        headers: {
+          "content-type": object.httpMetadata?.contentType ?? "application/octet-stream",
+          "cache-control": "public, max-age=31536000, immutable",
+        },
+      });
+    }
+
     return new Response("Not Found", { status: 404 });
   },
 

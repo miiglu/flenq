@@ -9,7 +9,7 @@
  */
 import { Stagehand } from "@browserbasehq/stagehand";
 import { endpointURLString } from "@cloudflare/playwright";
-import type { BrowserAdapter } from "@flenq/engine";
+import type { BrowserAdapter, MediaAdapter } from "@flenq/engine";
 import type { Env } from "../env";
 import { WorkersAiClient } from "./workersAiClient";
 
@@ -54,9 +54,10 @@ class StagehandSession {
 
 export function stagehandBrowserAdapter(
   env: Pick<Env, "AI" | "BROWSER">,
-  options: StagehandAdapterOptions = {},
+  options: StagehandAdapterOptions & { media?: MediaAdapter } = {},
 ): BrowserAdapter {
   const session = new StagehandSession(env, options.gatewayId);
+  const media = options.media;
 
   return {
     async navigate({ url }) {
@@ -70,6 +71,28 @@ export function stagehandBrowserAdapter(
       const instruction = prompt ?? "Extract the key content of this page";
       const { extraction } = await stagehand.page.extract({ instruction });
       return { data: extraction };
+    },
+    async screenshot({ url, saveToStorage, fileName, signal }) {
+      const stagehand = await session.ensure();
+      await Promise.race([
+        stagehand.page.goto(url),
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+      ]);
+      const buf = await stagehand.page.screenshot({ fullPage: true });
+      const data = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+      const contentType = "image/png";
+
+      if (!saveToStorage || !media) {
+        return { data, contentType };
+      }
+      const out = await media.put({
+        key: fileName ?? `screenshot-${Date.now()}`,
+        data,
+        contentType,
+      });
+      return { data, contentType, url: out.url, key: out.key };
     },
   };
 }

@@ -19,6 +19,7 @@ export const PropertyType = z.enum([
   "filter",
   "code",
   "notice",
+  "datetime",
 ]);
 export type PropertyType = z.infer<typeof PropertyType>;
 
@@ -68,6 +69,15 @@ export const Property = z.discriminatedUnion("type", [
   }),
   BaseProperty.extend({ type: z.literal("code"), language: z.enum(["js", "json"]).optional().default("js") }),
   BaseProperty.extend({ type: z.literal("notice"), noticeText: z.string().optional() }),
+  BaseProperty.extend({
+    type: z.literal("datetime"),
+    // Whether the renderer should also offer a time input (else date only).
+    includeTime: z.boolean().optional().default(true),
+    // Value format to persist. "iso" -> ISO-8601 string; "epochms" -> epoch ms number.
+    format: z.enum(["iso", "epochms"]).optional().default("iso"),
+    min: z.string().optional(),
+    max: z.string().optional(),
+  }),
 ]);
 export type Property = z.infer<typeof Property>;
 

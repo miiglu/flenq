@@ -29,7 +29,19 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     inputs: [],
     outputs: ["main"],
     properties: [
+      { type: "notice", name: "notice", displayName: "Notice", noticeText: "Triggers the flow on a schedule: recurring (cron) or one-shot at an exact time." },
+      {
+        type: "options",
+        name: "mode",
+        displayName: "Schedule type",
+        options: [
+          { name: "Recurring (cron)", value: "cron" },
+          { name: "One-shot (exact time)", value: "fireAt" },
+        ],
+        defaultValue: "cron",
+      },
       { type: "string", name: "cron", displayName: "Cron expression", placeholder: "0 9 * * *" },
+      { type: "datetime", name: "fireAt", displayName: "Fire at", includeTime: true, format: "epochms" },
       { type: "string", name: "timezone", displayName: "Timezone", defaultValue: "UTC" },
     ],
     executor: "trigger_scheduler",

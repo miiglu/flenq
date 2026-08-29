@@ -1,0 +1,37 @@
+@use "@carbon/styles/scss/theme" as *;
+
+.canvas {
+  flex: 1;
+  height: 100%;
+  position: relative;
+}
+
+.emptyOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.emptyCard {
+  pointer-events: auto;
+  max-width: 420px;
+  text-align: center;
+}
+
+.controlsOverride {
+  :global(.react-flow__controls-button) {
+    background: var(--cds-layer-01) !important;
+    border-color: var(--cds-border-subtle-01) !important;
+    color: var(--cds-icon-primary) !important;
+    fill: var(--cds-icon-primary) !important;
+  }
+  :global(.react-flow__controls-button:hover) {
+    background: var(--cds-layer-hover-01) !important;
+  }
+  :global(.react-flow__controls-button svg) {
+    fill: var(--cds-icon-primary) !important;
+  }
+}

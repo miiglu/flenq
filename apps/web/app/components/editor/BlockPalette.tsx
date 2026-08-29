@@ -1,0 +1,140 @@
+import { useMemo, useState } from "react";
+import { Search, SideNav, SideNavItems, SideNavLink, SideNavMenu } from "@carbon/react";
+import { BLOCK_TYPES } from "@flenq/shared";
+import { CATALOG_GROUP } from "@flenq/shared";
+import {
+  Calendar,
+  Plug,
+  Branch,
+  Time,
+  DataBase,
+  Api,
+  Screen,
+  Chat,
+  Document,
+  AiGenerate,
+} from "@carbon/icons-react";
+
+const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
+  trigger_http_webhook: Plug,
+  trigger_scheduler: Calendar,
+  condition: Branch,
+  delay: Time,
+  data_store: DataBase,
+  http_request: Api,
+  browser: Screen,
+  chat_input: Chat,
+  chat_output: Chat,
+  ai: AiGenerate,
+  media: Document,
+};
+
+const groupOrder = [
+  CATALOG_GROUP.Triggers,
+  CATALOG_GROUP.Logic,
+  CATALOG_GROUP.Ai,
+  CATALOG_GROUP.Data,
+  CATALOG_GROUP.Browser,
+  CATALOG_GROUP.Chat,
+];
+
+export function BlockPalette({
+  onAdd,
+  collapsed = false,
+}: {
+  onAdd: (type: string) => void;
+  collapsed?: boolean;
+  onToggle?: () => void;
+}) {
+  const [q, setQ] = useState("");
+
+  const groups = useMemo(() => {
+    const byGroup = new Map<string, Array<{ type: string; displayName: string }>>();
+    for (const [type, def] of Object.entries(BLOCK_TYPES)) {
+      if (q && !def.displayName.toLowerCase().includes(q.toLowerCase()) && !type.includes(q.toLowerCase())) continue;
+      const g = def.group ?? "other";
+      const arr = byGroup.get(g) ?? [];
+      arr.push({ type, displayName: def.displayName });
+      byGroup.set(g, arr);
+    }
+    return groupOrder.map((g) => [g, byGroup.get(g) ?? []] as const).filter(([, arr]) => arr.length > 0);
+  }, [q]);
+
+  // Left only Carbon SideNav isRail — 48 rail ↔ 256 expanded
+  // Fix: make inline (not fixed) so it doesn't overlay lower status bar
+  return (
+    <SideNav
+      isRail
+      expanded={!collapsed}
+      isFixedNav={false}
+      enterDelayMs={0}
+      aria-label="Blocks"
+      style={
+        {
+          background: "var(--cds-layer-01)",
+          borderRight: "1px solid var(--cds-border-subtle-01)",
+          position: "relative",
+          top: 0,
+          height: "100%",
+          flexShrink: 0,
+          marginTop: 0,
+          paddingTop: 0,
+        } as never
+      }
+    >
+      <SideNavItems>
+        <div style={{ padding: collapsed ? "0.5rem" : "0.75rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-01)" }}>
+          {!collapsed && (
+            <>
+              <div style={{ fontFamily: "Geist", fontWeight: 600, fontSize: "0.875rem", marginBottom: "0.5rem" }}>Blocks</div>
+              <Search size="sm" labelText="Search blocks" placeholder="Search blocks" value={q} onChange={(e) => setQ((e.target as HTMLInputElement).value)} />
+            </>
+          )}
+          {collapsed && <div style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", textAlign: "center" }}>Blocks</div>}
+        </div>
+        {collapsed
+          ? // Rail: icons only, flat, no chevron — icons keep same order as expanded
+          groups.flatMap(([, blocks]) =>
+            blocks.map(({ type, displayName }) => {
+              const Icon = iconMap[type] ?? Document;
+              return (
+                <SideNavLink
+                  key={type}
+                  renderIcon={Icon}
+                  onClick={() => onAdd(type)}
+                  draggable
+                  onDragStart={(e: React.DragEvent) => {
+                    e.dataTransfer.setData("application/reactflow", type);
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                >
+                  {displayName}
+                </SideNavLink>
+              );
+            }),
+          )
+          : groups.map(([group, blocks]) => (
+            <SideNavMenu key={group} title={group} defaultExpanded isActive={false}>
+              {blocks.map(({ type, displayName }) => {
+                const Icon = iconMap[type] ?? Document;
+                return (
+                  <SideNavLink
+                    key={type}
+                    renderIcon={Icon}
+                    onClick={() => onAdd(type)}
+                    draggable
+                    onDragStart={(e: React.DragEvent) => {
+                      e.dataTransfer.setData("application/reactflow", type);
+                      e.dataTransfer.effectAllowed = "move";
+                    }}
+                  >
+                    {displayName}
+                  </SideNavLink>
+                );
+              })}
+            </SideNavMenu>
+          ))}
+      </SideNavItems>
+    </SideNav>
+  );
+}

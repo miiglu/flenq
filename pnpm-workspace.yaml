@@ -1,3 +1,10 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# Pre-approve build scripts for packages that need them: `workerd` downloads
+# the platform binary and `esbuild` downloads/builds native bindings. Without
+# these, pnpm 11+ aborts the install with ERR_PNPM_IGNORED_BUILDS.
+allowBuilds:
+  esbuild: true
+  workerd: true

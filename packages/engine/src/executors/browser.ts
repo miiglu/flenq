@@ -5,6 +5,12 @@ import { runExecutor, field, requireField } from "./util";
 export interface BrowserAdapter {
   extract(params: { url: string; selector?: string; prompt?: string; maxSeconds?: number; signal?: AbortSignal }): Promise<{ data: unknown }>;
   navigate(params: { url: string; selector?: string; maxSeconds?: number; signal?: AbortSignal }): Promise<{ ok: true }>;
+  /**
+   * Capture a full-page screenshot. Returns raw bytes — the adapter (e.g.
+   * apps/engine's stagehand adapter) is responsible for persisting them to R2
+   * and attaching `url`/`key` when the block requests storage.
+   */
+  screenshot?(params: { url: string; selector?: string; maxSeconds?: number; signal?: AbortSignal; saveToStorage?: boolean; fileName?: string }): Promise<{ data: ArrayBuffer; contentType: string; url?: string; key?: string }>;
 }
 
 /**
@@ -20,12 +26,18 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
       const action = field<string>(config, "action", "goto");
       const selector = field<string | undefined>(config, "selector", undefined);
       const prompt = field<string | undefined>(config, "prompt", undefined);
+      const saveToStorage = field<boolean>(config, "saveToStorage", false);
+      const fileName = field<string | undefined>(config, "fileName", undefined);
       const maxSeconds = field<number>(config, "maxSeconds", 10);
 
       if (!adapter) {
         return { action, url, ok: false, fallback: true };
       }
-      const out = await step<{ data?: unknown; ok?: boolean }>(`browser:${action}`, () => {
+      const out = await step<{ data?: unknown; ok?: boolean; url?: string; key?: string }>(`browser:${action}`, () => {
+        if (action === "screenshot") {
+          if (!adapter.screenshot) return Promise.resolve({ ok: false, fallback: true });
+          return adapter.screenshot({ url, selector, maxSeconds, signal: input.signal, saveToStorage, fileName });
+        }
         if (action === "goto" || action === "click" || action === "fill") {
           return adapter.navigate({ url, selector, maxSeconds, signal: input.signal });
         }
