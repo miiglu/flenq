@@ -7,6 +7,7 @@ const TOOL_BLOCKS = [
   { value: "browser", label: "Browser" },
   { value: "data_store", label: "Data Store" },
   { value: "media", label: "Media" },
+  { value: "web_search", label: "Web Search" },
 ];
 
 export function ToolsRenderer({

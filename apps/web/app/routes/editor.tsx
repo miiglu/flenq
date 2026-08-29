@@ -3,6 +3,7 @@ import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, Header
 import { Save, Play, Sun, Moon, Undo, Redo } from "@carbon/icons-react";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
+import { computeBindSources } from "~/components/editor/property-renderers/bindings";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { validateGraph, createNodeId, fromReactFlow } from "~/lib/graph";
 import { BLOCK_TYPES } from "@flenq/shared";
@@ -97,6 +98,11 @@ export default function Editor() {
       config: (n.data?.config as Record<string, unknown>) ?? {},
     };
   }, [rfNodes, selectedId]);
+
+  const bindSources = useMemo(
+    () => (selectedId ? computeBindSources(rfNodes as never, rfEdges as never, selectedId) : []),
+    [rfNodes, rfEdges, selectedId],
+  );
 
   useEffect(() => {
     const saved = localStorage.getItem("flenq-theme") as "white" | "g100" | null;
@@ -229,6 +235,7 @@ export default function Editor() {
 
             <PropertyInspector
               node={selectedNode}
+              bindSources={bindSources}
               onChange={(patch) => {
                 if (!selectedId) return;
                 setRfNodes((prev) =>

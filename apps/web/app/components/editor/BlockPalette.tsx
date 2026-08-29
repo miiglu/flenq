@@ -12,6 +12,7 @@ import {
   Book,
   Api,
   Screen,
+  Search as SearchIcon,
   ChatLaunch,
   Chat,
   Send,
@@ -35,6 +36,7 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   agent: Chip,
   memory: Book,
   media: Document,
+  web_search: SearchIcon,
 };
 
 const groupOrder = [

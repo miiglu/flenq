@@ -6,6 +6,7 @@ import { CodeRenderer } from "./CodeRenderer";
 import { SwitchBuilder } from "./SwitchBuilder";
 import { ToolsRenderer } from "./ToolsRenderer";
 import { resolveOptions, type ResolvedOptions } from "./options";
+import type { BindSource } from "./bindings";
 
 export function PropertyRenderer({
   prop,
@@ -13,12 +14,14 @@ export function PropertyRenderer({
   onChange,
   nodeId,
   config,
+  bindSources,
 }: {
   prop: Property;
   value: unknown;
   onChange: (v: unknown) => void;
   nodeId: string;
   config?: Record<string, unknown>;
+  bindSources?: BindSource[];
 }) {
   const id = `${nodeId}-${prop.name}`;
 
@@ -86,7 +89,7 @@ export function PropertyRenderer({
       );
     }
     case "code":
-      return <CodeRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
+      return <CodeRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;
     case "filter":
       return <ConditionBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
     case "collection":

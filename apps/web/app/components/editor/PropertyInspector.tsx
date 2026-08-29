@@ -3,6 +3,8 @@ import { TrashCan, Save, Close, Download as ExportIcon, ImportExport } from "@ca
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { FlowNode } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
+import { DataStoreRenderer } from "./property-renderers/DataStoreRenderer";
+import type { BindSource } from "./property-renderers/bindings";
 
 function exportNode(node: FlowNode) {
   const payload = { type: node.type, config: node.config, name: node.name, position: node.position };
@@ -55,6 +57,11 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
     if (mode === "fireAt" && propName === "cron") return false;
     if (mode === "cron" && propName === "fireAt") return false;
   }
+  if (node.type === "web_search") {
+    const provider = (cfg.provider as string) ?? "brave";
+    if (provider === "platform" && propName === "apiKey") return false;
+    if (provider !== "google" && propName === "cx") return false;
+  }
   return true;
 }
 
@@ -64,12 +71,14 @@ export function PropertyInspector({
   onDelete,
   onCollapse,
   onImportNode,
+  bindSources,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
   onDelete: () => void;
   onCollapse?: () => void;
   onImportNode?: (node: FlowNode) => void;
+  bindSources?: BindSource[];
 }) {
   if (!node) {
     return (
@@ -110,20 +119,27 @@ export function PropertyInspector({
       </div>
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "0.75rem" }}>
         <Stack gap={4}>
-          {def.properties
-            .filter((prop) => isPropertyVisible(node, prop.name))
-            .map((prop) => (
-              <PropertyRenderer
-                key={prop.name}
-                prop={prop}
-                value={node.config[prop.name]}
-                onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
-                nodeId={node.id}
-                config={node.config}
-              />
-            ))}
-          {def.properties.filter((prop) => isPropertyVisible(node, prop.name)).length === 0 && (
-            <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)" }}>No configurable properties.</p>
+          {node.type === "data_store" ? (
+            <DataStoreRenderer node={node} onChange={onChange} bindSources={bindSources} />
+          ) : (
+            <>
+              {def.properties
+                .filter((prop) => isPropertyVisible(node, prop.name))
+                .map((prop) => (
+                  <PropertyRenderer
+                    key={prop.name}
+                    prop={prop}
+                    value={node.config[prop.name]}
+                    onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
+                    nodeId={node.id}
+                    config={node.config}
+                    bindSources={bindSources}
+                  />
+                ))}
+              {def.properties.filter((prop) => isPropertyVisible(node, prop.name)).length === 0 && (
+                <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)" }}>No configurable properties.</p>
+              )}
+            </>
           )}
         </Stack>
       </div>

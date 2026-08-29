@@ -8,6 +8,7 @@ import { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./execu
 import { mediaExecutor, type MediaAdapter } from "./executors/media";
 import { agentExecutor } from "./executors/agent";
 import { memoryExecutor } from "./executors/memoryNode";
+import { webSearchExecutor } from "./executors/webSearch";
 import type { MemoryStore } from "./memory";
 
 /** Optional external adapters; when absent the executor returns a `fallback` result. */
@@ -32,6 +33,7 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     browser: browserExecutor(adapters.browser),
     data_store: dataExecutor(adapters.data),
     media: mediaExecutor(adapters.media),
+    web_search: webSearchExecutor(),
     chat_input: chatInputExecutor,
     chat_output: chatOutputExecutor(adapters.chat),
     agent: agentExecutor(adapters.ai, adapters.memory),

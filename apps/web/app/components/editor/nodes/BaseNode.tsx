@@ -11,6 +11,7 @@ import {
   Book,
   Api,
   Screen,
+  Search,
   ChatLaunch,
   Send,
   Document,
@@ -37,6 +38,7 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   agent: Chip,
   memory: Book,
   media: Document,
+  web_search: Search,
 };
 
 const groupColor: Record<string, string> = {
@@ -54,6 +56,7 @@ const groupColor: Record<string, string> = {
   agent: "#8b5cf6",
   memory: "#0ea5e9",
   media: "#6366f1",
+  web_search: "#14b8a6",
 };
 
 export const BaseNode = memo(function BaseNode(props: NodeProps) {

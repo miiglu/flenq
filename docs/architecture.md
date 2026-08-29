@@ -185,7 +185,7 @@ packages/shared/src/
   conditions/   filter operator types, condition schema, evaluator
   message/      Message model + roles + InboundEvent
   flow/         flow_graph types + {{step.id.field}} binding resolver
-  catalog/      built-in block declarations (logic/http/ai/browser/triggers/chat)
+  catalog/      built-in block declarations (logic · switch · http · ai · agent · browser · data_store · web_search · media · memory · triggers · chat)
   db/           D1 table TS types (actual .sql lives in apps/api)
 ```
 
@@ -196,11 +196,51 @@ provider, Browser Run, D1, chat channel) is pluggable.
 
 ```
 packages/engine/src/
-  interpreter.ts   walks flow_graph, resolves bindings, routes true/false, journals
-  registry.ts      block-type → executor; adapters {ai,browser,data,chat}
-  executors/       condition · delay · http · ai · browser · data · chat
+  interpreter.ts   walks flow_graph, resolves bindings, routes true/false, journals;
+                   runTool(name,args) for agent tools; memory-edge resolution
+  registry.ts      block-type → executor; adapters {ai,browser,data,chat,media,memory}
+  executors/       condition · delay · switch · http · ai · agent · browser ·
+                   data_store · web_search · media · memory · chat
   types.ts         Step / ExecutorInput / NodeResult / Journal contracts
 ```
+
+---
+
+### 4.3 Runtime / adapter seam (current state)
+
+Executors are **adapter-injected** so external infrastructure stays pluggable. The
+registry accepts:
+
+```ts
+interface Adapters {
+  ai?: AiAdapter;
+  browser?: BrowserAdapter;
+  data?: DataAdapter;        // interface built, NO implementation yet
+  chat?: ChatAdapter;
+  media?: MediaAdapter;
+  memory?: MemoryStore;      // in-memory only, for now
+}
+```
+
+State of each seam today:
+- **ai** — wired when a provider adapter is supplied; otherwise stateless `fallback`.
+- **browser** — adapter-driven (Cloudflare Browser Run target).
+- **data** — `DataAdapter` interface + `dataExecutor` are coded and type-correct, but
+  **no implementation exists**; without `adapters.data` the store runs in `fallback`
+  mode (no persistence). The `connection` field is the planned key → client resolver.
+- **chat** — channel send adapter.
+- **media** — R2 adapter exists in `apps/engine`; the `media` block is **not yet in the
+  catalog** (engine-only today).
+- **memory** — `InMemoryStore` only; durable D1/R2/KV backing deferred (vector backend
+  deferred).
+
+Interpreter extras:
+- `runTool(name, args)` — lets the **agent** invoke a block *type* inline as a tool
+  (http_request / browser / data_store / media / web_search). Tools are primitive
+  actions, not user-authored sub-flows.
+- **Memory edge resolution** — the interpreter follows the incoming `memory` edge
+  (targetHandle === `"memory"`) to find the Memory node and keys its store by that
+  node's `sessionKey`.
 
 ---
 

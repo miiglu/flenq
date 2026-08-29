@@ -6,6 +6,7 @@ import { browserExecutor } from "../src/executors/browser";
 import { dataExecutor } from "../src/executors/data";
 import { chatInputExecutor, chatOutputExecutor } from "../src/executors/chat";
 import { mediaExecutor } from "../src/executors/media";
+import { webSearchExecutor } from "../src/executors/webSearch";
 import type { ExecutorInput } from "../src/types";
 
 const base = {
@@ -150,16 +151,17 @@ describe("browserExecutor", () => {
 describe("dataExecutor", () => {
   it("stores via adapter", async () => {
     const store = vi.fn().mockResolvedValue({ id: "rec1" });
-    const out = await dataExecutor({ store, query: async () => ({ rows: [] }) })(input({ config: { operation: "store", payload: { v: 1 } } }));
+    const out = await dataExecutor({ store, query: async () => ({ rows: [] }) })(input({ config: { operation: "insert", table: "users", values: { v: 1 } } }));
     expect(out.id).toBe("rec1");
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ operation: "insert", table: "users" }));
   });
   it("queries via adapter", async () => {
     const query = vi.fn().mockResolvedValue({ rows: [{ a: 1 }] });
-    const out = await dataExecutor({ store: async () => ({ id: "" }), query })(input({ config: { operation: "query" } }));
+    const out = await dataExecutor({ store: async () => ({ id: "" }), query })(input({ config: { operation: "query", sql: "SELECT 1" } }));
     expect(out.rows).toEqual([{ a: 1 }]);
   });
   it("falls back without an adapter", async () => {
-    const out = await dataExecutor(undefined)(input({ config: { operation: "store" } }));
+    const out = await dataExecutor(undefined)(input({ config: { operation: "select" } }));
     expect(out.fallback).toBe(true);
   });
 });
@@ -261,5 +263,42 @@ describe("switchExecutor", () => {
       },
     }));
     expect(out.match).toBe("other");
+  });
+});
+
+describe("webSearchExecutor", () => {
+  it("normalizes brave results", async () => {
+    const fakeFetch = (async () => ({
+      ok: true,
+      json: async () => ({ web: { results: [{ title: "T", url: "https://x.com", description: "D" }] } }),
+    })) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch)(input({
+      config: { provider: "brave", query: "cats", count: 3, apiKey: "k" },
+    }));
+    const results = out.results as Array<{ title: string; url: string; snippet: string }>;
+    expect(results.length).toBe(1);
+    expect(results[0].title).toBe("T");
+    expect(results[0].url).toBe("https://x.com");
+  });
+
+  it("returns empty when query is missing", async () => {
+    const out = await webSearchExecutor((async () => ({ ok: true, json: async () => ({}) })) as unknown as typeof fetch)(
+      input({ config: { provider: "brave" } }),
+    );
+    expect(out.error).toBe("missing query");
+    expect(out.results).toEqual([]);
+  });
+
+  it("normalizes google results", async () => {
+    const fakeFetch = (async () => ({
+      ok: true,
+      json: async () => ({ items: [{ title: "G", link: "https://g.com", snippet: "S" }] }),
+    })) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch)(input({
+      config: { provider: "google", query: "cats", apiKey: "k", cx: "cx1", count: 3 },
+    }));
+    const results = out.results as Array<{ title: string; url: string; snippet: string }>;
+    expect(results.length).toBe(1);
+    expect(results[0].url).toBe("https://g.com");
   });
 });

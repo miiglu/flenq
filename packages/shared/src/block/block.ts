@@ -67,7 +67,11 @@ export const Property = z.discriminatedUnion("type", [
     // The full condition schema lives in ../conditions.
     typeValidation: z.enum(["strict", "loose"]).optional(),
   }),
-  BaseProperty.extend({ type: z.literal("code"), language: z.enum(["js", "json"]).optional().default("js") }),
+  BaseProperty.extend({
+    type: z.literal("code"),
+    language: z.enum(["js", "json", "javascript", "sql"]).optional().default("js"),
+    placeholder: z.string().optional(),
+  }),
   BaseProperty.extend({ type: z.literal("notice"), noticeText: z.string().optional() }),
   BaseProperty.extend({
     type: z.literal("datetime"),

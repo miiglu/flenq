@@ -1,30 +1,82 @@
 import type { Executor, ExecutorInput } from "../types";
 import { runExecutor, field } from "./util";
 
-/** Data-plane boundary (spec §5.7) — wired to D1/KV/R2 later. */
+/** Data-plane boundary (spec §5.7) — wired to D1/Postgres/etc. later (BYOD). */
 export interface DataAdapter {
-  store(params: { kind: string; sessionId?: string; payload: unknown; ownerId?: string }): Promise<{ id: string }>;
-  query(params: { kind: string; sessionId?: string; query?: unknown }): Promise<{ rows: unknown[] }>;
+  store(params: {
+    connection?: string;
+    table?: string;
+    operation: "insert" | "update" | "delete";
+    values?: unknown;
+    where?: string;
+    sessionId?: string;
+    ownerId?: string;
+  }): Promise<{ id?: string; affected?: number }>;
+  query(params: {
+    connection?: string;
+    table?: string;
+    columns?: string;
+    where?: string;
+    limit?: number;
+    sql?: string;
+    sessionId?: string;
+  }): Promise<{ rows: unknown[] }>;
 }
 
 /**
  * Data executor (store / query) — the generic records boundary. Falls back
- * gracefully before the D1 adapter is wired.
+ * gracefully before the DB adapter is wired.
  */
 export const dataExecutor = (adapter: DataAdapter | undefined): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
     return runExecutor(input, async (config, step) => {
-      const operation = field<string>(config, "operation", "store");
-      const kind = field<string>(config, "kind", "record");
+      const operation = field<string>(config, "operation", "select");
+      const connection = field<string | undefined>(config, "connection", undefined);
       const sessionId = field<string | undefined>(config, "sessionId", undefined);
 
       if (!adapter) {
         return { operation, ok: false, fallback: true };
       }
-      const out = await step<{ id?: string; rows?: unknown[] }>(`data:${operation}`, () => {
-        if (operation === "query") return adapter.query({ kind, sessionId, query: config.query });
-        return adapter.store({ kind, sessionId, payload: config.payload });
-      });
+
+      if (operation === "query") {
+        const out = await step<{ rows: unknown[] }>("data:query", () =>
+          adapter.query({
+            connection,
+            sql: field<string | undefined>(config, "sql", undefined),
+            table: field<string | undefined>(config, "table", undefined),
+            columns: field<string | undefined>(config, "columns", undefined),
+            where: field<string | undefined>(config, "where", undefined),
+            limit: field<number | undefined>(config, "limit", undefined),
+            sessionId,
+          }),
+        );
+        return { operation, ...out };
+      }
+
+      if (operation === "select") {
+        const out = await step<{ rows: unknown[] }>("data:select", () =>
+          adapter.query({
+            connection,
+            table: field<string | undefined>(config, "table", undefined),
+            columns: field<string | undefined>(config, "columns", undefined),
+            where: field<string | undefined>(config, "where", undefined),
+            limit: field<number | undefined>(config, "limit", undefined),
+            sessionId,
+          }),
+        );
+        return { operation, ...out };
+      }
+
+      const out = await step<{ id?: string; affected?: number }>(`data:${operation}`, () =>
+        adapter.store({
+          connection,
+          table: field<string | undefined>(config, "table", undefined),
+          operation: operation as "insert" | "update" | "delete",
+          values: config.values,
+          where: field<string | undefined>(config, "where", undefined),
+          sessionId,
+        }),
+      );
       return { operation, ...out };
     });
   };

@@ -73,6 +73,8 @@ export function resolveOptions(method: string | undefined, config: Record<string
       return PROVIDERS;
     case "channels":
       return CHANNELS;
+    case "connections":
+      return CONNECTIONS;
     case "aiModels": {
       const provider = (config?.provider as string) ?? AiProvider.WorkersAi;
       return MODELS[provider] ?? [];
@@ -81,3 +83,15 @@ export function resolveOptions(method: string | undefined, config: Record<string
       return [];
   }
 }
+
+/**
+ * BYOD database connections. Real connections are user-defined (resolved from
+ * the account at runtime); these are curated defaults so the editor is usable
+ * before the connection API is wired.
+ */
+const CONNECTIONS: ResolvedOptions = [
+  { name: "Platform (managed store)", value: "platform" },
+  { name: "Postgres (BYOD)", value: "postgres" },
+  { name: "MySQL (BYOD)", value: "mysql" },
+  { name: "Supabase (BYOD)", value: "supabase" },
+];
