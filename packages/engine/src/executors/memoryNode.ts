@@ -18,18 +18,39 @@ export const memoryExecutor = (store: MemoryStore | undefined): Executor => {
     return runExecutor(input, async (config) => {
       const sessionKey = field<string>(config, "sessionKey", input.nodeId);
       const maxTurns = Math.max(1, field<number>(config, "maxTurns", 20));
+      const query = field<string>(config, "query", "");
+      const rememberText = field<string>(config, "remember", "");
       const key = `mem:${sessionKey}`;
 
       if (!store) {
         return { history: [], count: 0, tokenEstimate: 0, fallback: true };
       }
 
+      if (rememberText && store.remember) {
+        try {
+          await store.remember(key, rememberText);
+        } catch {
+          // best-effort
+        }
+      }
+
       const all = await store.load(key);
       const history = all.slice(-maxTurns);
+
+      let recall = "";
+      if (query && store.recall) {
+        try {
+          recall = await store.recall(key, query);
+        } catch {
+          recall = "";
+        }
+      }
+
       return {
         history,
         count: history.length,
         tokenEstimate: estimateTokens(history),
+        recall,
         fallback: false,
       };
     });

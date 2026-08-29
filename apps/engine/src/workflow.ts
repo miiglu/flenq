@@ -14,6 +14,8 @@ import { workflowsStep } from "./step";
 import { workersAiAdapter } from "./adapters/ai";
 import { stagehandBrowserAdapter } from "./adapters/browser";
 import { storageAdapter } from "./adapters/storage";
+import { dataAdapter, d1SecretsResolver } from "./adapters/data";
+import { memoryStore } from "./adapters/memory";
 import { createEngineDb, type EngineDb } from "./db/client";
 import { journals } from "./db/schema";
 import type { AgentParams } from "./params";
@@ -36,6 +38,8 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       ai: workersAiAdapter(this.env.AI, this.env.FLENQ_AI_GATEWAY),
       browser: stagehandBrowserAdapter(this.env, { gatewayId: this.env.FLENQ_AI_GATEWAY, media: storageAdapter(this.env.ROOT_STORAGE) }),
       media: storageAdapter(this.env.ROOT_STORAGE),
+      data: dataAdapter({ db: this.env.DB, secretsResolver: d1SecretsResolver(this.env.DB) }),
+      memory: memoryStore(this.env, event.payload.agentId),
     });
 
     const durableStep = workflowsStep(step);

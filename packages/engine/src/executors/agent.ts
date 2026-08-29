@@ -49,14 +49,29 @@ export const agentExecutor = (
       const key = memoryKey ? `mem:${memoryKey}` : "";
       const history: MemoryTurn[] = key && memory ? await memory.load(key) : [];
 
+      // Durable semantic recall (Cloudflare Agent Memory). Enriches the prompt with
+      // cross-session facts; empty when the binding is absent or finds nothing.
+      let recalled = "";
+      if (key && memory?.recall) {
+        try {
+          recalled = await memory.recall(key, userPrompt);
+        } catch {
+          recalled = "";
+        }
+      }
+
       const toolLines = tools.length
         ? `Available tools:\n${tools.map((t) => `- ${t}`).join("\n")}\nTo use one, reply exactly:\nTOOL: <name>\n<json args>`
         : "No tools available. Reply with the answer directly.";
-      const system = [
+      const systemParts = [
         systemPrompt ? `You are an assistant. ${systemPrompt}` : "You are a helpful assistant.",
         toolLines,
         "When you have the final answer, reply exactly: ANSWER: <answer>",
-      ].join("\n\n");
+      ];
+      if (recalled) {
+        systemParts.push(`## Recalled memory\nUse the following durable facts remembered from past sessions when relevant:\n${recalled}`);
+      }
+      const system = systemParts.join("\n\n");
 
       const turns: MemoryTurn[] = [
         ...history,

@@ -14,6 +14,36 @@
  */
 import type { AgentParams } from "./params";
 
+/**
+ * Cloudflare Agent Memory binding (managed, semantic memory). Private beta: the
+ * binding is optional, so the engine degrades to KV-only transcript storage when
+ * it is absent (local dev / pre-beta accounts). Architecture §7.10, spec §3.8.
+ */
+export interface AgentMemoryMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+  timestamp?: Date;
+}
+export interface AgentMemoryProfile {
+  ingest(messages: AgentMemoryMessage[], options?: { sessionId?: string | null }): Promise<void>;
+  remember(memory: { content: string; sessionId?: string | null }): Promise<{ id: string }>;
+  recall(
+    query: string,
+    options?: { thinkingLevel?: "low" | "medium" | "high"; responseLength?: "short" | "medium" | "long" },
+  ): Promise<{ count: number; answer: string; candidates: Array<{ id: string; summary: string; sessionId: string | null; score: number }> }>;
+  list(options?: { limit?: number; cursor?: string; sessionId?: string; type?: string }): Promise<{
+    memories: Array<{ id: string; type: string; summary: string; sessionId: string | null }>;
+    cursor?: string;
+  }>;
+  get(id: string): Promise<unknown>;
+  delete(id: string): Promise<unknown>;
+  deleteSession(sessionId: string): Promise<void>;
+}
+export interface AgentMemoryBinding {
+  getProfile(name: string): Promise<AgentMemoryProfile>;
+  deleteProfile(name: string): Promise<void>;
+}
+
 export interface Env {
   AGENT_WORKFLOW: Workflow<AgentParams>;
   INBOUND_QUEUE: Queue<unknown>;
@@ -23,6 +53,10 @@ export interface Env {
   SESSION_STATE: KVNamespace;
   /** R2 blob store for engine-produced media (browser screenshots, chat attachments). */
   ROOT_STORAGE: R2Bucket;
+  /** Cloudflare Agent Memory binding (optional — private beta). Durable semantic memory. */
+  MEMORY?: AgentMemoryBinding;
+  /** Chat session Durable Object binding (web-chat real-time delivery). */
+  CHAT_SESSION?: ChatSessionBinding;
   /** Deployment target: development | staging | production. */
   FLENQ_ENV: string;
   /** Optional AI Gateway id (dashboard-provisioned). Omit to call Workers AI directly. */

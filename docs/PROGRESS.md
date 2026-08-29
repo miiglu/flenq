@@ -140,16 +140,28 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   (`@cloudflare/dynamic-workflows`) for per-flow sandbox isolation and `@cloudflare/codemode`
   `DynamicWorkerExecutor` for the untrusted `code` block. Full spec + business model in
   `docs/spec.md` (§2, §4).
+- **Storage architecture (decided).** Engine stores split by state, each isolated per entity:
+  `data_store` platform → **our DO-SQLite** (`DataStoreDO`, per owner/flow; scale upgrade from v1
+  D1); `data_store` BYOD (postgres/mysql/rest) → **direct TLS** to the user's DB (no DO/Hyperdrive);
+  `memory` (agent) → **Cloudflare Agent Memory** binding (managed; DO + Vectorize + Workers AI);
+  media → R2; cache/secrets → KV; journals → D1 (→ Queue). Runtime **resolver bridge** needed
+  (engine `DB` ≠ api D1) for BYOD to resolve at runtime.   (Architecture §7.10, spec §3.8.)
+- **Agent capability stack (decided).** One multi-modal `agent` orchestrates tools and can live inside a
+  workflow: model (Workers AI/AI Gateway), memory (Agent Memory — wired), vision (Workers AI multimodal —
+  planned `vision` block), web computer-use (Browser Run — built), local compute (`@cloudflare/computer`
+  workspace — planned `computer`/`code` block, early preview), plugins/skills (remote MCP servers — planned
+  `mcp` tool type), multi-channel chat (connectors + `ChatAdapter`). Users compose all on the canvas, no code
+  (spec §3.9, architecture §7.11).
 
 ---
 
 ## 5. Pending / not yet built
 
-- ⬜ **Real `DataAdapter`** (D1/Postgres/…) + `connection` → client resolution (apps/api).
-  - Must enforce a **per-owner storage quota** (plan-tiered size cap on the shared multi-tenant
-    D1: track bytes/rows per `ownerId`, reject writes over cap). D1's native limit alone does
-    **not** protect a single user in a shared DB. *(Last remaining Phase A item. Full adapter
-    build plan → `docs/adapters-checklist.md`.)*
+- ✅ **Real `DataAdapter`** (D1/Postgres/MySQL/REST) — `platform` (managed D1 + quota), `rest`,
+  and **`postgres`/`mysql` direct TLS** (no Hyperdrive) all built and **wired into
+  `apps/engine/src/workflow.ts`** (data_store block no longer falls back). `resolveConnection` via
+  `d1SecretsResolver` (shared-D1; requires engine `DB` = API D1). Per-scope quota enforced.
+  *(Full plan → `docs/adapters-checklist.md`.)*
 - ✅ **Editor Save/Load wiring** — `apps/web` calls `POST/PATCH/GET /agents` (flowGraph); connection
   picker fetches `/connections`. **Confirmed working** end-to-end.
 - ✅ **Connections/Secrets backend** — built (POST/GET/DELETE `/connections` + `/secrets`, RBAC,
@@ -157,8 +169,20 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 - ⬜ **Runtime (Phase B):** wire triggers → `env.WORKFLOWS.create()` on the static Workflows Worker;
   later the Dynamic Workflows Loader (`docs/architecture.md` §7.8). `apps/engine` interpreter already
   exists (`workflow.ts` + `packages/engine`).
+- ✅ **Agent memory via Cloudflare Agent Memory** — `agent_memory` binding (`MEMORY`) + `AgentMemoryStore`
+  adapter (`apps/engine/src/adapters/memory.ts`): exact transcript in `SESSION_STATE` KV, turns mirrored
+  into Agent Memory via `ingest`; `recall(key, query)` enriches the agent prompt (system `## Recalled memory`)
+  and the `memory` block exposes `recall` output + `remember` config. Wired into `workflow.ts` for `agent` +
+  `memory` executors. Private-beta caveat: namespace must be created; binding optional (KV-only fallback).
+  24 tests pass. (Architecture §7.10, spec §3.8.) Profiles + KV transcript scoped by `agentId`
+  for multi-tenant isolation (docs `namespace > profile > memory` model).
+- ⬜ **Platform `data_store` → DO-SQLite** — migrate `data_records`/`data_quota` from shared D1 to
+  `DataStoreDO` (per owner/flow) for scale/isolation. (Architecture §7.10.)
+- ⬜ **Connection resolver bridge** — engine `DB` ≠ api D1; share D1 or add internal secret-fetch
+  endpoint so BYOD connections resolve at runtime.
 - ⬜ **`media` catalog block** (engine `mediaExecutor` exists, not placeable).
-- ⬜ **Vector memory backend** (embedding adapter + Vectorize) — deferred.
+- ⬜ **Vector memory backend** (embedding adapter + Vectorize) — **covered by Cloudflare Agent
+  Memory** (no separate Vectorize work needed).
 - ⬜ **Custom block type** (user-authored palette block: declaration + palette entry + wiring +
   interpreter executes its body/sub-flow). Separate from agent callables.
 - ⬜ **Callable function (agent) block** + `callFlow` interpreter seam (sub-flow the agent invokes

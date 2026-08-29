@@ -33,6 +33,13 @@
   "browser": { "binding": "BROWSER" },
   "ai": { "binding": "AI" },
 
+  // Cloudflare Agent Memory — durable semantic memory for the `agent` + `memory`
+  // blocks. PRIVATE BETA: create the namespace in the dashboard/API first, then set
+  // `namespace`. Binding is optional in code; absent = KV-only transcript storage.
+  "agent_memory": [
+    { "binding": "MEMORY", "namespace": "flenq-agent-memory" }
+  ],
+
   // Stagehand (v2.5) is Playwright-based; @cloudflare/playwright is its
   // Cloudflare-compatible runtime.
   "alias": {

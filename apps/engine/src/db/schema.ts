@@ -26,3 +26,34 @@ export const journals = sqliteTable(
 
 export type Journal = typeof journals.$inferSelect;
 export type NewJournal = typeof journals.$inferInsert;
+
+/**
+ * `data_records` — the managed (platform) `DataAdapter` store (spec §3.4 / §5.7).
+ * A single physical table holds every user's logical "tables"; isolation is by
+ * `owner_id` + `table_name` (logical name from the block's `table` field). All
+ * queries are parameterized; no raw SQL is ever run in platform mode.
+ */
+export const dataRecords = sqliteTable(
+  "data_records",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    ownerId: text("owner_id").notNull(),
+    tableName: text("table_name").notNull(),
+    recordJson: text("record_json").notNull(),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_data_owner_table").on(t.ownerId, t.tableName)],
+);
+
+/** Per-owner byte accounting for the platform `DataAdapter` quota. */
+export const dataQuota = sqliteTable(
+  "data_quota",
+  {
+    ownerId: text("owner_id").primaryKey(),
+    bytesUsed: integer("bytes_used").notNull().default(0),
+  },
+);
+
+export type DataRecord = typeof dataRecords.$inferSelect;
+export type NewDataRecord = typeof dataRecords.$inferInsert;

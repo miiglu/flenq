@@ -1,0 +1,158 @@
+import { describe, it, expect, vi } from "vitest";
+import { AgentMemoryStore } from "../src/adapters/memory";
+import type { AgentMemoryBinding, AgentMemoryProfile } from "../src/env";
+
+function fakeKv(initial: Record<string, string> = {}) {
+  const store = new Map<string, string>(Object.entries(initial));
+  return {
+    store,
+    get: vi.fn(async (k: string, type?: string) => {
+      const v = store.get(k);
+      if (v == null) return null;
+      return type === "json" ? JSON.parse(v) : v;
+    }),
+    put: vi.fn(async (k: string, v: string) => {
+      store.set(k, v);
+    }),
+    delete: vi.fn(async (k: string) => {
+      store.delete(k);
+    }),
+  } as unknown as KVNamespace & { store: Map<string, string> };
+}
+
+function fakeBinding() {
+  const ingests: Array<{ name: string; messages?: unknown[]; sessionId?: string | null; content?: string }> = [];
+  const profile = {
+    ingest: vi.fn(async (messages: unknown[], options?: { sessionId?: string | null }) => {
+      ingests.push({ name: "profile", messages, sessionId: options?.sessionId });
+    }),
+    recall: vi.fn(async (query: string) => {
+      ingests.push({ name: "recall", content: query });
+      return { count: 1, answer: `recalled:${query}`, candidates: [] };
+    }),
+    remember: vi.fn(async (memory: { content: string; sessionId?: string | null }) => {
+      ingests.push({ name: "remember", content: memory.content, sessionId: memory.sessionId });
+      return { id: "m1" };
+    }),
+  } as unknown as AgentMemoryProfile;
+  const binding: AgentMemoryBinding = {
+    getProfile: vi.fn(async (name: string) => {
+      ingests.push({ name, messages: [] });
+      return profile;
+    }),
+    deleteProfile: vi.fn(async () => {}),
+  };
+  return { binding, ingests };
+}
+
+describe("AgentMemoryStore", () => {
+  it("stores and loads an ordered transcript in KV (no binding)", async () => {
+    const kv = fakeKv();
+    const store = new AgentMemoryStore(kv);
+    await store.append("mem:alice", [{ role: "user", content: "hi" }]);
+    await store.append("mem:alice", [{ role: "assistant", content: "hello" }]);
+    const loaded = await store.load("mem:alice");
+    expect(loaded).toEqual([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "hello" },
+    ]);
+    expect(kv.get).toHaveBeenCalled();
+  });
+
+  it("ingests into Agent Memory on append (semantic indexing)", async () => {
+    const kv = fakeKv();
+    const { binding, ingests } = fakeBinding();
+    const store = new AgentMemoryStore(kv, binding);
+    await store.append("mem:bob", [
+      { role: "user", content: "I like tea" },
+      { role: "assistant", content: "noted" },
+    ]);
+    // getProfile then ingest
+    expect(binding.getProfile).toHaveBeenCalledWith("mem_bob");
+    const ingestCall = ingests.find((i) => "messages" in i && (i as { messages?: unknown[] }).messages?.length);
+    expect(ingestCall).toBeTruthy();
+    expect((ingestCall as { sessionId?: string }).sessionId).toBe("mem:bob");
+  });
+
+  it("never throws when the binding errors (best-effort indexing)", async () => {
+    const kv = fakeKv();
+    const binding: AgentMemoryBinding = {
+      getProfile: vi.fn(async () => {
+        throw new Error("beta down");
+      }),
+      deleteProfile: vi.fn(async () => {}),
+    };
+    const store = new AgentMemoryStore(kv, binding);
+    await expect(
+      store.append("mem:carol", [{ role: "user", content: "x" }]),
+    ).resolves.toBeUndefined();
+    // transcript still persisted
+    expect(await store.load("mem:carol")).toEqual([{ role: "user", content: "x" }]);
+  });
+
+  it("sanitizes profile names to [a-zA-Z0-9_-]<=100 chars", async () => {
+    const kv = fakeKv();
+    const { binding } = fakeBinding();
+    const store = new AgentMemoryStore(kv, binding);
+    const longKey = "mem:" + "a/b:c".repeat(50);
+    await store.append(longKey, [{ role: "user", content: "y" }]);
+    const calledName = (binding.getProfile as ReturnType<typeof vi.fn>).mock.calls[0][0] as string;
+    expect(calledName).not.toContain(":");
+    expect(calledName.length).toBeLessThanOrEqual(100);
+  });
+
+  it("recall returns the synthesized answer from Agent Memory (scoped by key)", async () => {
+    const kv = fakeKv();
+    const { binding, ingests } = fakeBinding();
+    const store = new AgentMemoryStore(kv, binding);
+    const answer = await store.recall("mem:dan", "what does dan like?");
+    expect(answer).toBe("recalled:what does dan like?");
+    const recallCall = ingests.find((i) => i.name === "recall");
+    expect(recallCall?.content).toBe("what does dan like?");
+  });
+
+  it("recall returns empty string when the binding is absent", async () => {
+    const kv = fakeKv();
+    const store = new AgentMemoryStore(kv);
+    expect(await store.recall("mem:x", "q")).toBe("");
+  });
+
+  it("scopes profile + transcript by agentId (multi-tenant isolation)", async () => {
+    const kv = fakeKv();
+    const { binding } = fakeBinding();
+    const store = new AgentMemoryStore(kv, binding, "agent-123");
+    await store.append("mem:bob", [{ role: "user", content: "hi" }]);
+    // profile name prefixed with the scope, sanitized
+    const calledName = (binding.getProfile as ReturnType<typeof vi.fn>).mock.calls[0][0] as string;
+    expect(calledName).toBe("agent-123__mem_bob");
+    // transcript KV key also scoped; load returns the scoped write
+    expect(await store.load("mem:bob")).toEqual([{ role: "user", content: "hi" }]);
+    // a different agent gets a different profile (no cross-tenant leak)
+    const other = new AgentMemoryStore(kv, binding, "agent-999");
+    await other.append("mem:bob", [{ role: "user", content: "x" }]);
+    expect((binding.getProfile as ReturnType<typeof vi.fn>).mock.calls[1][0]).toBe("agent-999__mem_bob");
+  });
+
+  it("remember stores an explicit fact via Agent Memory", async () => {
+    const kv = fakeKv();
+    const { binding, ingests } = fakeBinding();
+    const store = new AgentMemoryStore(kv, binding);
+    await store.remember("mem:dan", "Dan prefers tea over coffee.");
+    const rememberCall = ingests.find((i) => i.name === "remember");
+    expect(rememberCall?.content).toBe("Dan prefers tea over coffee.");
+    expect(rememberCall?.sessionId).toBe("mem:dan");
+  });
+
+  it("recall/remember are best-effort when the binding errors", async () => {
+    const kv = fakeKv();
+    const binding: AgentMemoryBinding = {
+      getProfile: vi.fn(async () => {
+        throw new Error("beta down");
+      }),
+      deleteProfile: vi.fn(async () => {}),
+    };
+    const store = new AgentMemoryStore(kv, binding);
+    await expect(store.remember("mem:x", "fact")).resolves.toBeUndefined();
+    expect(await store.recall("mem:x", "q")).toBe("");
+  });
+});

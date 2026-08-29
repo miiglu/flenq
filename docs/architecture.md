@@ -470,6 +470,66 @@ Dynamic Workers is an **enhancement, not a prerequisite**. Recommended path:
 
 ---
 
+### 7.10 Storage architecture (data_store + memory)
+
+The engine's persistence splits by state; each store is isolated per entity/tenant (spec §3.8):
+
+- **`data_store` platform (managed) → our DO-SQLite.** Migrate `data_records`/`data_quota` from
+  the shared D1 into a Durable Object (`DataStoreDO`) addressed per `ownerId`/`flowId`. Per-instance
+  SQLite = isolation + no single-writer bottleneck. The current D1 impl is the v1; DO is the scale
+  upgrade.
+- **`data_store` BYOD (postgres/mysql/rest) → direct TLS.** Already built; connects to the user's
+  own DB via `postgres.js`/`mysql2`/fetch. No DO, no Hyperdrive (Hyperdrive is only for *our*
+  managed DB, an optional later upgrade).
+- **`memory` (agent) → Cloudflare Agent Memory.** Managed `agent_memory` binding (DO + Vectorize +
+  Workers AI under the hood). Durable, semantic, auto-compacting, per-entity isolated. Replaces a
+  hand-rolled `MemoryStore` (adapters checklist item 3).
+- **media → R2**, **cache/resolved secrets → KV**, **journals → D1 (→ Queue batch, optional)**.
+
+**Runtime resolver bridge (blocker for BYOD):** the engine's `DB` ≠ the API's D1 where
+connections/secrets live, so `d1SecretsResolver` cannot resolve BYOD creds at runtime yet. Fix:
+share the D1 (point engine `DB` at the API DB) **or** add an internal API endpoint returning the
+decrypted secret with service auth.
+
+---
+
+### 7.11 Agent capability stack (MCP / vision / computer-use)
+
+The `agent` node is a single multi-modal orchestrator: one ReAct loop that reasons and calls an
+allowlisted tool set, and can sit inside a larger workflow. Each capability is a Cloudflare-native
+primitive, exposed in Flenq as a block or agent tool (spec §3.9).
+
+- **Model / reasoning** — Workers AI + AI Gateway. `ai`/`agent` blocks (built).
+- **Memory** — Cloudflare Agent Memory (`agent_memory` binding). `memory` block (wired; recall/remember).
+- **Vision** — Workers AI multimodal (`@cf/meta/llama-3.2-11b-vision-instruct`, `moondream3.1`,
+  `gemma-3-12b-it`, `mistral-small-3.1-24b`, `glm-5.3-flash`) or AI Gateway→Claude. New `vision`
+  block (planned) → image + prompt → text; powers document/screen understanding.
+- **Web computer-use** — **Browser Run** + Stagehand (`browser` block, built). Navigation/click/
+  screenshot. Kitesurf (agent browser engine) is a lighter backend.
+- **Local compute / files / shell** — **`@cloudflare/computer`** (early preview, Aug 2026): a durable
+  `Workspace` (SQLite FS on a DO) + `exec()` across an isolate (just-bash/Dynamic Worker) and
+  Cloudflare Containers (full Linux, FUSE). New `computer`/`code` block (planned) targets this for
+  file/shell work. **Distinct from Browser Run**: browser = operate websites; computer = operate a
+  filesystem + run code.
+- **Plugins / skills (MCP)** — remote MCP servers on Workers (stateless 2026-07-28 spec; OAuth via
+  `workers-oauth-provider`). New `mcp` tool type whose `toolRunner` calls the server over Streamable
+  HTTP and feeds the result back as the `TOOL:` observation (existing agent loop unchanged). Users bring
+  third-party tools without per-integration coding. Cloudflare's own `mcp-server-cloudflare`
+  (Workers/KV/R2/D1) can be exposed to the agent.
+- **Channels** — channel connectors (per-Worker ingress + egress); `chat_output` → `ChatAdapter.send`
+  dispatches by `channel` (web-chat DO+WS v1; WhatsApp/Telegram/email deferred as connectors).
+- **Observability / live preview** — Agent Traces; terminal + workspace audit; browser screenshots can
+  stream to a run inspector in the builder.
+
+**Skills = native callables (`callFlow`) or external MCP servers** (registered via api: URL + token in the
+connections/secrets store; agent `tools` allowlist references them).
+
+**Caveats:** `@cloudflare/computer` is early preview (unstable, not production); pin the stateless MCP
+client; Workers AI vision is open-weight (top-tier via AI Gateway→Claude). All optional tooling on top of
+the existing interpreter — the `agent` block degrades gracefully when a capability is absent.
+
+---
+
 ## 8. Status
 
 | Area | State |

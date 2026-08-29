@@ -1,4 +1,4 @@
-import type { Executor, ExecutorInput } from "../types";
+import type { ExecutorInput } from "../types";
 import { runExecutor, field } from "./util";
 
 type SearchResult = { title: string; url: string; snippet: string };
