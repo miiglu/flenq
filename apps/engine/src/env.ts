@@ -44,6 +44,20 @@ export interface AgentMemoryBinding {
   deleteProfile(name: string): Promise<void>;
 }
 
+/** Chat session Durable Object — real-time web-chat delivery (WebSocket + history buffer). */
+export interface ChatSessionStub {
+  send(msg: {
+    text: string;
+    media?: Array<{ url: string; key?: string; contentType?: string }>;
+    messageId: string;
+  }): Promise<void>;
+  fetch(request: Request): Promise<Response>;
+}
+export interface ChatSessionBinding {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): ChatSessionStub;
+}
+
 export interface Env {
   AGENT_WORKFLOW: Workflow<AgentParams>;
   INBOUND_QUEUE: Queue<unknown>;
