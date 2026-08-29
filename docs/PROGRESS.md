@@ -148,7 +148,8 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 - ⬜ **Real `DataAdapter`** (D1/Postgres/…) + `connection` → client resolution (apps/api).
   - Must enforce a **per-owner storage quota** (plan-tiered size cap on the shared multi-tenant
     D1: track bytes/rows per `ownerId`, reject writes over cap). D1's native limit alone does
-    **not** protect a single user in a shared DB. *(Last remaining Phase A item.)*
+    **not** protect a single user in a shared DB. *(Last remaining Phase A item. Full adapter
+    build plan → `docs/adapters-checklist.md`.)*
 - ✅ **Editor Save/Load wiring** — `apps/web` calls `POST/PATCH/GET /agents` (flowGraph); connection
   picker fetches `/connections`. **Confirmed working** end-to-end.
 - ✅ **Connections/Secrets backend** — built (POST/GET/DELETE `/connections` + `/secrets`, RBAC,

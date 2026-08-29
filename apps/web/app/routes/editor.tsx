@@ -156,10 +156,11 @@ export default function Editor() {
     if (!agentId) return;
     let cancelled = false;
     getAgent(agentId)
-      .then((row: { flowGraph?: { nodes?: unknown[]; edges?: unknown[] } }) => {
+      .then((row) => {
         if (cancelled || !row.flowGraph) return;
-        if (row.flowGraph.nodes) setRfNodes(toReactFlowNodes(row.flowGraph.nodes as never));
-        if (row.flowGraph.edges) setRfEdges(toReactFlowEdges(row.flowGraph.edges as never));
+        const fg = row.flowGraph as { nodes?: unknown[]; edges?: unknown[] };
+        if (fg.nodes) setRfNodes(toReactFlowNodes(fg.nodes as never));
+        if (fg.edges) setRfEdges(toReactFlowEdges(fg.edges as never));
       })
       .catch((e) => setSaveState({ ok: false, msg: `Load failed: ${e instanceof Error ? e.message : String(e)}` }));
     return () => {
