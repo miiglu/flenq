@@ -61,6 +61,19 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     ],
     executor: "condition",
   },
+  switch: {
+    type: "switch",
+    displayName: "Switch / Router",
+    group: CATALOG_GROUP.Logic,
+    inputs: ["main"],
+    outputs: ["case", "case", "default"],
+    outputNames: ["case", "case", "default"],
+    properties: [
+      { type: "notice", name: "notice", displayName: "Notice", noticeText: "Routes to the first matching case; otherwise to the default output. Each case reuses the If condition grammar." },
+      { type: "switch", name: "cases", displayName: "Cases" },
+    ],
+    executor: "switch",
+  },
   delay: {
     type: "delay",
     displayName: "Wait",

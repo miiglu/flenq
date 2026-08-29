@@ -176,3 +176,61 @@ describe("Interpreter", () => {
     expect(ids).toContain("t");
   });
 });
+
+describe("Interpreter (switch routing)", () => {
+  const run = (g: FlowGraph, opts: ConstructorParameters<typeof Interpreter>[0] = {}) =>
+    new Interpreter({ registry, ...opts }).run({ graph: g });
+
+  it("routes a switch node to the matching case handle", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook" },
+        { id: "s", type: "switch", config: {
+          cases: [
+            { name: "approved", condition: { combinator: "and", options: {}, conditions: [
+              { leftValue: 50, rightValue: 30, operator: { type: "number", operation: "gt" } },
+            ] } },
+          ],
+          default: "fallback",
+        } },
+        { id: "b", type: "http_request", config: { url: "https://x", method: "GET" } },
+        { id: "c", type: "http_request", config: { url: "https://y", method: "GET" } },
+      ],
+      [
+        { id: "e1", source: "a", target: "s" },
+        { id: "e2", source: "s", sourceHandle: "approved", target: "b" },
+        { id: "e3", source: "s", sourceHandle: "fallback", target: "c" },
+      ],
+    );
+    const journal = await run(g);
+    const ids = journal.map((j) => j.nodeId).sort();
+    expect(ids).toEqual(["a", "b", "s"]);
+    expect(ids).not.toContain("c");
+  });
+
+  it("routes a switch node to the default handle when nothing matches", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook" },
+        { id: "s", type: "switch", config: {
+          cases: [
+            { name: "approved", condition: { combinator: "and", options: {}, conditions: [
+              { leftValue: 1, rightValue: 99, operator: { type: "number", operation: "gt" } },
+            ] } },
+          ],
+          default: "fallback",
+        } },
+        { id: "b", type: "http_request", config: { url: "https://x", method: "GET" } },
+        { id: "c", type: "http_request", config: { url: "https://y", method: "GET" } },
+      ],
+      [
+        { id: "e1", source: "a", target: "s" },
+        { id: "e2", source: "s", sourceHandle: "approved", target: "b" },
+        { id: "e3", source: "s", sourceHandle: "fallback", target: "c" },
+      ],
+    );
+    const journal = await run(g);
+    const ids = journal.map((j) => j.nodeId).sort();
+    expect(ids).toEqual(["a", "c", "s"]);
+  });
+});

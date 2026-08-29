@@ -78,6 +78,7 @@ export const Property = z.discriminatedUnion("type", [
     min: z.string().optional(),
     max: z.string().optional(),
   }),
+  BaseProperty.extend({ type: z.literal("switch"), description: z.string().optional() }),
 ]);
 export type Property = z.infer<typeof Property>;
 

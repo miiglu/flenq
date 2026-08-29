@@ -7,6 +7,7 @@ export * from "./block/block";
 // Condition / IF grammar + evaluator (n8n baseline §3)
 export * from "./conditions/schema";
 export * from "./conditions/evaluator";
+export * from "./conditions/switch";
 
 // Conversation Message model (Langflow baseline §C2)
 export * from "./message/message";

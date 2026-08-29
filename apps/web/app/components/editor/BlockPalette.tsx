@@ -10,7 +10,9 @@ import {
   DataBase,
   Api,
   Screen,
+  ChatLaunch,
   Chat,
+  Send,
   Document,
   AiGenerate,
 } from "@carbon/icons-react";
@@ -23,8 +25,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   data_store: DataBase,
   http_request: Api,
   browser: Screen,
-  chat_input: Chat,
-  chat_output: Chat,
+  chat_input: ChatLaunch,
+  chat_output: Send,
   ai: AiGenerate,
   media: Document,
 };

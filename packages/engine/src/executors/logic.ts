@@ -1,4 +1,4 @@
-import { evaluateConditions } from "@flenq/shared";
+import { evaluateConditions, type SwitchSchema } from "@flenq/shared";
 import type { Executor, ExecutorInput } from "../types";
 import { runExecutor, field } from "./util";
 
@@ -19,6 +19,26 @@ export const conditionExecutor: Executor = async (input: ExecutorInput): Promise
 };
 
 const UNIT_MS: Record<string, number> = { seconds: 1_000, minutes: 60_000, hours: 3_600_000 };
+
+/**
+ * Switch / Router executor — evaluates each case in order and returns the
+ * name of the first matching case. If none match, returns the `default`
+ * handle. The interpreter routes to the output edge whose `sourceHandle`
+ * equals `output.match`.
+ */
+export const switchExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
+  return runExecutor(input, async (config) => {
+    const schema = (config ?? { cases: [], default: "default" }) as SwitchSchema;
+    const cases = Array.isArray(schema.cases) ? schema.cases : [];
+    for (const c of cases) {
+      if (!c.condition || !Array.isArray(c.condition.conditions) || c.condition.conditions.length === 0) continue;
+      if (evaluateConditions(c.condition, (v) => v)) {
+        return { match: c.name ?? schema.default, cases: cases.length };
+      }
+    }
+    return { match: schema.default ?? "default", cases: cases.length };
+  });
+};
 
 /**
  * Delay executor — computes the requested wait duration. The actual durable

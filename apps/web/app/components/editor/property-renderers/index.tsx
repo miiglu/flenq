@@ -1,17 +1,23 @@
 import { TextInput, NumberInput, Toggle, Dropdown, TextArea, InlineNotification, FormLabel } from "@carbon/react";
 import type { Property } from "@flenq/shared";
 import { DatetimeRenderer } from "./DatetimeRenderer";
+import { ConditionBuilder } from "./ConditionBuilder";
+import { CodeRenderer } from "./CodeRenderer";
+import { SwitchBuilder } from "./SwitchBuilder";
+import { resolveOptions, type ResolvedOptions } from "./options";
 
 export function PropertyRenderer({
   prop,
   value,
   onChange,
   nodeId,
+  config,
 }: {
   prop: Property;
   value: unknown;
   onChange: (v: unknown) => void;
   nodeId: string;
+  config?: Record<string, unknown>;
 }) {
   const id = `${nodeId}-${prop.name}`;
 
@@ -55,7 +61,11 @@ export function PropertyRenderer({
         />
       );
     case "options": {
-      const items = (prop.options ?? []).map((o) => ({ id: o.value, text: o.name }));
+      const items: ResolvedOptions =
+        (prop.options && prop.options.length > 0 ? prop.options : resolveOptions(prop.loadOptionsMethod, config)).map((o) => ({
+          id: o.value,
+          text: o.name,
+        })) ?? [];
       const selected = items.find((i) => i.id === value) ?? null;
       return (
         <>
@@ -64,7 +74,7 @@ export function PropertyRenderer({
           <Dropdown
             id={id}
             titleText=""
-            label={prop.displayName}
+            label={items.length === 0 ? "No options" : prop.displayName}
             items={items}
             itemToString={(i) => (i ? i.text : "")}
             selectedItem={selected}
@@ -75,39 +85,9 @@ export function PropertyRenderer({
       );
     }
     case "code":
-      return (
-        <TextArea
-          id={id}
-          labelText={prop.displayName}
-          placeholder={prop.type === "code" ? "{ ... }" : ""}
-          value={(value as string) ?? (prop.defaultValue as string) ?? ""}
-          onChange={(e) => onChange((e.target as HTMLTextAreaElement).value)}
-          helperText={prop.description}
-          rows={4}
-        />
-      );
+      return <CodeRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
     case "filter":
-      return (
-        <>
-          <FormLabel>{prop.displayName}</FormLabel>
-          <TextArea
-            id={id}
-            labelText=""
-            placeholder='{"combinator":"and","conditions":[...]}'
-            value={typeof value === "string" ? (value as string) : JSON.stringify(value ?? prop.defaultValue ?? "", null, 2)}
-            onChange={(e) => {
-              const raw = (e.target as HTMLTextAreaElement).value;
-              try {
-                onChange(JSON.parse(raw));
-              } catch {
-                onChange(raw);
-              }
-            }}
-            helperText={prop.description ?? "Condition filter JSON"}
-            rows={4}
-          />
-        </>
-      );
+      return <ConditionBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
     case "collection":
       return (
         <>
@@ -124,6 +104,8 @@ export function PropertyRenderer({
       );
     case "notice":
       return <InlineNotification kind="info" title={prop.displayName} subtitle={prop.noticeText} hideCloseButton lowContrast />;
+    case "switch":
+      return <SwitchBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
     case "datetime":
       return <DatetimeRenderer prop={prop} value={value} onChange={onChange} />;
     default:

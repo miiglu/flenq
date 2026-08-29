@@ -1,5 +1,5 @@
 import type { ExecutorRegistry, Executor } from "./types";
-import { conditionExecutor, delayExecutor } from "./executors/logic";
+import { conditionExecutor, delayExecutor, switchExecutor } from "./executors/logic";
 import { httpExecutor } from "./executors/http";
 import { aiExecutor, type AiAdapter } from "./executors/ai";
 import { browserExecutor, type BrowserAdapter } from "./executors/browser";
@@ -21,6 +21,7 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
   const registry: ExecutorRegistry = {
     condition: conditionExecutor,
     delay: delayExecutor,
+    switch: switchExecutor,
     http_request: httpExecutor,
 
     ai: aiExecutor(adapters.ai),

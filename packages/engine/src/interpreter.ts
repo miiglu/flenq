@@ -119,13 +119,15 @@ export class Interpreter {
 
       // Route to successors.
       const edges = outgoing.get(nodeId) ?? [];
-      const outgoingHandles = edges.map((e) => e.sourceHandle).filter(Boolean) as string[];
-      const isConditional = outgoingHandles.some((h) => h === "true" || h === "false");
+      const isCondition = typeof result.output.result === "boolean";
+      const isSwitch = typeof result.output.match === "string";
 
       for (const edge of edges) {
-        const take = isConditional
+        const take = isCondition
           ? takesConditionalHandle(edge.sourceHandle, result)
-          : true; // non-conditional nodes fan out to every successor
+          : isSwitch
+            ? takesNamedHandle(edge.sourceHandle, result)
+            : true; // non-conditional nodes fan out to every successor
         if (take) queue.push(edge.target);
       }
     }
@@ -141,4 +143,11 @@ function takesConditionalHandle(sourceHandle: string | undefined, result: NodeRe
   if (value === false) return sourceHandle === "false";
   // Non-boolean result: don't traverse conditional outputs.
   return false;
+}
+
+/** Switch node: follow the edge whose handle equals the matched case name. */
+function takesNamedHandle(sourceHandle: string | undefined, result: NodeResult): boolean {
+  const match = result.output.match as string | undefined;
+  if (!match) return false;
+  return sourceHandle === match;
 }

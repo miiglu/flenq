@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { conditionExecutor, delayExecutor } from "../src/executors/logic";
+import { conditionExecutor, delayExecutor, switchExecutor } from "../src/executors/logic";
 import { httpExecutor } from "../src/executors/http";
 import { aiExecutor } from "../src/executors/ai";
 import { browserExecutor } from "../src/executors/browser";
@@ -228,5 +228,38 @@ describe("mediaExecutor", () => {
       config: { operation: "get", key: "media/i/s/missing.png" },
     }));
     expect(out).toMatchObject({ operation: "get", ok: false, found: false });
+  });
+});
+
+describe("switchExecutor", () => {
+  it("returns the first matching case name", async () => {
+    const out = await switchExecutor(input({
+      nodeType: "switch",
+      config: {
+        cases: [
+          { name: "approved", condition: { combinator: "and", options: {}, conditions: [
+            { leftValue: 50, rightValue: 30, operator: { type: "number", operation: "gt" } },
+          ] } },
+          { name: "pending", condition: { combinator: "and", options: {}, conditions: [
+            { leftValue: 10, rightValue: 99, operator: { type: "number", operation: "lt" } },
+          ] } },
+        ],
+        default: "default",
+      },
+    }));
+    expect(out.match).toBe("approved");
+  });
+
+  it("falls back to default when no case matches", async () => {
+    const out = await switchExecutor(input({
+      nodeType: "switch",
+      config: {
+        cases: [{ name: "approved", condition: { combinator: "and", options: {}, conditions: [
+          { leftValue: 1, rightValue: 99, operator: { type: "number", operation: "gt" } },
+        ] } }],
+        default: "other",
+      },
+    }));
+    expect(out.match).toBe("other");
   });
 });

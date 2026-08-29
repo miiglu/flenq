@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent, Tooltip } from "@carbon/react";
+import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent } from "@carbon/react";
 import { Save, Play, Sun, Moon } from "@carbon/icons-react";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { validateGraph, createNodeId, fromReactFlow } from "~/lib/graph";
 import { BLOCK_TYPES } from "@flenq/shared";
-import type { FlowNode, FlowEdge } from "@flenq/shared";
 import type { Node, Edge } from "@xyflow/react";
 import styles from "./editor.module.scss";
 
@@ -15,14 +14,24 @@ export function meta() {
 }
 
 export default function Editor() {
-  const [nodes, setNodes] = useState<FlowNode[]>([]);
-  const [edges, setEdges] = useState<FlowEdge[]>([]);
+  const [rfNodes, setRfNodes] = useState<Node[]>([]);
+  const [rfEdges, setRfEdges] = useState<Edge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<"white" | "g100">("white");
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
 
-  const selectedNode = useMemo(() => nodes.find((n) => n.id === selectedId) ?? null, [nodes, selectedId]);
+  const selectedNode = useMemo(() => {
+    const n = rfNodes.find((n) => n.id === selectedId);
+    if (!n) return null;
+    return {
+      id: n.id,
+      type: n.type ?? "unknown",
+      name: (n.data?.label as string) ?? n.type ?? "unknown",
+      position: n.position,
+      config: (n.data?.config as Record<string, unknown>) ?? {},
+    };
+  }, [rfNodes, selectedId]);
 
   useEffect(() => {
     const saved = localStorage.getItem("flenq-theme") as "white" | "g100" | null;
@@ -45,54 +54,33 @@ export default function Editor() {
   const handleAddBlock = useCallback((type: string) => {
     const def = BLOCK_TYPES[type];
     const id = createNodeId();
-    // Viewport center with slight stagger to avoid stacking — works for collapsed rail click
-    const offset = nodes.length * 24;
-    const n: FlowNode = {
+    const offset = rfNodes.length * 24;
+    const n: Node = {
       id,
       type,
       position: { x: 360 + offset, y: 180 + offset },
-      name: def?.displayName ?? type,
-      config: Object.fromEntries(
-        (def?.properties ?? [])
-          .filter((p) => p.defaultValue !== undefined)
-          .map((p) => [p.name, p.defaultValue]),
-      ),
+      data: {
+        label: def?.displayName ?? type,
+        config: Object.fromEntries(
+          (def?.properties ?? [])
+            .filter((p) => p.defaultValue !== undefined)
+            .map((p) => [p.name, p.defaultValue]),
+        ),
+      },
     };
-    setNodes((prev) => [...prev, n]);
+    setRfNodes((prev) => [...prev, n]);
     setSelectedId(id);
-  }, [nodes.length]);
+  }, [rfNodes.length]);
 
   // Bridge ReactFlow nodes/edges to FlowGraph for validation
-  const rfNodes: Node[] = useMemo(
-    () =>
-      nodes.map((n) => ({
-        id: n.id,
-        type: n.type,
-        position: n.position,
-        data: { label: n.name ?? n.type, config: n.config, description: n.description },
-      })),
-    [nodes],
-  );
-  const rfEdges: Edge[] = useMemo(
-    () =>
-      edges.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        sourceHandle: e.sourceHandle,
-        targetHandle: e.targetHandle,
-      })),
-    [edges],
-  );
-
   const handleValidate = useCallback(() => {
-    const graph = { nodes, edges };
+    const graph = fromReactFlow(rfNodes as never, rfEdges as never);
     const res = validateGraph(graph);
     if (res.ok) setValidation({ ok: true });
     else setValidation({ ok: false, error: res.error });
     // auto-dismiss toast after 3s — overlay, not pushing layout
     setTimeout(() => setValidation(null), 3000);
-  }, [nodes, edges]);
+  }, [rfNodes, rfEdges]);
 
   const handleSave = useCallback(async () => {
     handleValidate();
@@ -116,9 +104,7 @@ export default function Editor() {
           </HeaderNavigation>
           <div style={{ flex: 1 }} />
           <div style={{ display: "flex", gap: "0.25rem", alignItems: "center", paddingRight: "1rem" }}>
-            <Tooltip label="Toggle theme">
-              <Button kind="ghost" size="sm" renderIcon={theme === "white" ? Moon : Sun} iconDescription="Toggle theme" hasIconOnly onClick={toggleTheme} />
-            </Tooltip>
+            <Button kind="ghost" size="sm" renderIcon={theme === "white" ? Moon : Sun} iconDescription="Toggle theme" tooltipPosition="bottom" hasIconOnly onClick={toggleTheme} />
             <Button kind="ghost" size="sm" renderIcon={Play} onClick={handleValidate}>
               Validate
             </Button>
@@ -148,35 +134,55 @@ export default function Editor() {
             <BlockPalette onAdd={handleAddBlock} collapsed={paletteCollapsed} onToggle={() => setPaletteCollapsed((v) => !v)} />
 
             <FlowCanvas
-              initialNodes={rfNodes}
-              initialEdges={rfEdges}
-              onNodesChange={(nds) => {
-                const g = fromReactFlow(nds as never, rfEdges as never);
-                setNodes(g.nodes);
-              }}
-              onEdgesChange={(eds) => {
-                const g = fromReactFlow(rfNodes as never, eds as never);
-                setEdges(g.edges);
-              }}
+              nodes={rfNodes}
+              edges={rfEdges}
+              onNodesChange={setRfNodes}
+              onEdgesChange={setRfEdges}
               onSelectionChange={setSelectedId}
               onAdd={handleAddBlock}
             />
 
             <PropertyInspector
               node={selectedNode}
-              onChange={(patch) => setNodes((prev) => prev.map((n) => (n.id === selectedId ? { ...n, ...patch, config: { ...n.config, ...(patch.config ?? {}) } } : n)))}
+              onChange={(patch) => {
+                if (!selectedId) return;
+                setRfNodes((prev) =>
+                  prev.map((n) =>
+                    n.id === selectedId
+                      ? {
+                          ...n,
+                          ...(patch.name ? { data: { ...n.data, label: patch.name } } : {}),
+                          data: {
+                            ...n.data,
+                            ...(patch.config ? { config: { ...(n.data?.config as Record<string, unknown>), ...patch.config } } : {}),
+                          },
+                        }
+                      : n,
+                  ),
+                );
+              }}
               onDelete={() => {
                 if (!selectedId) return;
-                setNodes((prev) => prev.filter((n) => n.id !== selectedId));
-                setEdges((prev) => prev.filter((e) => e.source !== selectedId && e.target !== selectedId));
+                setRfNodes((prev) => prev.filter((n) => n.id !== selectedId));
+                setRfEdges((prev) => prev.filter((e) => e.source !== selectedId && e.target !== selectedId));
                 setSelectedId(null);
+              }}
+              onImportNode={(imported) => {
+                if (!selectedId) return;
+                setRfNodes((prev) =>
+                  prev.map((n) =>
+                    n.id === selectedId
+                      ? { ...n, type: imported.type, data: { ...n.data, label: imported.name, config: imported.config } }
+                      : n,
+                  ),
+                );
               }}
             />
           </div>
 
           <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", padding: "0.5rem 1rem", fontSize: "0.75rem", color: "var(--cds-text-secondary)", background: "var(--cds-layer-01)", flexShrink: 0, display: "flex", justifyContent: "space-between" }}>
             <span>
-              {nodes.length} nodes • {edges.length} edges • {validation?.ok ? "Valid ✓" : "Draft"}
+              {rfNodes.length} nodes • {rfEdges.length} edges • {validation?.ok ? "Valid ✓" : "Draft"}
             </span>
             <span style={{ opacity: 0.6 }}>Flenq Flow</span>
           </div>

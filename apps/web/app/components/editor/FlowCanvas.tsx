@@ -1,14 +1,17 @@
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import {
   ReactFlow,
   Background,
   Controls,
   MiniMap,
-  useNodesState,
-  useEdgesState,
+  applyNodeChanges,
+  applyEdgeChanges,
+  addEdge,
   type Connection,
   type Edge,
   type Node,
+  type NodeChange,
+  type EdgeChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Tile, ClickableTile } from "@carbon/react";
@@ -30,49 +33,46 @@ const nodeTypes = {
   media: BaseNode,
 };
 
+/**
+ * Fully controlled React Flow. The parent is the single source of truth for
+ * nodes/edges. Every change (drag, select, connect, drop) is computed here via
+ * applyNodeChanges / applyEdgeChanges / addEdge and pushed straight up — there
+ * is NO parent→canvas re-sync, so nothing can snap nodes back to defaults or
+ * reset the viewport on selection. fitView is intentionally omitted: running
+ * it again would reset the camera on every update.
+ */
 export function FlowCanvas({
-  initialNodes,
-  initialEdges,
-  onNodesChange: onNodesChangeProp,
-  onEdgesChange: onEdgesChangeProp,
+  nodes,
+  edges,
+  onNodesChange,
+  onEdgesChange,
   onSelectionChange,
   onAdd,
 }: {
-  initialNodes: Node[];
-  initialEdges: Edge[];
+  nodes: Node[];
+  edges: Edge[];
   onNodesChange?: (nodes: Node[]) => void;
   onEdgesChange?: (edges: Edge[]) => void;
   onSelectionChange?: (nodeId: string | null) => void;
   onAdd?: (type: string) => void;
 }) {
-  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+  const handleNodesChange = useCallback(
+    (changes: NodeChange[]) => onNodesChange?.(applyNodeChanges(changes, nodes)),
+    [nodes, onNodesChange],
+  );
 
-  // Keep canvas in sync when parent adds via palette/empty-state (fixes click not showing)
-  useEffect(() => {
-    setNodes(initialNodes);
-  }, [initialNodes, setNodes]);
-  useEffect(() => {
-    setEdges(initialEdges);
-  }, [initialEdges, setEdges]);
+  const handleEdgesChange = useCallback(
+    (changes: EdgeChange[]) => onEdgesChange?.(applyEdgeChanges(changes, edges)),
+    [edges, onEdgesChange],
+  );
 
   const onConnect = useCallback(
-    (params: Connection) => {
-      const newEdge = { ...params, id: `e_${Date.now()}` } as Edge;
-      setEdges((eds) => {
-        const next = [...eds, newEdge];
-        // Inform parent without setState-in-render (defer)
-        setTimeout(() => onEdgesChangeProp?.(next), 0);
-        return next;
-      });
-    },
-    [setEdges, onEdgesChangeProp],
+    (params: Connection) => onEdgesChange?.(addEdge({ ...params, id: `e_${Date.now()}` }, edges)),
+    [edges, onEdgesChange],
   );
 
   const onSelection = useCallback(
-    ({ nodes: sel }: { nodes: Node[] }) => {
-      onSelectionChange?.(sel[0]?.id ?? null);
-    },
+    ({ nodes: sel }: { nodes: Node[] }) => onSelectionChange?.(sel[0]?.id ?? null),
     [onSelectionChange],
   );
 
@@ -94,13 +94,11 @@ export function FlowCanvas({
         position,
         data: { label: type, config: {} },
       };
-      setNodes((nds) => {
-        const next = [...nds, newNode];
-        setTimeout(() => onNodesChangeProp?.(next), 0);
-        return next;
-      });
+      const next = [...(nodes as Node[]), newNode];
+      onNodesChange?.(next);
+      onSelectionChange?.(newNode.id);
     },
-    [setNodes, onNodesChangeProp],
+    [nodes, onNodesChange, onSelectionChange],
   );
 
   const isEmpty = nodes.length === 0;
@@ -110,14 +108,13 @@ export function FlowCanvas({
       <ReactFlow
         nodes={nodes}
         edges={edges}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
+        onNodesChange={handleNodesChange}
+        onEdgesChange={handleEdgesChange}
         onConnect={onConnect}
         onSelectionChange={onSelection}
         onDragOver={onDragOver}
         onDrop={onDrop}
         nodeTypes={nodeTypes as never}
-        fitView
         proOptions={{ hideAttribution: true }}
         style={{ background: "var(--cds-background)" }}
       >
@@ -134,7 +131,6 @@ export function FlowCanvas({
         <MiniMap style={{ background: "var(--cds-layer-01)" }} maskColor="rgba(20,184,166,0.08)" />
       </ReactFlow>
 
-      {/* Empty state — Carbon Tile pattern, plan icons (no custom colorful flop) */}
       {isEmpty && onAdd && (
         <div
           style={{
@@ -175,7 +171,6 @@ export function FlowCanvas({
           </Tile>
         </div>
       )}
-      {/* Fix React Flow controls visibility on dark (Carbon g90/g100) — icons were invisible */}
       <style>{`
         .react-flow__controls-button {
           background: var(--cds-layer-01) !important;

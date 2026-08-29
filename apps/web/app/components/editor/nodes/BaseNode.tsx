@@ -9,7 +9,8 @@ import {
   DataBase,
   Api,
   Screen,
-  Chat,
+  ChatLaunch,
+  Send,
   Document,
   AiGenerate,
   MachineLearning,
@@ -23,8 +24,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   data_store: DataBase,
   http_request: Api,
   browser: Screen,
-  chat_input: Chat,
-  chat_output: Chat,
+  chat_input: ChatLaunch,
+  chat_output: Send,
   ai: AiGenerate,
   media: Document,
 };
@@ -49,6 +50,22 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
   const accent = groupColor[type] ?? "#525252";
   const label = (props.data as { label?: string })?.label ?? type;
   const selected = props.selected;
+  const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string };
+
+  // Output handles: switch -> one per case name + default; condition -> Match/Else;
+  // everything else -> single main output.
+  const outputs: Array<{ id: string; label: string }> =
+    type === "switch"
+      ? [
+          ...(data.cases ?? []).map((c, i) => ({ id: c.name ?? `case_${i}`, label: c.name ?? `case ${i + 1}` })),
+          { id: data.default ?? "default", label: `Default (${data.default ?? "default"})` },
+        ]
+      : type === "condition"
+        ? [
+            { id: "true", label: "Match" },
+            { id: "false", label: "Else" },
+          ]
+        : [{ id: "main", label: "out" }];
 
   return (
     <Tile
@@ -67,7 +84,20 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         <span style={{ fontFamily: "Geist", fontWeight: 600, fontSize: "0.875rem", lineHeight: "1.2" }}>{label}</span>
       </div>
       <div style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)", marginTop: "0.25rem" }}>{type}</div>
-      <Handle type="source" position={Position.Right} style={{ background: accent, width: 8, height: 8 }} />
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginTop: "0.5rem" }}>
+        {outputs.map((o, i) => (
+          <div key={o.id} style={{ position: "relative", paddingRight: "0.75rem", fontSize: "0.7rem", color: "var(--cds-text-secondary)" }}>
+            {o.label}
+            <Handle
+              type="source"
+              id={o.id}
+              position={Position.Right}
+              style={{ top: "50%", background: accent, width: 8, height: 8, right: -6 }}
+            />
+            {i < outputs.length - 1 && <span style={{ display: "none" }} />}
+          </div>
+        ))}
+      </div>
     </Tile>
   );
 });

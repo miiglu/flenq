@@ -1,19 +1,75 @@
 import { Button, InlineNotification, Stack, Tile } from "@carbon/react";
-import { TrashCan, Save, Close } from "@carbon/icons-react";
+import { TrashCan, Save, Close, Download as ExportIcon, ImportExport } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { FlowNode } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
+
+function exportNode(node: FlowNode) {
+  const payload = { type: node.type, config: node.config, name: node.name, position: node.position };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${node.id}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function importNode(node: FlowNode, onImportNode: (n: FlowNode) => void) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "application/json,.json";
+  input.onchange = () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        const type = parsed.type ?? node.type;
+        if (!BLOCK_TYPES[type]) throw new Error(`Unknown block type: ${type}`);
+        onImportNode({
+          id: node.id,
+          type,
+          position: node.position,
+          name: parsed.name ?? BLOCK_TYPES[type].displayName,
+          config: parsed.config ?? {},
+        });
+      } catch (e) {
+        alert(`Import failed: ${(e as Error).message}`);
+      }
+    };
+    reader.readAsText(file);
+  };
+  input.click();
+}
+
+/**
+ * Conditional field visibility based on block config.
+ * e.g. trigger_scheduler in "cron" mode hides `fireAt`; "fireAt" hides `cron`.
+ */
+function isPropertyVisible(node: FlowNode, propName: string): boolean {
+  const cfg = node.config ?? {};
+  if (node.type === "trigger_scheduler") {
+    const mode = cfg.mode ?? "cron";
+    if (mode === "fireAt" && propName === "cron") return false;
+    if (mode === "cron" && propName === "fireAt") return false;
+  }
+  return true;
+}
 
 export function PropertyInspector({
   node,
   onChange,
   onDelete,
   onCollapse,
+  onImportNode,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
   onDelete: () => void;
   onCollapse?: () => void;
+  onImportNode?: (node: FlowNode) => void;
 }) {
   if (!node) {
     return (
@@ -43,23 +99,30 @@ export function PropertyInspector({
         </div>
         <div style={{ display: "flex", gap: "0.25rem", flexShrink: 0 }}>
           {onCollapse && (
-            <Button kind="ghost" size="sm" renderIcon={Close} iconDescription="Collapse inspector" hasIconOnly onClick={onCollapse} />
+            <Button kind="ghost" size="sm" renderIcon={Close} iconDescription="Collapse inspector" tooltipPosition="bottom" hasIconOnly onClick={onCollapse} />
           )}
-          <Button kind="danger--ghost" size="sm" renderIcon={TrashCan} iconDescription="Delete node" hasIconOnly onClick={onDelete} />
+          <Button kind="ghost" size="sm" renderIcon={ExportIcon} iconDescription="Export node as JSON" tooltipPosition="bottom" hasIconOnly onClick={() => exportNode(node)} />
+          {onImportNode && (
+            <Button kind="ghost" size="sm" renderIcon={ImportExport} iconDescription="Import node from JSON" tooltipPosition="bottom" hasIconOnly onClick={() => importNode(node, onImportNode)} />
+          )}
+          <Button kind="danger--ghost" size="sm" renderIcon={TrashCan} iconDescription="Delete node" tooltipPosition="bottom" hasIconOnly onClick={onDelete} />
         </div>
       </div>
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "0.75rem" }}>
         <Stack gap={4}>
-          {def.properties.map((prop) => (
-            <PropertyRenderer
-              key={prop.name}
-              prop={prop}
-              value={node.config[prop.name]}
-              onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
-              nodeId={node.id}
-            />
-          ))}
-          {def.properties.length === 0 && (
+          {def.properties
+            .filter((prop) => isPropertyVisible(node, prop.name))
+            .map((prop) => (
+              <PropertyRenderer
+                key={prop.name}
+                prop={prop}
+                value={node.config[prop.name]}
+                onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
+                nodeId={node.id}
+                config={node.config}
+              />
+            ))}
+          {def.properties.filter((prop) => isPropertyVisible(node, prop.name)).length === 0 && (
             <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)" }}>No configurable properties.</p>
           )}
         </Stack>
