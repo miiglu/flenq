@@ -12,7 +12,9 @@
  *                     bot-chat attachments). Storage is also a connector domain:
  *                     R2 is the built-in default MediaAdapter implementation.
  */
+import type { Fetcher, DurableObjectId } from "@cloudflare/workers-types";
 import type { AgentParams } from "./params";
+import type { StoreReq as DataStoreStoreReq, QueryReq as DataStoreQueryReq } from "./adapters/platform-store";
 
 /**
  * Cloudflare Agent Memory binding (managed, semantic memory). Private beta: the
@@ -58,6 +60,16 @@ export interface ChatSessionBinding {
   get(id: DurableObjectId): ChatSessionStub;
 }
 
+/** Per-owner platform data store Durable Object (architecture §7.10). */
+export interface DataStoreStub {
+  store(req: DataStoreStoreReq): Promise<{ id?: string; affected?: number }>;
+  query(req: DataStoreQueryReq): Promise<{ rows: unknown[] }>;
+}
+export interface DataStoreBinding {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): DataStoreStub;
+}
+
 export interface Env {
   AGENT_WORKFLOW: Workflow<AgentParams>;
   INBOUND_QUEUE: Queue<unknown>;
@@ -71,6 +83,11 @@ export interface Env {
   MEMORY?: AgentMemoryBinding;
   /** Chat session Durable Object binding (web-chat real-time delivery). */
   CHAT_SESSION?: ChatSessionBinding;
+  /** Service binding to the API Worker — runtime connection-resolver bridge
+   *  (engine DB ≠ api D1). Used by `apiSecretsResolver` to fetch BYOD credentials. */
+  API?: Fetcher;
+  /** Per-owner platform data store Durable Object (managed `data_store` records). */
+  DATA_STORE?: DataStoreBinding;
   /** Deployment target: development | staging | production. */
   FLENQ_ENV: string;
   /** Optional AI Gateway id (dashboard-provisioned). Omit to call Workers AI directly. */

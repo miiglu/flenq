@@ -160,7 +160,8 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 - ✅ **Real `DataAdapter`** (D1/Postgres/MySQL/REST) — `platform` (managed D1 + quota), `rest`,
   and **`postgres`/`mysql` direct TLS** (no Hyperdrive) all built and **wired into
   `apps/engine/src/workflow.ts`** (data_store block no longer falls back). `resolveConnection` via
-  `d1SecretsResolver` (shared-D1; requires engine `DB` = API D1). Per-scope quota enforced.
+  `apiSecretsResolver` — calls the API's internal endpoint over the `API` service binding, so engine `DB` ≠ api D1
+  no longer blocks BYOD (the api owns the `connections`/`secrets` tables). Per-scope quota enforced.
   *(Full plan → `docs/adapters-checklist.md`.)*
 - ✅ **Editor Save/Load wiring** — `apps/web` calls `POST/PATCH/GET /agents` (flowGraph); connection
   picker fetches `/connections`. **Confirmed working** end-to-end.
@@ -169,6 +170,14 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 - ⬜ **Runtime (Phase B):** wire triggers → `env.WORKFLOWS.create()` on the static Workflows Worker;
   later the Dynamic Workflows Loader (`docs/architecture.md` §7.8). `apps/engine` interpreter already
   exists (`workflow.ts` + `packages/engine`).
+- ✅ **Chat adapter** — `chatAdapter(env)` + `ChatSession` Durable Object (WebSocket + history buffer)
+  deliver `web-chat` replies per session; other channels are safe deferred connectors; wired into
+  `workflow.ts`. Frontend WS client + real channel connectors still deferred. 28 tests pass.
+  (Architecture §7.11, spec §3.9.)
+- 🔮 **IoT / device channels (envisioned)** — IoT is a connector+trigger extension, not a new runtime:
+  Cloudflare **Pub/Sub (MQTT)** for device telemetry ingress, `DataStoreDO` per-device state, `device_command`
+  as the actuation analog of `chat_output`, agent+vision+memory for intelligence. Documented in spec §3.10,
+  architecture §7.12. (Cloudflare Pub/Sub is beta — main maturity risk.)
 - ✅ **Agent memory via Cloudflare Agent Memory** — `agent_memory` binding (`MEMORY`) + `AgentMemoryStore`
   adapter (`apps/engine/src/adapters/memory.ts`): exact transcript in `SESSION_STATE` KV, turns mirrored
   into Agent Memory via `ingest`; `recall(key, query)` enriches the agent prompt (system `## Recalled memory`)
@@ -176,10 +185,19 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   `memory` executors. Private-beta caveat: namespace must be created; binding optional (KV-only fallback).
   24 tests pass. (Architecture §7.10, spec §3.8.) Profiles + KV transcript scoped by `agentId`
   for multi-tenant isolation (docs `namespace > profile > memory` model).
-- ⬜ **Platform `data_store` → DO-SQLite** — migrate `data_records`/`data_quota` from shared D1 to
-  `DataStoreDO` (per owner/flow) for scale/isolation. (Architecture §7.10.)
-- ⬜ **Connection resolver bridge** — engine `DB` ≠ api D1; share D1 or add internal secret-fetch
-  endpoint so BYOD connections resolve at runtime.
+- ✅ **Platform `data_store` → `DataStoreDO` (DO-SQLite)** — `data_records`/`data_quota` migrated from
+  shared D1 into a per-owner Durable Object (`apps/engine/src/durable/data-store.ts`, addressed via
+  `idFromName(ownerId)`). Storage logic is pure + testable (`apps/engine/src/adapters/platform-store.ts`,
+  over a `SqlLike` surface) and executed against the DO's SQLite. Adapter routes platform mode to the DO
+  when `DATA_STORE` is bound, with the legacy D1 path kept for local dev. Quota + injection-safe `where`
+  builder preserved. (Architecture §7.10, spec §3.8.)
+- ✅ **Connection resolver bridge** — engine `DB` (`flenq-dev`) ≠ api `DB` (`flenq-api-dev`); the engine now resolves
+  BYOD `connections`/`secrets` at runtime via a new `API` service binding → API internal endpoint
+  (`apps/api/src/modules/internal/internal.route.ts`, gated to service-binding-only by `CF-Connecting-IP` absence).
+  `apiSecretsResolver` (`apps/engine/src/adapters/data.ts`) replaces `d1SecretsResolver`, with a D1 fallback for local
+  dev. `ownerId` is threaded end-to-end (API provisioning → `AgentParams.ownerId` → `buildDataAdapter` → resolver
+  `x-owner-id` + per-call store/query scoping), so BYOD resolution and platform data are owned-scoped. No follow-ups
+  remain. (Architecture §7.4, §7.10; `packages/engine/src/executors/data.ts`.)
 - ⬜ **`media` catalog block** (engine `mediaExecutor` exists, not placeable).
 - ⬜ **Vector memory backend** (embedding adapter + Vectorize) — **covered by Cloudflare Agent
   Memory** (no separate Vectorize work needed).

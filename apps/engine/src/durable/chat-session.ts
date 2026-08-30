@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import type { Env } from "../env";
 
 interface ChatMessage {
   messageId: string;
@@ -22,7 +23,7 @@ interface ChatMessage {
 export class ChatSession extends DurableObject {
   private clients = new Set<WebSocket>();
 
-  constructor(ctx: DurableObjectState, env: unknown) {
+  constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
   }
 

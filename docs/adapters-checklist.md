@@ -24,30 +24,50 @@ Interface: `packages/engine/src/executors/data.ts` (`DataAdapter`). Concrete imp
         are parameterized; identifiers allow-listed. Hyperdrive is only an optional platform-side
         pooling optimization, not a per-user requirement.
   - [ ] `d1` — user's own D1 binding (future).
-- [x] **`resolveConnection`** — `d1SecretsResolver(db)` reads shared D1 `connections` + `secrets`
-      in-process (secret `value` never over HTTP). **Requires the engine `DB` to be the same D1
-      the API writes** (shared multi-tenant store) — deployment binding change if not already.
+- [x] **`resolveConnection`** — `apiSecretsResolver(env)` calls the API's internal endpoint over the
+      `API` service binding (`GET /internal/connections/:id`, gated to service-binding-only), returning
+      `{ type, config, credentials }`. Falls back to `d1SecretsResolver(db)` when no `API` binding is
+      present (local dev). Secret `value` is never exposed beyond the in-account service call.
 - [x] **Per-scope quota** enforced in adapter (plan-tiered size cap configurable via `quotaBytes`).
-      (Spec §3.4, §4.4.) *Note:* runtime scope is currently `sessionId` (executor doesn't yet pass
-      `ownerId`); threading `ownerId` from the run context is a small follow-up.
-- [x] **Wire into `workflow.ts`**: `data: dataAdapter({ db: this.env.DB, secretsResolver: d1SecretsResolver(this.env.DB) })`.
-- [x] Unit tests (BYOD contract + raw-SQL guard) — `apps/engine/tests/data-adapter.test.ts`.
-      **Pending:** platform D1 integration test (insert/select/quota reject) needs a live D1.
-- **Scale target:** migrate `platform` mode from the shared D1 to **DO-SQLite** (`DataStoreDO`,
-  per `ownerId`/`flowId`) — architecture §7.10. D1 impl remains valid for low volume.
+      (Spec §3.4, §4.4.)
+- [x] **Owner scoping threaded end-to-end** — `AgentParams.ownerId` (set by the API on instance
+      provisioning) flows into `workflow.ts` → `buildDataAdapter(ownerId)`, which (a) binds `ownerId`
+      to `apiSecretsResolver` (sent as `x-owner-id` so the API enforces connection ownership) and
+      (b) injects `ownerId` into every `store`/`query` so platform data isolation is by real owner,
+      not just `sessionId`. `DataAdapter.query` gained `ownerId?`. (`apps/engine/src/workflow.ts`,
+      `apps/engine/src/adapters/data.ts`, `packages/engine/src/executors/data.ts`.)
+- [x] **Wire into `workflow.ts`**: `data: this.buildDataAdapter(event.payload.ownerId)` — scopes the
+      run's data + BYOD resolution to the instance owner.
+- [x] **Platform storage → `DataStoreDO` (DO-SQLite)** — `platform` (managed) `data_store` records now
+      live in a per-owner Durable Object (`DATA_STORE` binding; migration `v2`; `idFromName(ownerId)`).
+      Storage logic is pure + testable in `apps/engine/src/adapters/platform-store.ts` (over a `SqlLike`
+      surface) and executed against the DO's SQLite. Legacy shared-D1 path retained for local dev.
+      (`apps/engine/src/durable/data-store.ts`, `apps/engine/src/adapters/data.ts`, `wrangler.jsonc`.)
+- [x] Unit tests — `apps/engine/tests/data-adapter.test.ts` (BYOD contract, raw-SQL guard, DO routing,
+      owner-scoped `idFromName`), `apps/engine/tests/platform-store.test.ts` (`buildPlatformWhere`
+      injection-safety + id/object filter). **Pending:** live DO-SQLite integration test (miniflare)
+      for insert/select/update/delete/quota — needs a Worker runtime.
 
-## 2. ChatAdapter (`chat_output` block) — ⬜
-Interface: `packages/engine/src/executors/chat.ts` (`ChatAdapter`). No impl; `workflow.ts`
-does not pass `chat` (falls back to `{ sent:false, fallback:true }`).
+## 2. ChatAdapter (`chat_output` block) — ✅ (engine-side)
+Interface: `packages/engine/src/executors/chat.ts` (`ChatAdapter`). Now wired (was omitted from
+`buildRegistry`, so it always fell back).
 
-- [ ] **Concrete impl** `apps/engine/src/adapters/chat.ts`:
-  - [ ] `web-chat` default — push reply to the live session (Durable Object `SESSION_STATE`
-        + WebSocket, or poll). Must carry `media` refs (R2 `/media/{key}` URLs).
-  - [ ] Channel send stubs for WhatsApp/Telegram/Email/Gmail/SMS (BYO creds via Connection)
-        — Phase C; mark interface now, implement later.
-- [ ] **Wire into `workflow.ts`**: `chat: chatAdapter(env)`.
-- [ ] Attach `media` (from `media.put` output) to the sent message.
-- [ ] Unit test (web-chat send records messageId).
+- [x] **Adapter** `apps/engine/src/adapters/chat.ts`: `chatAdapter(env)` implements `ChatAdapter.send`.
+      - `web-chat` → pushes to the per-session **`ChatSession` Durable Object** (`env.CHAT_SESSION`),
+        which broadcasts over WebSocket + buffers history (architecture §7.11, spec §3.9).
+      - other channels (whatsapp/telegram/email/slack) → **deferred connectors**: safe no-op
+        (returns `messageId`, logs) so flows never error.
+      - no binding / no `sessionId` → degrades to no-op return (reply still produced).
+- [x] **Durable Object** `apps/engine/src/durable/chat-session.ts`: WebSocket upgrade + history buffer
+      (capped 100/session, persisted to DO storage). Re-exported from `src/index.ts`; bound +
+      migrated in `wrangler.jsonc` (`CHAT_SESSION`, `new_classes: ["ChatSession"]`).
+- [x] **Wire into `workflow.ts`**: `chat: chatAdapter(this.env)` passed to `buildRegistry`.
+- [x] `media` refs (R2 `/media/{key}` URLs) are forwarded on send.
+- [x] Unit tests — `apps/engine/tests/chat-adapter.test.ts` (web-chat delivery, per-session scoping,
+      missing-binding no-op, deferred-channel safety). 28 tests pass.
+- [ ] **Frontend WS client** (`apps/web`) — connect to `ChatSession` WebSocket to render live replies.
+      Separate task; required for true end-to-end web-chat.
+- [ ] **Channel connectors** (WhatsApp/Telegram/email) — deferred (per-Worker ingress + egress).
 
 ## 3. MemoryStore (`agent` + `memory` blocks) — ✅ (Cloudflare Agent Memory)
 Interface: `packages/engine/src/memory.ts` (`MemoryStore`). Implemented as `AgentMemoryStore`

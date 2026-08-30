@@ -13,6 +13,8 @@ import type { AgentParams } from "./params";
 import type { Env } from "./env";
 
 export { AgentWorkflow };
+export { ChatSession } from "./durable/chat-session";
+export { DataStore } from "./durable/data-store";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -31,7 +33,13 @@ export default {
       }
       await env.AGENT_WORKFLOW.create({
         id: body.instanceId,
-        params: { agentId: body.agentId, instanceId: body.instanceId, graph: body.graph, initialInput: body.initialInput },
+        params: {
+          agentId: body.agentId,
+          instanceId: body.instanceId,
+          graph: body.graph,
+          ownerId: body.ownerId,
+          initialInput: body.initialInput,
+        },
       });
       return new Response(JSON.stringify({ ok: true, instanceId: body.instanceId }), { status: 201 });
     }

@@ -50,12 +50,29 @@
     { "binding": "SESSION_STATE", "id": "placeholder-kv-dev", "preview_id": "placeholder-kv-preview" }
   ],
 
+  // Service binding to the API — runtime connection-resolver bridge (engine DB ≠ api D1).
+  "services": [
+    { "binding": "API", "service": "flenq-api" }
+  ],
+
   "d1_databases": [
     { "binding": "DB", "database_name": "flenq-dev", "database_id": "local-dev", "preview_database_id": "local-dev" }
   ],
 
   "r2_buckets": [
     { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media-dev", "preview_bucket_name": "flenq-engine-media-dev" }
+  ],
+
+  // Per-session chat Durable Object (web-chat real-time delivery). New classes need a migration tag.
+  "durable_objects": {
+    "bindings": [
+      { "name": "CHAT_SESSION", "class_name": "ChatSession" },
+      { "name": "DATA_STORE", "class_name": "DataStore" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_classes": ["ChatSession"] },
+    { "tag": "v2", "new_classes": ["DataStore"] }
   ],
 
   "vars": {
@@ -69,6 +86,9 @@
       "kv_namespaces": [
         { "binding": "SESSION_STATE", "id": "placeholder-kv-staging" }
       ],
+      "services": [
+        { "binding": "API", "service": "flenq-api-staging" }
+      ],
       "d1_databases": [
         { "binding": "DB", "database_name": "flenq-staging", "database_id": "placeholder-staging" }
       ],
@@ -81,6 +101,9 @@
       "vars": { "FLENQ_ENV": "production" },
       "kv_namespaces": [
         { "binding": "SESSION_STATE", "id": "placeholder-kv-production" }
+      ],
+      "services": [
+        { "binding": "API", "service": "flenq-api" }
       ],
       "d1_databases": [
         { "binding": "DB", "database_name": "flenq", "database_id": "placeholder-production" }

@@ -13,8 +13,9 @@
  */
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { and, eq, sql, type SQL } from "drizzle-orm";
-import type { D1Database } from "@cloudflare/workers-types";
+import type { D1Database, Fetcher } from "@cloudflare/workers-types";
 import type { DataAdapter } from "@flenq/engine";
+import type { DataStoreBinding } from "../env";
 import postgres from "postgres";
 import mysql from "mysql2/promise";
 
@@ -38,29 +39,72 @@ export interface ConnectionSecret {
 export type SecretsResolver = (connectionId: string, ownerId?: string) => Promise<ConnectionSecret | null>;
 
 export interface DataAdapterOptions {
-  db: D1Database;
+  /** Per-owner Durable Object for platform (managed) storage. Takes precedence
+   *  over `db` when present (storage architecture §7.10). */
+  dataStore?: DataStoreBinding;
+  /** Legacy managed-D1 path; used when `dataStore` is absent (local dev). */
+  db?: D1Database;
   secretsResolver?: SecretsResolver;
   quotaBytes?: number;
 }
 
 export function dataAdapter(opts: DataAdapterOptions): DataAdapter {
-  const orm = drizzle(opts.db, { schema });
   const quota = opts.quotaBytes ?? DEFAULT_QUOTA_BYTES;
+  const orm = opts.db ? drizzle(opts.db, { schema }) : null;
 
   return {
     async store(p) {
       if (p.connection && p.connection !== "platform") {
         return byodStore(p, opts.secretsResolver);
       }
+      if (opts.dataStore) return dataStoreStore(opts.dataStore, p, quota);
+      if (!orm) throw new Error("DataAdapter requires `dataStore` (or `db` for legacy platform mode)");
       return platformStore(orm, quota, p);
     },
     async query(p) {
       if (p.connection && p.connection !== "platform") {
         return byodQuery(p, opts.secretsResolver);
       }
+      if (p.sql) throw new Error("Raw SQL is not supported in platform mode; use a BYOD (rest) connection for arbitrary SQL.");
+      if (opts.dataStore) return dataStoreQuery(opts.dataStore, p);
+      if (!orm) throw new Error("DataAdapter requires `dataStore` (or `db` for legacy platform mode)");
       return platformQuery(orm, p);
     },
   };
+}
+
+// --- platform (managed DO-SQLite) ------------------------------------------
+
+function dataStoreStore(
+  binding: DataStoreBinding,
+  p: Parameters<DataAdapter["store"]>[0],
+  quota: number,
+): Promise<{ id?: string; affected?: number }> {
+  const ownerId = scopeOf(p.ownerId, p.sessionId);
+  const stub = binding.get(binding.idFromName(ownerId));
+  return stub.store({
+    ownerId,
+    tableName: p.table ?? "default",
+    operation: p.operation,
+    values: p.values,
+    where: p.where,
+    quotaBytes: quota,
+  });
+}
+
+function dataStoreQuery(
+  binding: DataStoreBinding,
+  p: Parameters<DataAdapter["query"]>[0],
+): Promise<{ rows: unknown[] }> {
+  const ownerId = scopeOf(p.ownerId, p.sessionId);
+  const stub = binding.get(binding.idFromName(ownerId));
+  return stub.query({
+    ownerId,
+    tableName: p.table ?? "default",
+    where: p.where,
+    limit: p.limit,
+    columns: p.columns,
+  });
 }
 
 /** Default resolver: reads shared D1 `connections` + `secrets` tables directly.
@@ -85,6 +129,36 @@ export function d1SecretsResolver(db: D1Database): SecretsResolver {
           ? { token: secret.value }
           : {};
     return { type: conn.type, config: conn.config as Record<string, unknown> | undefined, credentials };
+  };
+}
+
+/**
+ * Runtime connection-resolver bridge. The engine's own `DB` is a *different*
+ * D1 than the API's (where `connections`/`secrets` live), so a direct D1 read
+ * can't see user-created BYOD connections. Instead we call the API's internal
+ * endpoint over the `API` service binding, which returns `{ type, config,
+ * credentials }`. Falls back to the in-process D1 resolver when no `API` binding
+ * is present (e.g. local dev against a shared D1).
+ */
+export function apiSecretsResolver(
+  env: { API?: Fetcher },
+  fallbackDb?: D1Database,
+  defaultOwnerId?: string,
+): SecretsResolver {
+  return async (connectionId, ownerId) => {
+    const scoped = ownerId ?? defaultOwnerId;
+    if (env.API) {
+      const headers: Record<string, string> = {};
+      if (scoped) headers["x-owner-id"] = scoped;
+      const res = await env.API.fetch(
+        `https://internal/connections/${encodeURIComponent(connectionId)}`,
+        { headers },
+      );
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`connection resolve failed: ${res.status}`);
+      return (await res.json()) as ConnectionSecret;
+    }
+    return fallbackDb ? d1SecretsResolver(fallbackDb)(connectionId, scoped) : null;
   };
 }
 
@@ -208,7 +282,7 @@ async function platformQuery(
   p: Parameters<DataAdapter["query"]>[0],
 ): Promise<{ rows: unknown[] }> {
   if (p.sql) throw new Error("Raw SQL is not supported in platform mode; use a BYOD (rest) connection for arbitrary SQL.");
-  const ownerId = scopeOf(undefined, p.sessionId);
+  const ownerId = scopeOf(p.ownerId, p.sessionId);
   const tableName = p.table ?? "default";
   const cond = platformWhere(p.where, ownerId, tableName);
   const rows = await orm

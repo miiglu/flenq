@@ -7,15 +7,16 @@
  *   resumed  run(graph, input=message) → journal → waitForEvent(...)  …
  */
 import { buildRegistry, Interpreter } from "@flenq/engine";
-import type { NodeResult, Step } from "@flenq/engine";
+import type { DataAdapter, NodeResult, Step } from "@flenq/engine";
 import type { FlowGraph } from "@flenq/shared";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type WorkflowStepEvent } from "cloudflare:workers";
 import { workflowsStep } from "./step";
 import { workersAiAdapter } from "./adapters/ai";
 import { stagehandBrowserAdapter } from "./adapters/browser";
 import { storageAdapter } from "./adapters/storage";
-import { dataAdapter, d1SecretsResolver } from "./adapters/data";
+import { dataAdapter, apiSecretsResolver } from "./adapters/data";
 import { memoryStore } from "./adapters/memory";
+import { chatAdapter } from "./adapters/chat";
 import { createEngineDb, type EngineDb } from "./db/client";
 import { journals } from "./db/schema";
 import type { AgentParams } from "./params";
@@ -38,12 +39,14 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       ai: workersAiAdapter(this.env.AI, this.env.FLENQ_AI_GATEWAY),
       browser: stagehandBrowserAdapter(this.env, { gatewayId: this.env.FLENQ_AI_GATEWAY, media: storageAdapter(this.env.ROOT_STORAGE) }),
       media: storageAdapter(this.env.ROOT_STORAGE),
-      data: dataAdapter({ db: this.env.DB, secretsResolver: d1SecretsResolver(this.env.DB) }),
+      data: this.buildDataAdapter(event.payload.ownerId),
       memory: memoryStore(this.env, event.payload.agentId),
+      chat: chatAdapter(this.env),
     });
 
-    const durableStep = workflowsStep(step);
+      const durableStep = workflowsStep(step);
     const db = createEngineDb(this.env.DB);
+    const instanceId = event.payload.instanceId;
 
     let pending: Record<string, unknown> | undefined = initialInput;
 
@@ -59,7 +62,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
       const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
       await step.do("run-turn", async () => {
-        await this.runTurn(graph, input, durableStep, registry, db);
+        await this.runTurn(graph, input, durableStep, registry, db, instanceId);
       });
 
       const next = (await step.waitForEvent("wait-for-inbound", {
@@ -77,11 +80,12 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     step: Step,
     registry: ReturnType<typeof buildRegistry>,
     db: EngineDb,
+    instanceId: string,
   ): Promise<void> {
     const interpreter = new Interpreter({
       registry,
       step,
-      onNode: (r) => void this.journal(r, db),
+      onNode: (r) => void this.journal(r, db, instanceId),
     });
     await interpreter.run({
       graph: graph as unknown as FlowGraph,
@@ -90,12 +94,12 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     });
   }
 
-  private async journal(result: NodeResult, db: EngineDb): Promise<void> {
+  private async journal(result: NodeResult, db: EngineDb, instanceId: string): Promise<void> {
     try {
       await db
         .insert(journals)
         .values({
-          instanceId: this.env.FLENQ_ENV,
+          instanceId,
           nodeId: result.nodeId,
           success: result.success ? 1 : 0,
           error: result.error ?? null,
@@ -105,5 +109,24 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     } catch {
       // Journaling must never break the run.
     }
+  }
+
+  /**
+   * Builds the runtime `DataAdapter` for this run, scoped to the instance owner.
+   * The resolver is bound to `ownerId` (sent to the API's internal endpoint for
+   * BYOD credential scoping) and `ownerId` is injected into every store/query so
+   * platform data isolation is by real owner, not just `sessionId`.
+   */
+  private buildDataAdapter(ownerId?: string): DataAdapter {
+    const base = dataAdapter({
+      db: this.env.DB,
+      dataStore: this.env.DATA_STORE,
+      secretsResolver: apiSecretsResolver(this.env, this.env.DB, ownerId),
+    });
+    if (!ownerId) return base;
+    return {
+      store: (p) => base.store({ ...p, ownerId: p.ownerId ?? ownerId }),
+      query: (p) => base.query({ ...p, ownerId: p.ownerId ?? ownerId }),
+    };
   }
 }

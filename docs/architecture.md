@@ -486,10 +486,12 @@ The engine's persistence splits by state; each store is isolated per entity/tena
   hand-rolled `MemoryStore` (adapters checklist item 3).
 - **media → R2**, **cache/resolved secrets → KV**, **journals → D1 (→ Queue batch, optional)**.
 
-**Runtime resolver bridge (blocker for BYOD):** the engine's `DB` ≠ the API's D1 where
-connections/secrets live, so `d1SecretsResolver` cannot resolve BYOD creds at runtime yet. Fix:
-share the D1 (point engine `DB` at the API DB) **or** add an internal API endpoint returning the
-decrypted secret with service auth.
+**Runtime resolver bridge (resolved):** the engine's `DB` ≠ the API's D1 where connections/secrets
+live. Fixed via an internal API endpoint (`apps/api/src/modules/internal/internal.route.ts`,
+`GET /internal/connections/:id`, gated to service-binding-only by `CF-Connecting-IP` absence) called
+by the engine over a new `API` service binding. `apiSecretsResolver` (`apps/engine/src/adapters/data.ts`)
+replaces `d1SecretsResolver` and returns `{ type, config, credentials }`; falls back to the D1 resolver
+when no `API` binding is present (local dev). BYOD (postgres/mysql/rest) now resolves end-to-end.
 
 ---
 
@@ -529,6 +531,24 @@ client; Workers AI vision is open-weight (top-tier via AI Gateway→Claude). All
 the existing interpreter — the `agent` block degrades gracefully when a capability is absent.
 
 ---
+
+## 7.12 IoT / device channels (envisioned)
+
+IoT is a **connector + trigger** extension of the agent capability stack (§7.11), not a new runtime.
+Cloudflare primitives map cleanly to our existing blocks:
+
+| IoT need | Cloudflare primitive | Flenq mapping |
+| --- | --- | --- |
+| Device ingress (telemetry) | **Pub/Sub MQTT** (beta) | new `trigger_device_event` connector (MQTT topic / WebSocket) |
+| Per-device state | Durable Objects (SQLite) | `DataStoreDO` keyed per `deviceId` (§7.10) |
+| Cold telemetry history | R2 / D1 / **Analytics Engine** | `data_store` + time-series |
+| Intelligence | Agent + vision + memory | capability stack (§7.11) |
+| Actuation (commands) | publish to MQTT topic / device API | new `device_command` egress block (analog of `chat_output`) |
+| Observability | Workers Observability / Analytics Engine | run inspector |
+
+Flow: sensor → MQTT → Flenq trigger → `agent` (anomaly via vision/AI) → `data_store` (per-device DO)
+→ `chat_output` (WhatsApp alert) → `device_command` (remediation). The *nodrix* project proves the
+Workers + D1 + R2 + DO stack is viable for telemetry + automations. Main risk: Pub/Sub MQTT is beta.
 
 ## 8. Status
 

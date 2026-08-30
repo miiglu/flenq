@@ -7,6 +7,10 @@ export interface AgentParams {
   /** The serialized flow graph to interpret. */
   graph: Record<string, unknown>;
   instanceId: string;
+  /** Owner of the agent/instance — used to scope data storage and BYOD connection
+   *  resolution at runtime (never trusted from the client beyond the initial
+   *  provisioning call, which the API authorizes). */
+  ownerId?: string;
   /** Initial inbound payload the very first turn should process. */
   initialInput?: Record<string, unknown>;
 }

@@ -38,7 +38,7 @@ export async function createInstanceService(
     const req = new Request("http://engine/instances", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agentId: input.agentId, instanceId, graph, initialInput: input.config ?? {} }),
+      body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {} }),
     }) as unknown as never;
     const res = (await env.ENGINE.fetch(req as never)) as Response;
     if (!res.ok) {

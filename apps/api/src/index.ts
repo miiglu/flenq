@@ -16,6 +16,7 @@ import { recordsRoute } from "./modules/records/record.route";
 import { adminRoute } from "./modules/admin/admin.route";
 import { connectionsRoute } from "./modules/connections/connections.route";
 import { secretsRoute } from "./modules/secrets/secrets.route";
+import { internalRoute } from "./modules/internal/internal.route";
 
 type Variables = { user?: import("./middleware/auth").AuthUser; rbac?: unknown; validated_json?: unknown };
 
@@ -52,6 +53,10 @@ app.route("/records", recordsRoute);
 app.route("/admin", adminRoute);
 app.route("/connections", connectionsRoute);
 app.route("/secrets", secretsRoute);
+
+// Internal-only resolver bridge for the engine (service binding). Mounted before
+// notFound; guarded by CF-Connecting-IP absence inside the route.
+app.route("/internal", internalRoute);
 
 app.notFound((c) => c.json({ error: "Not Found" }, 404));
 

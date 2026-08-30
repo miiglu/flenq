@@ -20,6 +20,7 @@ export interface DataAdapter {
     limit?: number;
     sql?: string;
     sessionId?: string;
+    ownerId?: string;
   }): Promise<{ rows: unknown[] }>;
 }
 
