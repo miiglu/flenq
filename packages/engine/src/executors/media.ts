@@ -81,11 +81,10 @@ export const mediaExecutor = (adapter: MediaAdapter | undefined): Executor => {
 
 /** Pull instance/session scope from the run input so media keys stay namespaced. */
 function contextOf(input: ExecutorInput): { instanceId?: string; sessionId?: string } {
-  const g = (input as unknown as { globals?: Record<string, unknown> }).globals ?? {};
-  const msg = (input as unknown as { message?: { session_id?: string } }).message;
+  const g = input.globals ?? {};
   return {
-    instanceId: typeof g.instance_id === "string" ? g.instance_id : undefined,
-    sessionId: msg?.session_id ?? (typeof g.session_id === "string" ? g.session_id : undefined),
+    instanceId: typeof g.instanceId === "string" ? g.instanceId : undefined,
+    sessionId: typeof g.sessionId === "string" ? g.sessionId : undefined,
   };
 }
 

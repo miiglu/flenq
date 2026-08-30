@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent } from "@carbon/react";
-import { Save, Play, Sun, Moon, Undo, Redo } from "@carbon/icons-react";
+import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent, Modal, TextInput, ComboBox } from "@carbon/react";
+import { Save, Play, Sun, Moon, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan } from "@carbon/icons-react";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { computeBindSources } from "~/components/editor/property-renderers/bindings";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
-import { validateGraph, createNodeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
-import { getAgent, createAgent, updateAgent } from "~/lib/api";
+import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
+import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction } from "~/lib/api";
+import type { AgentRecord } from "~/lib/api";
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { Node, Edge } from "@xyflow/react";
 import styles from "./editor.module.scss";
@@ -23,6 +24,35 @@ export default function Editor() {
   const [canRedo, setCanRedo] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [showSaveModal, setShowSaveModal] = useState(false);
+  const [functionName, setFunctionName] = useState("");
+  const [showGroupModal, setShowGroupModal] = useState(false);
+  const [groupName, setGroupName] = useState("");
+  const [showSaveFlowModal, setShowSaveFlowModal] = useState(false);
+  const [flowName, setFlowName] = useState("");
+  const [showRenameModal, setShowRenameModal] = useState(false);
+  const [renameName, setRenameName] = useState("");
+  const [renameTarget, setRenameTarget] = useState<{ id: string; type: "flow" | "function" } | null>(null);
+  const [showDeleteFlowModal, setShowDeleteFlowModal] = useState(false);
+  const [editingFunctionId, setEditingFunctionId] = useState<string | null>(null);
+  const [editingFunctionName, setEditingFunctionName] = useState<string>("");
+  const [isEditingDirty, setIsEditingDirty] = useState(false);
+  const [showDiscardModal, setShowDiscardModal] = useState(false);
+  const [pendingNavigation, setPendingNavigation] = useState<"new" | "load" | "back" | null>(null);
+  const [pendingLoadId, setPendingLoadId] = useState<string | null>(null);
+  const [mainFlowSnapshot, setMainFlowSnapshot] = useState<{ nodes: Node[]; edges: Edge[] } | null>(null);
+  const [functionsRefreshKey, setFunctionsRefreshKey] = useState(0);
+  const [agentList, setAgentList] = useState<AgentRecord[]>([]);
+
+  const editing = editingFunctionId !== null;
+
+  // Track dirty state when editing a function
+  const loadedRef = useRef(false);
+  useEffect(() => {
+    if (!editing) { loadedRef.current = false; return; }
+    if (!loadedRef.current) { loadedRef.current = true; return; }
+    setIsEditingDirty(true);
+  }, [rfNodes, rfEdges, editing]);
 
   // ── Undo/redo history (coalesced, synced with inspector edits) ────────────
   const nodesRef = useRef(rfNodes);
@@ -86,7 +116,349 @@ export default function Editor() {
     setRfEdgesRaw(next.e);
     syncFlags();
   }, [syncFlags]);
+  const selectedIds = useMemo(() => rfNodes.filter((n) => n.selected).map((n) => n.id), [rfNodes]);
+  const canGroup = selectedIds.length >= 2;
+
+  const handleGroupIntoBlock = useCallback(async () => {
+    if (!groupName.trim() || selectedIds.length < 2) return;
+    const selectedSet = new Set(selectedIds);
+    const internalNodes = rfNodes.filter((n) => selectedSet.has(n.id));
+    const internalEdges = rfEdges.filter((e) => selectedSet.has(e.source) && selectedSet.has(e.target));
+    const boundaryEdges = rfEdges.filter(
+      (e) => (selectedSet.has(e.source) && !selectedSet.has(e.target)) || (!selectedSet.has(e.source) && selectedSet.has(e.target)),
+    );
+    const subgraph = fromReactFlow(internalNodes as never, internalEdges as never);
+    const cx = internalNodes.reduce((s, n) => s + (n.position?.x ?? 0), 0) / internalNodes.length;
+    const cy = internalNodes.reduce((s, n) => s + (n.position?.y ?? 0), 0) / internalNodes.length;
+    let functionId: string | null = null;
+    try {
+      const row = await createFunction({ name: groupName.trim(), kind: "custom_block", graph: subgraph });
+      functionId = row.id;
+    } catch {}
+    const groupId = createNodeId();
+    const groupNode: Node = {
+      id: groupId,
+      type: "custom",
+      position: { x: cx, y: cy },
+      data: {
+        label: groupName.trim(),
+        config: functionId ? { subFlow: functionId } : { flow: subgraph },
+      },
+    };
+    const remainingNodes = rfNodes.filter((n) => !selectedSet.has(n.id));
+    const remainingEdges = rfEdges.filter((e) => !selectedSet.has(e.source) || !selectedSet.has(e.target));
+    const reconnectedEdges = boundaryEdges.map((e) => {
+      const isSource = selectedSet.has(e.source);
+      return {
+        ...e,
+        id: createEdgeId(),
+        source: isSource ? groupId : e.source,
+        target: isSource ? e.target : groupId,
+      };
+    });
+    setRfNodes([...remainingNodes, groupNode]);
+    setRfEdges([...remainingEdges, ...reconnectedEdges]);
+    setSelectedId(groupId);
+    setShowGroupModal(false);
+    setGroupName("");
+    setFunctionsRefreshKey((k) => k + 1);
+  }, [rfNodes, rfEdges, selectedIds, groupName]);
+
+  const handleEditFunction = useCallback(async (fnId: string, fnName: string) => {
+    // Save current flow state
+    setMainFlowSnapshot({ nodes: rfNodes, edges: rfEdges });
+    setEditingFunctionId(fnId);
+    setEditingFunctionName(fnName);
+    setIsEditingDirty(false);
+    loadedRef.current = false;
+    // Load function graph
+    try {
+      const row = await getFunction(fnId);
+      const graph = row.graph as { nodes?: unknown[]; edges?: unknown[] } | undefined;
+      if (graph?.nodes) setRfNodes(toReactFlowNodes(graph.nodes as never));
+      if (graph?.edges) setRfEdges(toReactFlowEdges(graph.edges as never));
+      setSelectedId(null);
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Failed to load function: ${e instanceof Error ? e.message : String(e)}` });
+      setTimeout(() => setSaveState(null), 3000);
+    }
+  }, [rfNodes, rfEdges]);
+
+  const handleSaveFunction = useCallback(async () => {
+    if (!editingFunctionId) return;
+    const graph = fromReactFlow(rfNodes as never, rfEdges as never);
+    try {
+      await updateFunction(editingFunctionId, { graph });
+      setSaveState({ ok: true, msg: `Saved "${editingFunctionName}"` });
+      setIsEditingDirty(false);
+      setTimeout(() => setSaveState(null), 3000);
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
+      setTimeout(() => setSaveState(null), 3000);
+    }
+  }, [editingFunctionId, editingFunctionName, rfNodes, rfEdges]);
+
+  const handleDeleteFunction = useCallback(async (fnId: string) => {
+    try {
+      await deleteFunction(fnId);
+      // Remove any Custom Block nodes referencing this function
+      setRfNodes((prev) => prev.filter((n) => {
+        if (n.type === "custom" && (n.data?.config as Record<string, unknown>)?.subFlow === fnId) {
+          return false;
+        }
+        return true;
+      }));
+      setSelectedId(null);
+      setSaveState({ ok: true, msg: "Function deleted" });
+      setFunctionsRefreshKey((k) => k + 1);
+      setTimeout(() => setSaveState(null), 3000);
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Delete failed: ${e instanceof Error ? e.message : String(e)}` });
+      setTimeout(() => setSaveState(null), 3000);
+    }
+  }, []);
+
+  const handleDeleteFlow = useCallback(async (flowId: string) => {
+    try {
+      await deleteAgent(flowId);
+      setAgentList((prev) => prev.filter((a) => a.id !== flowId));
+      if (agentId === flowId) {
+        setRfNodes([]);
+        setRfEdges([]);
+        setAgentId(null);
+        localStorage.removeItem("flenq-agent-id");
+        const url = new URL(window.location.href);
+        url.searchParams.delete("agent");
+        window.history.replaceState({}, "", url);
+      }
+      setSaveState({ ok: true, msg: "Flow deleted" });
+      setTimeout(() => setSaveState(null), 3000);
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Delete failed: ${e instanceof Error ? e.message : String(e)}` });
+      setTimeout(() => setSaveState(null), 3000);
+    }
+  }, [agentId]);
+
+  const handleBackToMain = useCallback(async () => {
+    if (!editingFunctionId || !mainFlowSnapshot) return;
+    if (isEditingDirty) {
+      setPendingNavigation("back");
+      setShowDiscardModal(true);
+      return;
+    }
+    // Restore main flow without saving
+    setRfNodes(mainFlowSnapshot.nodes);
+    setRfEdges(mainFlowSnapshot.edges);
+    setFunctionsRefreshKey((k) => k + 1);
+    setEditingFunctionId(null);
+    setEditingFunctionName("");
+    setMainFlowSnapshot(null);
+    setIsEditingDirty(false);
+    setSelectedId(null);
+  }, [editingFunctionId, mainFlowSnapshot, isEditingDirty]);
+
+  const handleDiscardConfirm = useCallback(async () => {
+    setShowDiscardModal(false);
+    if (editing) {
+      // Discard function edits and restore main flow
+      setRfNodes(mainFlowSnapshot!.nodes);
+      setRfEdges(mainFlowSnapshot!.edges);
+      setEditingFunctionId(null);
+      setEditingFunctionName("");
+      setMainFlowSnapshot(null);
+      setIsEditingDirty(false);
+      setSelectedId(null);
+    }
+    // After discard, execute the pending navigation
+    setTimeout(() => {
+      if (pendingNavigation === "back" && mainFlowSnapshot) {
+        // Restore main flow without saving
+        setRfNodes(mainFlowSnapshot.nodes);
+        setRfEdges(mainFlowSnapshot.edges);
+        setFunctionsRefreshKey((k) => k + 1);
+        setEditingFunctionId(null);
+        setEditingFunctionName("");
+        setMainFlowSnapshot(null);
+        setIsEditingDirty(false);
+        setSelectedId(null);
+      } else if (pendingNavigation === "new") {
+        setRfNodes([]);
+        setRfEdges([]);
+        setSelectedId(null);
+        setAgentId(null);
+        localStorage.removeItem("flenq-agent-id");
+        const url = new URL(window.location.href);
+        url.searchParams.delete("agent");
+        window.history.replaceState({}, "", url);
+      } else if (pendingNavigation === "load" && pendingLoadId) {
+        getAgent(pendingLoadId).then((row) => {
+          if (row.flowGraph) {
+            const fg = row.flowGraph as { nodes?: unknown[]; edges?: unknown[] };
+            if (fg.nodes) setRfNodes(toReactFlowNodes(fg.nodes as never));
+            if (fg.edges) setRfEdges(toReactFlowEdges(fg.edges as never));
+            setSelectedId(null);
+            setAgentId(pendingLoadId!);
+            localStorage.setItem("flenq-agent-id", pendingLoadId!);
+            const url = new URL(window.location.href);
+            url.searchParams.set("agent", pendingLoadId!);
+            window.history.replaceState({}, "", url);
+          }
+        }).catch(() => {});
+      }
+      setPendingNavigation(null);
+      setPendingLoadId(null);
+      setShowFlowList(false);
+    }, 50);
+  }, [editing, mainFlowSnapshot, pendingNavigation, pendingLoadId]);
+
+  const handleDiscardSaveConfirm = useCallback(async () => {
+    setShowDiscardModal(false);
+    if (editing) {
+      await handleSaveFunction();
+      // Then execute pending navigation
+      setTimeout(() => {
+        setRfNodes(mainFlowSnapshot!.nodes);
+        setRfEdges(mainFlowSnapshot!.edges);
+        setEditingFunctionId(null);
+        setEditingFunctionName("");
+        setMainFlowSnapshot(null);
+        setIsEditingDirty(false);
+        setSelectedId(null);
+
+        if (pendingNavigation === "back" && mainFlowSnapshot) {
+          setRfNodes(mainFlowSnapshot.nodes);
+          setRfEdges(mainFlowSnapshot.edges);
+          setFunctionsRefreshKey((k) => k + 1);
+          setEditingFunctionId(null);
+          setEditingFunctionName("");
+          setMainFlowSnapshot(null);
+          setIsEditingDirty(false);
+          setSelectedId(null);
+        } else if (pendingNavigation === "new") {
+          setRfNodes([]);
+          setRfEdges([]);
+          setAgentId(null);
+          localStorage.removeItem("flenq-agent-id");
+          const url = new URL(window.location.href);
+          url.searchParams.delete("agent");
+          window.history.replaceState({}, "", url);
+        } else if (pendingNavigation === "load" && pendingLoadId) {
+          getAgent(pendingLoadId).then((row) => {
+            if (row.flowGraph) {
+              const fg = row.flowGraph as { nodes?: unknown[]; edges?: unknown[] };
+              if (fg.nodes) setRfNodes(toReactFlowNodes(fg.nodes as never));
+              if (fg.edges) setRfEdges(toReactFlowEdges(fg.edges as never));
+              setSelectedId(null);
+              setAgentId(pendingLoadId!);
+              localStorage.setItem("flenq-agent-id", pendingLoadId!);
+              const url = new URL(window.location.href);
+              url.searchParams.set("agent", pendingLoadId!);
+              window.history.replaceState({}, "", url);
+            }
+          }).catch(() => {});
+        }
+        setPendingNavigation(null);
+        setPendingLoadId(null);
+        setShowFlowList(false);
+      }, 100);
+    }
+  }, [editing, handleSaveFunction, mainFlowSnapshot, pendingNavigation, pendingLoadId]);
+
+  const handleRename = useCallback(async () => {
+    if (!renameTarget || !renameName.trim()) return;
+    try {
+      if (renameTarget.type === "flow") {
+        await updateAgent(renameTarget.id, { name: renameName.trim() });
+        setAgentList((prev) => prev.map((a) => a.id === renameTarget.id ? { ...a, name: renameName.trim() } : a));
+      } else {
+        await updateFunction(renameTarget.id, { name: renameName.trim() });
+        setFunctionsRefreshKey((k) => k + 1);
+      }
+      setSaveState({ ok: true, msg: "Renamed" });
+      setTimeout(() => setSaveState(null), 3000);
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Rename failed: ${e instanceof Error ? e.message : String(e)}` });
+      setTimeout(() => setSaveState(null), 3000);
+    }
+    setShowRenameModal(false);
+    setRenameName("");
+    setRenameTarget(null);
+  }, [renameTarget, renameName]);
+
+  const handleNewFlow = useCallback(() => {
+    if (editing) {
+      if (isEditingDirty) {
+        setPendingNavigation("new");
+        setShowDiscardModal(true);
+      } else {
+        handleBackToMain();
+        setTimeout(() => {
+          setRfNodes([]);
+          setRfEdges([]);
+          setSelectedId(null);
+          setAgentId(null);
+          localStorage.removeItem("flenq-agent-id");
+          const url = new URL(window.location.href);
+          url.searchParams.delete("agent");
+          window.history.replaceState({}, "", url);
+        }, 50);
+      }
+      return;
+    }
+    setRfNodes([]);
+    setRfEdges([]);
+    setSelectedId(null);
+    setAgentId(null);
+    localStorage.removeItem("flenq-agent-id");
+    const url = new URL(window.location.href);
+    url.searchParams.delete("agent");
+    window.history.replaceState({}, "", url);
+  }, [editing, isEditingDirty, handleBackToMain]);
+
+  const handleLoadFlow = useCallback(async (id: string) => {
+    if (editing && isEditingDirty) {
+      setPendingNavigation("load");
+      setPendingLoadId(id);
+      setShowDiscardModal(true);
+      return;
+    }
+    if (editing) await handleBackToMain();
+    try {
+      const row = await getAgent(id);
+      if (row.flowGraph) {
+        const fg = row.flowGraph as { nodes?: unknown[]; edges?: unknown[] };
+        if (fg.nodes) setRfNodes(toReactFlowNodes(fg.nodes as never));
+        if (fg.edges) setRfEdges(toReactFlowEdges(fg.edges as never));
+        setSelectedId(null);
+        setAgentId(id);
+        localStorage.setItem("flenq-agent-id", id);
+        const url = new URL(window.location.href);
+        url.searchParams.set("agent", id);
+        window.history.replaceState({}, "", url);
+      }
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Load failed: ${e instanceof Error ? e.message : String(e)}` });
+      setTimeout(() => setSaveState(null), 3000);
+    }
+    setShowFlowList(false);
+  }, [editing, isEditingDirty, handleBackToMain]);
+
   const [theme, setTheme] = useState<"white" | "g100">("white");
+
+  const handleSaveAsFunction = useCallback(async () => {
+    if (!functionName.trim()) return;
+    const graph = fromReactFlow(rfNodes as never, rfEdges as never);
+    try {
+      await createFunction({ name: functionName.trim(), kind: "custom_block", graph });
+      setSaveState({ ok: true, msg: `Saved "${functionName.trim()}" as Function` });
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
+    setShowSaveModal(false);
+    setFunctionName("");
+    setFunctionsRefreshKey((k) => k + 1);
+    setTimeout(() => setSaveState(null), 3000);
+  }, [rfNodes, rfEdges, functionName]);
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
 
@@ -124,6 +496,13 @@ export default function Editor() {
     document.documentElement.setAttribute("data-carbon-theme", next);
     document.documentElement.classList.toggle("dark", next === "g100");
   }, [theme]);
+
+  // Fetch agent list for flow switcher
+  useEffect(() => {
+    listAgents()
+      .then((rows) => { if (Array.isArray(rows)) setAgentList(rows); })
+      .catch(() => {});
+  }, [agentId]);
 
   // Undo/redo keyboard shortcuts (Cmd/Ctrl+Z, Shift+Z or Ctrl+Y to redo).
   useEffect(() => {
@@ -168,21 +547,22 @@ export default function Editor() {
     };
   }, [agentId]);
 
-  const handleAddBlock = useCallback((type: string) => {
+  const handleAddBlock = useCallback((type: string, initialConfig?: Record<string, unknown>) => {
     const def = BLOCK_TYPES[type];
     const id = createNodeId();
     const offset = rfNodes.length * 24;
+    const defaultConfig = Object.fromEntries(
+      (def?.properties ?? [])
+        .filter((p) => p.defaultValue !== undefined)
+        .map((p) => [p.name, p.defaultValue]),
+    );
     const n: Node = {
       id,
       type,
       position: { x: 360 + offset, y: 180 + offset },
       data: {
-        label: def?.displayName ?? type,
-        config: Object.fromEntries(
-          (def?.properties ?? [])
-            .filter((p) => p.defaultValue !== undefined)
-            .map((p) => [p.name, p.defaultValue]),
-        ),
+        label: initialConfig?.label ?? def?.displayName ?? type,
+        config: { ...defaultConfig, ...initialConfig },
       },
     };
     setRfNodes((prev) => [...prev, n]);
@@ -206,11 +586,37 @@ export default function Editor() {
       setTimeout(() => setValidation(null), 3000);
       return;
     }
+    if (!agentId) {
+      // New flow — prompt for name
+      setFlowName("");
+      setShowSaveFlowModal(true);
+      return;
+    }
     setSaveState({ ok: true, msg: "Saving…" });
     try {
-      const payload = { name: "Flow", flowGraph: res.graph };
-      const row = agentId ? await updateAgent(agentId, payload) : await createAgent(payload);
+      const payload = { name: agentId ? (agentList.find((a) => a.id === agentId)?.name ?? "Flow") : "Flow", flowGraph: res.graph };
+      const row = await updateAgent(agentId, payload);
       const id = (row as { id: string }).id ?? agentId;
+      if (id) {
+        setAgentId(id);
+        localStorage.setItem("flenq-agent-id", id);
+      }
+      setSaveState({ ok: true, msg: "Saved" });
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
+    setTimeout(() => setSaveState(null), 3000);
+  }, [agentId, rfNodes, rfEdges, agentList]);
+
+  const handleSaveNewFlow = useCallback(async () => {
+    if (!flowName.trim()) return;
+    const res = validateGraph(fromReactFlow(rfNodes as never, rfEdges as never));
+    if (!res.ok) return;
+    setShowSaveFlowModal(false);
+    setSaveState({ ok: true, msg: "Saving…" });
+    try {
+      const row = await createAgent({ name: flowName.trim(), flowGraph: res.graph });
+      const id = (row as { id: string }).id;
       if (id) {
         setAgentId(id);
         localStorage.setItem("flenq-agent-id", id);
@@ -219,11 +625,13 @@ export default function Editor() {
         window.history.replaceState({}, "", url);
       }
       setSaveState({ ok: true, msg: "Saved" });
+      setFunctionsRefreshKey((k) => k + 1);
     } catch (e) {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
     }
+    setFlowName("");
     setTimeout(() => setSaveState(null), 3000);
-  }, [agentId, rfNodes, rfEdges]);
+  }, [flowName, rfNodes, rfEdges]);
 
   return (
     <Theme theme={theme}>
@@ -239,17 +647,89 @@ export default function Editor() {
               Editor
             </HeaderMenuItem>
             <HeaderMenuItem href="/">Marketplace</HeaderMenuItem>
+            <HeaderMenuItem>
+              <ComboBox
+                id="flow-list-combobox"
+                label={`Flows (${agentList.length})`}
+                placeholder="Select or search flows..."
+                items={agentList.length === 0 ? [{ id: "__empty", label: "No flows yet — create one with Save" }] : agentList.map((a) => ({ id: a.id, label: a.name }))}
+                itemToString={(item: { id: string; label: string } | null) => item?.label ?? ""}
+                itemToElement={(item: { id: string; label: string } | null) =>
+                  item ? (
+                    item.id === "__empty" ? (
+                      <div style={{ color: "var(--cds-text-secondary)", fontSize: "0.875rem", fontStyle: "italic" }}>{item.label}</div>
+                    ) : (
+                      <span>{item.label}</span>
+                    )
+                  ) : null
+                }
+                onChange={({ selectedItem }: { selectedItem: { id: string; label: string } | null }) => {
+                  if (selectedItem && selectedItem.id !== "__empty") handleLoadFlow(selectedItem.id);
+                }}
+                size="sm"
+              />
+            </HeaderMenuItem>
           </HeaderNavigation>
           <div style={{ flex: 1 }} />
+          {editingFunctionId && (
+            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginRight: "1rem" }}>
+              <span style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)" }}>
+                Editing: {editingFunctionName}
+                {isEditingDirty && " (unsaved)"}
+              </span>
+              <Button kind="ghost" size="sm" renderIcon={ArrowLeft} onClick={handleBackToMain}>
+                Back
+              </Button>
+            </div>
+          )}
+          {agentId && !editing && (
+            <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", marginRight: "1rem" }}>
+              <span style={{ fontSize: "0.875rem", color: "var(--cds-text-primary)", fontWeight: 500 }}>
+                {agentList.find((a) => a.id === agentId)?.name ?? "Flow"}
+              </span>
+              <Button
+                kind="ghost"
+                size="sm"
+                renderIcon={Edit}
+                iconDescription="Rename flow"
+                tooltipPosition="bottom"
+                hasIconOnly
+                onClick={() => {
+                  const name = agentList.find((a) => a.id === agentId)?.name ?? "Flow";
+                  setRenameTarget({ id: agentId, type: "flow" });
+                  setRenameName(name);
+                  setShowRenameModal(true);
+                }}
+              />
+              <Button
+                kind="danger--ghost"
+                size="sm"
+                renderIcon={TrashCan}
+                iconDescription="Delete flow"
+                tooltipPosition="bottom"
+                hasIconOnly
+                onClick={() => setShowDeleteFlowModal(true)}
+              />
+            </div>
+          )}
           <div style={{ display: "flex", gap: "0.25rem", alignItems: "center", paddingRight: "1rem" }}>
             <Button kind="ghost" size="sm" renderIcon={Undo} disabled={!canUndo} iconDescription="Undo (Ctrl+Z)" tooltipPosition="bottom" hasIconOnly onClick={undo} />
             <Button kind="ghost" size="sm" renderIcon={Redo} disabled={!canRedo} iconDescription="Redo (Ctrl+Shift+Z)" tooltipPosition="bottom" hasIconOnly onClick={redo} />
+            <Button kind="ghost" size="sm" renderIcon={GroupObjects} disabled={!canGroup} iconDescription="Group into block" tooltipPosition="bottom" hasIconOnly onClick={() => setShowGroupModal(true)} />
             <Button kind="ghost" size="sm" renderIcon={theme === "white" ? Moon : Sun} iconDescription="Toggle theme" tooltipPosition="bottom" hasIconOnly onClick={toggleTheme} />
             <Button kind="ghost" size="sm" renderIcon={Play} onClick={handleValidate}>
               Validate
             </Button>
-            <Button size="sm" renderIcon={Save} onClick={handleSave}>
-              Save
+            <Button kind="ghost" size="sm" renderIcon={Add} onClick={handleNewFlow} disabled={editing}>
+              New
+            </Button>
+            {!editing && (
+              <Button kind="ghost" size="sm" renderIcon={Flow} onClick={() => setShowSaveModal(true)} disabled={rfNodes.length === 0}>
+                Create Function
+              </Button>
+            )}
+            <Button size="sm" renderIcon={Save} onClick={editing ? handleSaveFunction : handleSave} disabled={editing && !isEditingDirty}>
+              {editing ? "Save Function" : "Save"}
             </Button>
           </div>
         </Header>
@@ -283,7 +763,7 @@ export default function Editor() {
           )}
 
           <div className={styles.main}>
-            <BlockPalette onAdd={handleAddBlock} collapsed={paletteCollapsed} onToggle={() => setPaletteCollapsed((v) => !v)} />
+            <BlockPalette onAdd={handleAddBlock} collapsed={paletteCollapsed} refreshKey={functionsRefreshKey} onToggle={() => setPaletteCollapsed((v) => !v)} />
 
             <FlowCanvas
               nodes={rfNodes}
@@ -297,6 +777,8 @@ export default function Editor() {
             <PropertyInspector
               node={selectedNode}
               bindSources={bindSources}
+              onEditFunction={handleEditFunction}
+              onDeleteFunction={handleDeleteFunction}
               onChange={(patch) => {
                 if (!selectedId) return;
                 setRfNodes((prev) =>
@@ -341,6 +823,111 @@ export default function Editor() {
           </div>
         </div>
       </div>
+      <Modal
+        open={showSaveModal}
+        size="sm"
+        onRequestClose={() => { setShowSaveModal(false); setFunctionName(""); }}
+        onRequestSubmit={handleSaveAsFunction}
+        modalHeading="Create Function"
+        primaryButtonText="Save"
+        secondaryButtonText="Cancel"
+        primaryButtonDisabled={!functionName.trim()}
+      >
+        <TextInput
+          id="function-name"
+          labelText="Function name"
+          placeholder="My custom function"
+          value={functionName}
+          onChange={(e) => setFunctionName((e.target as HTMLInputElement).value)}
+          size="sm"
+        />
+      </Modal>
+
+      <Modal
+        open={showGroupModal}
+        size="sm"
+        onRequestClose={() => { setShowGroupModal(false); setGroupName(""); }}
+        onRequestSubmit={handleGroupIntoBlock}
+        modalHeading="Group into block"
+        primaryButtonText="Create"
+        secondaryButtonText="Cancel"
+        primaryButtonDisabled={!groupName.trim()}
+      >
+        <TextInput
+          id="group-name"
+          labelText="Block name"
+          placeholder="My grouped block"
+          value={groupName}
+          onChange={(e) => setGroupName((e.target as HTMLInputElement).value)}
+          size="sm"
+        />
+      </Modal>
+
+      <Modal
+        open={showDiscardModal}
+        size="sm"
+        onRequestClose={() => { setShowDiscardModal(false); setPendingNavigation(null); setPendingLoadId(null); }}
+        onSecondarySubmit={() => { handleDiscardConfirm(); }}
+        onRequestSubmit={handleDiscardSaveConfirm}
+        modalHeading="Unsaved changes"
+        primaryButtonText="Save & exit"
+        secondaryButtonText="Discard"
+      >
+        <p style={{ marginBottom: "1rem" }}>
+          You have unsaved changes in <strong>{editingFunctionName}</strong>.
+        </p>
+      </Modal>
+
+      <Modal
+        open={showSaveFlowModal}
+        size="sm"
+        onRequestClose={() => { setShowSaveFlowModal(false); setFlowName(""); }}
+        onRequestSubmit={handleSaveNewFlow}
+        modalHeading="Save flow"
+        primaryButtonText="Save"
+        secondaryButtonText="Cancel"
+        primaryButtonDisabled={!flowName.trim()}
+      >
+        <TextInput
+          id="flow-name"
+          labelText="Flow name"
+          placeholder="My flow"
+          value={flowName}
+          onChange={(e) => setFlowName((e.target as HTMLInputElement).value)}
+          size="sm"
+        />
+      </Modal>
+
+      <Modal
+        open={showRenameModal}
+        size="sm"
+        onRequestClose={() => { setShowRenameModal(false); setRenameName(""); setRenameTarget(null); }}
+        onRequestSubmit={handleRename}
+        modalHeading={`Rename ${renameTarget?.type === "flow" ? "flow" : "function"}`}
+        primaryButtonText="Rename"
+        secondaryButtonText="Cancel"
+        primaryButtonDisabled={!renameName.trim()}
+      >
+        <TextInput
+          id="rename-name"
+          labelText="Name"
+          value={renameName}
+          onChange={(e) => setRenameName((e.target as HTMLInputElement).value)}
+          size="sm"
+        />
+      </Modal>
+      <Modal
+        open={showDeleteFlowModal}
+        size="sm"
+        onRequestClose={() => setShowDeleteFlowModal(false)}
+        onRequestSubmit={() => { handleDeleteFlow(agentId); setShowDeleteFlowModal(false); }}
+        modalHeading="Delete flow"
+        primaryButtonText="Delete"
+        secondaryButtonText="Cancel"
+        danger
+      >
+        <p>Are you sure you want to delete this flow? This action cannot be undone.</p>
+      </Modal>
     </Theme>
   );
 }

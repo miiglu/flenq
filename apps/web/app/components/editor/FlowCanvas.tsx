@@ -63,7 +63,7 @@ export function FlowCanvas({
   onNodesChange?: (nodes: Node[]) => void;
   onEdgesChange?: (edges: Edge[]) => void;
   onSelectionChange?: (nodeId: string | null) => void;
-  onAdd?: (type: string) => void;
+  onAdd?: (type: string, initialConfig?: Record<string, unknown>) => void;
 }) {
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => onNodesChange?.(applyNodeChanges(changes, nodes)),
@@ -134,10 +134,21 @@ export function FlowCanvas({
   const onDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
-      const type = e.dataTransfer.getData("application/reactflow");
-      if (!type) return;
       const bounds = (e.currentTarget as HTMLElement).getBoundingClientRect();
       const position = { x: e.clientX - bounds.left - 90, y: e.clientY - bounds.top - 30 };
+
+      // Check for function drop first
+      const fnData = e.dataTransfer.getData("application/flenq-function");
+      if (fnData) {
+        try {
+          const fn = JSON.parse(fnData) as { subFlow: string; label: string };
+          onAdd?.("custom", { subFlow: fn.subFlow, label: fn.label });
+        } catch {}
+        return;
+      }
+
+      const type = e.dataTransfer.getData("application/reactflow");
+      if (!type) return;
       const newNode: Node = {
         id: createNodeId(),
         type,
@@ -148,7 +159,7 @@ export function FlowCanvas({
       onNodesChange?.(next);
       onSelectionChange?.(newNode.id);
     },
-    [nodes, onNodesChange, onSelectionChange],
+    [nodes, onNodesChange, onSelectionChange, onAdd],
   );
 
   const isEmpty = nodes.length === 0;

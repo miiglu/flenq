@@ -1,5 +1,6 @@
 import { MultiSelect, FormLabel } from "@carbon/react";
 import type { Property } from "@flenq/shared";
+import { useFunctionsList } from "../hooks/useFunctions";
 
 /** Block types the agent can invoke as tools (standalone executors). */
 const TOOL_BLOCKS = [
@@ -22,7 +23,30 @@ export function ToolsRenderer({
   nodeId: string;
 }) {
   const id = `${nodeId}-${prop.name}`;
-  const selected = Array.isArray(value) ? value.map(String) : [];
+  const callables = useFunctionsList("callable");
+
+  // Selected items can be strings (built-in) or {name, subFlow} objects (callables)
+  const selected: Array<string | { name: string; subFlow: string }> = Array.isArray(value) ? value : [];
+
+  // All available tools: built-in + callables
+  const allTools = [
+    ...TOOL_BLOCKS,
+    ...callables.map((fn) => ({ value: `fn:${fn.id}`, label: `${fn.name} (function)` })),
+  ];
+
+  // Map selected values to the items format
+  const selectedItems = allTools.filter((t) => {
+    if (typeof t.value === "string") {
+      // Check if it's a built-in
+      if (TOOL_BLOCKS.some((b) => b.value === t.value)) {
+        return selected.includes(t.value);
+      }
+      // It's a callable reference
+      const fnId = t.value.replace("fn:", "");
+      return selected.some((s) => typeof s === "object" && s.subFlow === fnId);
+    }
+    return false;
+  });
 
   return (
     <>
@@ -32,10 +56,20 @@ export function ToolsRenderer({
         id={id}
         titleText=""
         label="Select tools the agent may call"
-        items={TOOL_BLOCKS}
+        items={allTools}
         itemToString={(i) => (i ? i.label : "")}
-        selectedItems={TOOL_BLOCKS.filter((b) => selected.includes(b.value))}
-        onChange={({ selectedItems }) => onChange(selectedItems.map((i) => i.value))}
+        selectedItems={selectedItems}
+        onChange={({ selectedItems }) => {
+          const result = selectedItems.map((i) => {
+            const builtin = TOOL_BLOCKS.find((b) => b.value === i.value);
+            if (builtin) return builtin.value;
+            // Callable
+            const fnId = i.value.replace("fn:", "");
+            const fn = callables.find((f) => f.id === fnId);
+            return { name: fn?.name ?? fnId, subFlow: fnId };
+          });
+          onChange(result);
+        }}
         size="sm"
       />
     </>

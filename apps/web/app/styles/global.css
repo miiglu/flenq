@@ -13,3 +13,8 @@ body {
     color-scheme: dark;
   }
 }
+
+/* Carbon Dropdown/ComboBox menu width fix */
+.cds--list-box__menu {
+  min-width: 180px !important;
+}

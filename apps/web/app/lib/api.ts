@@ -52,6 +52,10 @@ export function listAgents() {
   return apiFetch<AgentRecord[]>(`/agents`);
 }
 
+export function deleteAgent(id: string) {
+  return apiFetch<void>(`/agents/${id}`, { method: "DELETE" });
+}
+
 export interface ConnectionRecord {
   id: string;
   ownerId: string;
@@ -64,4 +68,52 @@ export interface ConnectionRecord {
 
 export function listConnections() {
   return apiFetch<ConnectionRecord[]>(`/connections`);
+}
+
+export interface UserFlow {
+  id: string;
+  ownerId: string;
+  name: string;
+  kind: "custom_block" | "callable";
+  description?: string | null;
+  icon?: string | null;
+  graph?: unknown;
+  inputs?: unknown;
+  outputs?: unknown;
+  params?: unknown;
+  published?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserFlowInput {
+  name: string;
+  kind: "custom_block" | "callable";
+  description?: string;
+  graph?: unknown;
+  inputs?: Record<string, unknown>;
+  outputs?: Record<string, unknown>;
+  params?: Record<string, unknown>;
+  published?: boolean;
+}
+
+export function listFunctions(kind?: "custom_block" | "callable") {
+  const qs = kind ? `?kind=${kind}` : "";
+  return apiFetch<UserFlow[]>(`/functions${qs}`);
+}
+
+export function createFunction(payload: UserFlowInput) {
+  return apiFetch<UserFlow>(`/functions`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function getFunction(id: string) {
+  return apiFetch<UserFlow>(`/functions/${id}`);
+}
+
+export function updateFunction(id: string, payload: Partial<UserFlowInput>) {
+  return apiFetch<UserFlow>(`/functions/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+}
+
+export function deleteFunction(id: string) {
+  return apiFetch<void>(`/functions/${id}`, { method: "DELETE" });
 }

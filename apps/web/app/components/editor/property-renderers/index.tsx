@@ -8,6 +8,7 @@ import { SwitchBuilder } from "./SwitchBuilder";
 import { ToolsRenderer } from "./ToolsRenderer";
 import { resolveOptions, type ResolvedOptions } from "./options";
 import { useConnections } from "../hooks/useConnections";
+import { useFunctions } from "../hooks/useFunctions";
 import type { BindSource } from "./bindings";
 
 export function PropertyRenderer({
@@ -121,9 +122,15 @@ function OptionsField({
 }) {
   const id = `opt-${prop.name}`;
   const connectionOptions = useConnections();
+  const functionOptions = useFunctions();
   const base: ResolvedOptions =
     (prop.options && prop.options.length > 0 ? prop.options : resolveOptions(prop.loadOptionsMethod, config)) ?? [];
-  const options = prop.loadOptionsMethod === "connections" ? connectionOptions : base;
+  const options =
+    prop.loadOptionsMethod === "connections"
+      ? connectionOptions
+      : prop.loadOptionsMethod === "functions"
+        ? functionOptions
+        : base;
   const items = options.map((o) => ({ id: o.value, text: o.name }));
   const selected = items.find((i) => i.id === value) ?? null;
 

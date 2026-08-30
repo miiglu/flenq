@@ -140,20 +140,18 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
   // ── Media / Storage (R2-backed; connector domain) ────────────────────────
   media: {
     type: "media",
-    displayName: "Storage / Media",
+    displayName: "Storage",
     group: CATALOG_GROUP.Data,
     inputs: ["main"],
     outputs: ["main"],
     properties: [
-      { type: "notice", name: "notice", displayName: "Storage", noticeText: "Read or write engine-produced media (screenshots, attachments) in R2. Returns a relative /media/{key} URL usable by Chat Output." },
+      { type: "notice", name: "notice", displayName: "Storage", noticeText: "Store or retrieve files, images, and attachments. Connect it to other blocks to save their output automatically." },
       { type: "options", name: "operation", displayName: "Operation", options: [
-        { name: "Upload (put)", value: "put" },
-        { name: "Download (get)", value: "get" },
+        { name: "Store", value: "put" },
+        { name: "Retrieve", value: "get" },
         { name: "Delete", value: "delete" },
       ], defaultValue: "put" },
-      { type: "string", name: "key", displayName: "Key", placeholder: "avatar.png", description: "Object key. You can use a value from an earlier block." },
-      { type: "code", name: "data", displayName: "Data (put)", language: "js", description: "The bytes/string to store (put only). You can use a value from an earlier block." },
-      { type: "string", name: "contentType", displayName: "Content type", placeholder: "image/png" },
+      { type: "string", name: "key", displayName: "Name (optional)", placeholder: "screenshot", description: "A label for this stored item. Leave blank to auto-generate." },
     ],
     executor: "media",
   },

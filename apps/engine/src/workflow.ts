@@ -63,7 +63,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
       const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
       await step.do("run-turn", async () => {
-        await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId);
+        await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId, event.payload.agentId);
       });
 
       const next = (await step.waitForEvent("wait-for-inbound", {
@@ -83,6 +83,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     db: EngineDb,
     instanceId: string,
     ownerId?: string,
+    agentId?: string,
   ): Promise<void> {
     const interpreter = new Interpreter({
       registry,
@@ -95,9 +96,9 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       input,
       globals: {
         agent_id: this.env.FLENQ_ENV,
-        agentId: event.payload.agentId,
-        instanceId: event.payload.instanceId,
-        sessionId: event.payload.instanceId,
+        agentId,
+        instanceId,
+        sessionId: instanceId,
         ts: Date.now(),
       },
     });

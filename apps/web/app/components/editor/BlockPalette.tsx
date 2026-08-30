@@ -19,7 +19,10 @@ import {
   Document,
   AiGenerate,
   Chip,
+  FunctionMath,
+  Flow,
 } from "@carbon/icons-react";
+import { useFunctionsList } from "./hooks/useFunctions";
 
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
@@ -52,12 +55,15 @@ const groupOrder = [
 export function BlockPalette({
   onAdd,
   collapsed = false,
+  refreshKey,
 }: {
-  onAdd: (type: string) => void;
+  onAdd: (type: string, initialConfig?: Record<string, unknown>) => void;
   collapsed?: boolean;
   onToggle?: () => void;
+  refreshKey?: number;
 }) {
   const [q, setQ] = useState("");
+  const functions = useFunctionsList(undefined, refreshKey);
 
   const groups = useMemo(() => {
     const byGroup = new Map<string, Array<{ type: string; displayName: string }>>();
@@ -145,6 +151,24 @@ export function BlockPalette({
               })}
             </SideNavMenu>
           ))}
+        {functions.length > 0 && (
+          <SideNavMenu key="functions" title="Functions" defaultExpanded isActive={false}>
+            {functions.map((fn) => (
+              <SideNavLink
+                key={fn.id}
+                renderIcon={fn.kind === "callable" ? FunctionMath : Flow}
+                onClick={() => onAdd("custom", { subFlow: fn.id, label: fn.name })}
+                draggable
+                onDragStart={(e: React.DragEvent) => {
+                  e.dataTransfer.setData("application/flenq-function", JSON.stringify({ subFlow: fn.id, label: fn.name }));
+                  e.dataTransfer.effectAllowed = "move";
+                }}
+              >
+                {fn.name}
+              </SideNavLink>
+            ))}
+          </SideNavMenu>
+        )}
       </SideNavItems>
     </SideNav>
   );
