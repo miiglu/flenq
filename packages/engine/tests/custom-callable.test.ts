@@ -29,14 +29,14 @@ describe("customExecutor (wired custom block)", () => {
     expect(out).toEqual({ leaf: { v: 42 } });
   });
 
-  it("returns only projected outputs when outputNodes is set", async () => {
+  it("returns all sub-flow outputs (no output projection)", async () => {
     const callFlow: CallFlowFn = async () => ({
       outputs: { leaf: { v: 42 } },
       all: { leaf: { v: 42 }, other: { x: 1 } },
       journal: [],
     });
-    const out = await customExecutor(input({ config: { subFlow: "sub1", outputNodes: ["leaf"] }, callFlow }));
-    expect(out).toEqual({ leaf: { v: 42 } });
+    const out = await customExecutor(input({ config: { subFlow: "sub1" }, callFlow }));
+    expect(out).toEqual({ leaf: { v: 42 }, other: { x: 1 } });
   });
 
   it("throws when neither subFlow nor inline flow is provided", async () => {

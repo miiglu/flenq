@@ -97,15 +97,12 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
   // `userFlows` row of kind `custom_block`) via the engine `callFlow` seam.
   custom: {
     type: "custom",
-    displayName: "Custom Block",
+    displayName: "Function",
     group: CATALOG_GROUP.Logic,
     inputs: ["main"],
     outputs: ["main"],
     properties: [
-      { type: "notice", name: "notice", displayName: "Custom Block", noticeText: "Runs one of your saved Functions (sub-flows) in place. The sub-flow's node outputs are available downstream as this block's output." },
-      { type: "options", name: "subFlow", displayName: "Function", loadOptionsMethod: "functions", description: "The saved sub-flow to run." },
-      { type: "code", name: "inputs", displayName: "Inputs (JSON)", language: "json", description: "Values passed into the sub-flow (accessible inside it via {{globals._input.*}}). You can use values from earlier blocks.", placeholder: '{ "name": "value" }' },
-      { type: "code", name: "outputNodes", displayName: "Output nodes (JSON)", language: "json", description: "Optional: list of sub-flow node ids whose outputs to expose. Leave blank to expose all.", placeholder: '["result"]' },
+      { type: "notice", name: "notice", displayName: "Function", noticeText: "Runs a saved Function (sub-flow) in place. The sub-flow's node outputs are available downstream as this block's output." },
     ],
     executor: "custom",
   },

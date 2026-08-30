@@ -68,6 +68,9 @@ export function BlockPalette({
   const groups = useMemo(() => {
     const byGroup = new Map<string, Array<{ type: string; displayName: string }>>();
     for (const [type, def] of Object.entries(BLOCK_TYPES)) {
+      // `custom` (Function) blocks are added from the Functions section, not the
+      // block catalog, so we don't surface them as a generic draggable block.
+      if (type === "custom") continue;
       if (q && !def.displayName.toLowerCase().includes(q.toLowerCase()) && !type.includes(q.toLowerCase())) continue;
       const g = def.group ?? "other";
       const arr = byGroup.get(g) ?? [];

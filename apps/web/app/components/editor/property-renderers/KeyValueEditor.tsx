@@ -46,6 +46,7 @@ export function KeyValueEditor({
   value,
   onChange,
   nodeId,
+  bindSources,
 }: {
   value: unknown;
   onChange: (v: unknown) => void;

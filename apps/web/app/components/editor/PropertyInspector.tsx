@@ -1,10 +1,10 @@
-import { useState } from "react";
-import { Button, InlineNotification, Stack, Tile, Modal } from "@carbon/react";
-import { TrashCan, Close, Download as ExportIcon, ImportExport, Edit } from "@carbon/icons-react";
+import { Button, InlineNotification, Stack, Tile } from "@carbon/react";
+import { TrashCan, Close, Download as ExportIcon, ImportExport } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { FlowNode } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
 import { DataStoreRenderer } from "./property-renderers/DataStoreRenderer";
+import { FunctionBlockRenderer } from "./property-renderers/FunctionBlockRenderer";
 import type { BindSource } from "./property-renderers/bindings";
 
 function exportNode(node: FlowNode) {
@@ -85,9 +85,6 @@ export function PropertyInspector({
   onDeleteFunction?: (fnId: string) => void;
   bindSources?: BindSource[];
 }) {
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [pendingDeleteFnId, setPendingDeleteFnId] = useState<string | null>(null);
-
   if (!node) {
     return (
       <div style={{ width: 320, borderLeft: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)", padding: "0.75rem", flexShrink: 0, overflow: "hidden" }}>
@@ -129,6 +126,14 @@ export function PropertyInspector({
         <Stack gap={4}>
           {node.type === "data_store" ? (
             <DataStoreRenderer node={node} onChange={onChange} bindSources={bindSources} />
+          ) : node.type === "custom" ? (
+            <FunctionBlockRenderer
+              node={node}
+              onChange={onChange}
+              onEditFunction={onEditFunction}
+              onDeleteFunction={onDeleteFunction}
+              bindSources={bindSources}
+            />
           ) : (
             <>
               {def.properties
@@ -149,53 +154,8 @@ export function PropertyInspector({
               )}
             </>
           )}
-          {node.type === "custom" && (node.config as Record<string, unknown>)?.subFlow && onEditFunction ? (
-            <div style={{ display: "flex", gap: "0.5rem" }}>
-              <Button
-                kind="secondary"
-                size="sm"
-                renderIcon={Edit}
-                onClick={() => {
-                  const fnId = (node.config as Record<string, unknown>).subFlow as string;
-                  onEditFunction(fnId, node.name ?? "Function");
-                }}
-              >
-                Edit Function
-              </Button>
-              {onDeleteFunction && (
-                <Button
-                  kind="danger--ghost"
-                  size="sm"
-                  renderIcon={TrashCan}
-                  onClick={() => {
-                    const fnId = (node.config as Record<string, unknown>).subFlow as string;
-                    setPendingDeleteFnId(fnId);
-                    setShowDeleteModal(true);
-                  }}
-                >
-                  Delete
-                </Button>
-              )}
-            </div>
-          ) : null}
         </Stack>
       </div>
-      <Modal
-        open={showDeleteModal}
-        size="sm"
-        onRequestClose={() => { setShowDeleteModal(false); setPendingDeleteFnId(null); }}
-        onRequestSubmit={() => {
-          if (pendingDeleteFnId && onDeleteFunction) onDeleteFunction(pendingDeleteFnId);
-          setShowDeleteModal(false);
-          setPendingDeleteFnId(null);
-        }}
-        modalHeading="Delete function"
-        primaryButtonText="Delete"
-        secondaryButtonText="Cancel"
-        danger
-      >
-        <p>Nodes using this function will lose their sub-flow reference.</p>
-      </Modal>
     </div>
   );
 }

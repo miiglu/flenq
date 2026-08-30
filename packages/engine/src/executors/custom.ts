@@ -17,9 +17,8 @@ export const customExecutor: Executor = async (input: ExecutorInput): Promise<No
     if (!subFlow && !inline) {
       throw new Error("Custom block requires a `subFlow` id or an inline `flow`");
     }
-    const outputNodes = Array.isArray(config.outputNodes)
-      ? (config.outputNodes as string[])
-      : undefined;
+    // Inputs may come from the friendly key/value editor in the builder. The
+    // sub-flow reads them via `{{globals._input.*}}`. When absent, pass empty.
     const inputs = (config.inputs as Record<string, unknown> | undefined) ?? {};
 
     if (!input.callFlow) throw new Error("callFlow unavailable to custom block");
@@ -27,10 +26,9 @@ export const customExecutor: Executor = async (input: ExecutorInput): Promise<No
       id: subFlow || undefined,
       flow: inline,
       inputs,
-      outputNodes,
     });
-    // Expose the projected outputs when a projection is requested, else all
-    // sub-node outputs (namespaced under this node id by the interpreter).
-    return outputNodes ? r.outputs : r.all;
+    // Every sub-flow node output is exposed downstream (namespaced under this
+    // node id by the interpreter).
+    return r.all;
   });
 };
