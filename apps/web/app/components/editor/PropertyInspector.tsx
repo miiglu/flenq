@@ -63,6 +63,14 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
     if (provider === "platform" && propName === "apiKey") return false;
     if (provider !== "google" && propName === "cx") return false;
   }
+  if (node.type === "media") {
+    const operation = (cfg.operation as string) ?? "put";
+    // Only "store" takes content, file name and content type. "retrieve"/"delete"
+    // just need a key.
+    if (operation !== "put" && (propName === "data" || propName === "fileName" || propName === "contentType")) {
+      return false;
+    }
+  }
   return true;
 }
 

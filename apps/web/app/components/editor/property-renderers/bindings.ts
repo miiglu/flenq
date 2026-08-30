@@ -1,34 +1,163 @@
-import { BLOCK_TYPES } from "@flenq/shared";
-
-export type BindSource = { id: string; label: string; fields: string[] };
+import { BLOCK_TYPES, type FlowGraph, type FlowNode } from "@flenq/shared";
 
 /**
- * Curated output field names per block type. Used by the binding picker to
- * suggest sub-fields (e.g. webhook → body, store → rows). Blocks not listed
- * still expose their entire output via `{{ step.<id> }}`.
+ * A bindable output tree for a single upstream block instance. The engine
+ * resolves dotted paths (`{{ step.<id>.a.b }}`) via `deepGet`, so nested
+ * objects are just dotted paths here. `object` fields can be drilled into;
+ * `array` fields denote an array element (bind `[0]` implicitly).
  */
-const OUTPUT_FIELDS: Record<string, string[]> = {
-  trigger_http_webhook: ["body", "headers", "query", "method", "path"],
-  trigger_scheduler: ["timestamp", "payload"],
-  data_store: ["rows", "id", "affected", "operation"],
-  http_request: ["status", "body", "headers"],
-  ai: ["text", "usage"],
-  agent: ["text", "usage"],
-  chat_input: ["body", "sessionId", "sender"],
-  chat_output: ["reply"],
-  condition: ["matched", "item"],
-  browser: ["data", "screenshot"],
-  media: ["key", "url"],
-  memory: ["history", "count"],
-  web_search: ["results", "query"],
-  switch: ["value", "matchedCase"],
+export type BindNode =
+  | { kind: "field"; path: string; label: string }
+  | { kind: "array"; path: string; label: string; children?: BindNode[] }
+  | { kind: "object"; path: string; label: string; children: BindNode[] };
+
+export type BindSource = { id: string; label: string; tree: BindNode[] };
+
+const obj = (
+  path: string,
+  label: string,
+  children: Array<[string, string]>,
+): BindNode => ({
+  kind: "object",
+  path,
+  label,
+  children: children.map(([cpath, clabel]) => ({ kind: "field", path: cpath, label: clabel })),
+});
+
+const arr = (path: string, label: string, children: BindNode[] = []): BindNode => ({
+  kind: "array",
+  path,
+  label,
+  children,
+});
+
+const field = (path: string, label: string): BindNode => ({ kind: "field", path, label });
+
+/**
+ * Curated output trees per block type — the 90% shapes. `path` is the full
+ * dotted path the picker inserts (which the engine resolves deep). Unknown
+ * types still expose the whole output via `{{ step.<id> }}`.
+ */
+const OUTPUT_TREES: Record<string, BindNode[]> = {
+  trigger_http_webhook: [
+    obj("body", "body", [["body.query", "query"], ["body.name", "name"]]),
+    field("headers", "headers"),
+    field("query", "query"),
+    field("method", "method"),
+    field("path", "path"),
+  ],
+  trigger_scheduler: [field("timestamp", "timestamp"), field("payload", "payload")],
+  data_store: [
+    arr("rows[0]", "rows[]", [
+      field("rows[0].id", "id"),
+      field("rows[0].name", "name"),
+      field("rows[0].value", "value"),
+    ]),
+    field("id", "id"),
+    field("affected", "affected"),
+    field("operation", "operation"),
+  ],
+  http_request: [
+    field("status", "status"),
+    obj("body", "body", [["body.id", "id"], ["body.name", "name"], ["body.email", "email"]]),
+    field("headers", "headers"),
+  ],
+  ai: [field("text", "text"), field("usage", "usage")],
+  agent: [field("text", "text"), field("usage", "usage")],
+  chat_input: [
+    obj("body", "body", [["body.text", "text"], ["body.from", "from"]]),
+    field("sessionId", "sessionId"),
+    field("sender", "sender"),
+  ],
+  chat_output: [field("reply", "reply")],
+  condition: [field("matched", "matched"), field("item", "item")],
+  browser: [
+    obj("data", "data", [["data.url", "url"], ["data.title", "title"]]),
+    field("screenshot", "screenshot"),
+  ],
+  media: [field("key", "key"), field("url", "url")],
+  memory: [field("history", "history"), field("count", "count")],
+  web_search: [
+    arr("results[0]", "results[]", [
+      field("results[0].title", "title"),
+      field("results[0].link", "link"),
+      field("results[0].snippet", "snippet"),
+    ]),
+    field("query", "query"),
+  ],
+  switch: [field("value", "value"), field("matchedCase", "matchedCase")],
 };
 
 type EdgeLike = { source: string; target: string };
-type NodeLike = { id: string; type?: string };
+type NodeLike = {
+  id: string;
+  type?: string;
+  config?: Record<string, unknown>;
+  data?: { config?: Record<string, unknown> };
+};
+
+/** Read a node's stored config, tolerating both `config` and React Flow's `data.config`. */
+function nodeConfig(node: NodeLike | undefined): Record<string, unknown> {
+  return ((node?.config as Record<string, unknown>) ?? (node?.data?.config as Record<string, unknown>) ?? {}) as Record<string, unknown>;
+}
+
+/**
+ * A saved sub-flow, minimally typed so the Function drill-down can read its
+ * graph (the sub-flow body) without coupling to the api/UserFlow type.
+ */
+export type SubFlowLike = {
+  id: string;
+  graph?: unknown;
+};
+
+/** Prefix every path in a bind tree with `prefix.` (used for sub-flow nodes). */
+function prefixTree(nodes: BindNode[], prefix: string): BindNode[] {
+  return nodes.map((n) => {
+    if (n.kind === "field") {
+      return { ...n, path: `${prefix}.${n.path}` };
+    }
+    return {
+      ...n,
+      path: `${prefix}.${n.path}`,
+      children: n.children ? prefixTree(n.children, prefix) : n.children,
+    };
+  });
+}
+
+/**
+ * Build a bind source tree for a Function (`custom`) block from the referenced
+ * sub-flow's graph. Each inner node becomes an expandable branch that reuses
+ * that node type's curated output tree, with paths prefixed so the inserted
+ * binding is `{{ step.<fnId>.<subNodeId>.<field> }}`.
+ */
+export function buildFunctionTree(graph: unknown): BindNode[] {
+  const g = (graph ?? {}) as Partial<FlowGraph>;
+  const nodes = Array.isArray(g.nodes) ? (g.nodes as FlowNode[]) : [];
+  const out: BindNode[] = [];
+
+  for (const n of nodes) {
+    const def = BLOCK_TYPES[n.type];
+    const label = n.name?.trim() || def?.displayName || n.type;
+    const curated = OUTPUT_TREES[n.type] ?? [];
+    const children = curated.length ? prefixTree(curated, n.id) : [];
+    out.push({
+      kind: children.length ? "object" : "field",
+      path: n.id,
+      label,
+      children,
+    });
+  }
+
+  return out;
+}
 
 /** All nodes that feed (transitively) into `currentId`, in flow order. */
-export function computeBindSources(nodes: NodeLike[], edges: EdgeLike[], currentId: string): BindSource[] {
+export function computeBindSources(
+  nodes: NodeLike[],
+  edges: EdgeLike[],
+  currentId: string,
+  subFlows?: SubFlowLike[],
+): BindSource[] {
   const adj: Record<string, string[]> = {};
   for (const e of edges) (adj[e.target] ??= []).push(e.source);
 
@@ -45,10 +174,24 @@ export function computeBindSources(nodes: NodeLike[], edges: EdgeLike[], current
     const node = nodes.find((n) => n.id === id);
     const type = node?.type ?? "unknown";
     const def = BLOCK_TYPES[type];
+
+    // Function blocks expose the sub-flow's internal nodes as the bind shape.
+    if (type === "custom") {
+      const cfg = nodeConfig(node);
+      const subFlowId = cfg.subFlow as string | undefined;
+      const inline = cfg.flow as unknown;
+      const graph = subFlowId ? subFlows?.find((f) => f.id === subFlowId)?.graph : inline;
+      return {
+        id,
+        label: def?.displayName ?? type,
+        tree: graph ? buildFunctionTree(graph) : [],
+      };
+    }
+
     return {
       id,
       label: def?.displayName ?? type,
-      fields: OUTPUT_FIELDS[type] ?? [],
+      tree: OUTPUT_TREES[type] ?? [],
     };
   });
 }

@@ -8,12 +8,12 @@
  * outputs of each executed block, keyed by node id.
  */
 
-/** Expression placeholder, e.g. `{{step.abcdef1234.body}}`. */
-export const BINDING_RE = /^\s*\{\{\s*(?:step|globals)\.[\w.-]+\s*\}\}\s*$/;
-/** Prior-block output reference: `{{step.<id>.<field>}}`. */
-export const STEP_BINDING_RE = /^\s*\{\{\s*step\.([\w-]+)(?:\.([\w.-]+))?\s*\}\}\s*$/;
+/** Expression placeholder, e.g. `{{step.abcdef1234.body}}` or `{{step.abcdef1234.rows[0].id}}`. */
+export const BINDING_RE = /^\s*\{\{\s*(?:step|globals)\.[\[\]\w.-]+\s*\}\}\s*$/;
+/** Prior-block output reference: `{{step.<id>.<path>}}`. */
+export const STEP_BINDING_RE = /^\s*\{\{\s*step\.([\w-]+)(?:\.([\[\]\w.-]+))?\s*\}\}\s*$/;
 /** Run-global reference: `{{globals.<path>}}` (e.g. `{{globals.runId}}`, `{{globals._input.x}}`). */
-export const GLOBALS_BINDING_RE = /^\s*\{\{\s*globals\.([\w.-]+)\s*\}\}\s*$/;
+export const GLOBALS_BINDING_RE = /^\s*\{\{\s*globals\.([\[\]\w.-]+)\s*\}\}\s*$/;
 
 export type ValueMap = Record<string, Record<string, unknown>>;
 
@@ -24,10 +24,23 @@ export interface ResolveOptions {
   globals?: Record<string, unknown>;
 }
 
-function deepGet(obj: unknown, path: string): unknown {
-  return path.split(".").reduce<unknown>((acc, key) => {
+/**
+ * Walk a dotted/bracketed path into an object, e.g. `a.b` and `rows[0].id`
+ * (both bracket and numeric-dot array indexing are supported). Returns the
+ * value at the path, or `undefined` when any segment is missing/unreachable.
+ */
+export function deepGet(obj: unknown, path: string): unknown {
+  const segments = path
+    // Separate `foo[0]` into `foo` and `0`
+    .replaceAll("[", ".[")
+    .split(".")
+    .flatMap((s) => (s.endsWith("]") ? [s.slice(0, s.indexOf("[")), s.slice(s.indexOf("[") + 1, -1)] : [s]))
+    .filter((s) => s.length > 0);
+
+  return segments.reduce<unknown>((acc, key) => {
     if (acc === null || acc === undefined) return undefined;
     if (typeof acc !== "object") return undefined;
+    if (Array.isArray(acc) && /^\d+$/.test(key)) return acc[Number(key)];
     return (acc as Record<string, unknown>)[key];
   }, obj);
 }

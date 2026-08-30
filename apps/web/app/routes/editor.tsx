@@ -10,6 +10,7 @@ import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunc
 import type { AgentRecord } from "~/lib/api";
 import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, type FunctionInputsSchema } from "@flenq/shared";
 import { FunctionSchemaEditor } from "~/components/editor/FunctionSchemaEditor";
+import { useFunctionsList } from "~/components/editor/hooks/useFunctions";
 import type { Node, Edge } from "@xyflow/react";
 import styles from "./editor.module.scss";
 
@@ -49,6 +50,8 @@ export default function Editor() {
   const [agentList, setAgentList] = useState<AgentRecord[]>([]);
 
   const editing = editingFunctionId !== null;
+
+  const customFunctions = useFunctionsList("custom_block", functionsRefreshKey);
 
   // Track dirty state when editing a function
   const loadedRef = useRef(false);
@@ -490,8 +493,8 @@ export default function Editor() {
   }, [rfNodes, selectedId]);
 
   const bindSources = useMemo(
-    () => (selectedId ? computeBindSources(rfNodes as never, rfEdges as never, selectedId) : []),
-    [rfNodes, rfEdges, selectedId],
+    () => (selectedId ? computeBindSources(rfNodes as never, rfEdges as never, selectedId, customFunctions) : []),
+    [rfNodes, rfEdges, selectedId, customFunctions],
   );
 
   useEffect(() => {
@@ -665,8 +668,8 @@ export default function Editor() {
             <HeaderMenuItem>
               <ComboBox
                 id="flow-list-combobox"
-                titleText={`Flows (${agentList.length})`}
-                placeholder="Select or search flows..."
+                placeholder={agentList.length === 0 ? "No flows yet" : "Select or search flows..."}
+                aria-label="Flows"
                 items={agentList.length === 0 ? [{ id: "__empty", label: "No flows yet — create one with Save" }] : agentList.map((a) => ({ id: a.id, label: a.name }))}
                 itemToString={(item: { id: string; label: string } | null) => item?.label ?? ""}
                 itemToElement={(item: { id: string; label: string } | null) =>

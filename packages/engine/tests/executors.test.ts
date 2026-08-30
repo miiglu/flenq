@@ -214,6 +214,18 @@ describe("mediaExecutor", () => {
     expect(out.url).toContain("shot");
   });
 
+  it("puts a bound object as JSON and merges key with fileName extension", async () => {
+    const put = vi.fn().mockResolvedValue({ key: "media/i/s/report.txt", url: "/media/media/i/s/report.txt", contentType: "text/plain", size: 15 });
+    const out = await mediaExecutor({ put, get: async () => null, delete: async () => ({ ok: true }) })(input({
+      config: { operation: "put", key: "report", fileName: ".txt", data: { rows: [{ id: 1 }] } },
+    }));
+    expect(out).toMatchObject({ operation: "put", ok: true });
+    // key (no extension) + fileName ".txt" -> "report.txt"
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ key: "report.txt" }));
+    // bound object data is JSON-stringified
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ data: JSON.stringify({ rows: [{ id: 1 }] }) }));
+  });
+
   it("gets bytes by key and decodes text", async () => {
     const bytes = new TextEncoder().encode('{"a":1}').buffer;
     const get = vi.fn().mockResolvedValue({ key: "media/i/s/x.json", data: bytes, contentType: "application/json" });

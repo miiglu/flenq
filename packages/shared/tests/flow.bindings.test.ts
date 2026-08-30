@@ -7,6 +7,7 @@ import {
 
 const outputs = {
   trig: { body: { price: 42 }, msg: "hello" },
+  list: { rows: [{ id: 1, name: "a" }, { id: 2, name: "b" }] },
   empty: {},
 };
 
@@ -23,6 +24,23 @@ describe("resolveBinding", () => {
 
   it("resolves a deep field path", () => {
     expect(resolveBinding("{{step.trig.body.price}}", { outputs })).toBe(42);
+  });
+
+  it("resolves array element paths with bracket indexing", () => {
+    expect(resolveBinding("{{step.list.rows[0].name}}", { outputs })).toBe("a");
+    expect(resolveBinding("{{step.list.rows[1].id}}", { outputs })).toBe(2);
+  });
+
+  it("resolves array element paths with numeric-dot indexing", () => {
+    expect(resolveBinding("{{step.list.rows.1.name}}", { outputs })).toBe("b");
+  });
+
+  it("returns undefined for out-of-range array index", () => {
+    expect(resolveBinding("{{step.list.rows[9].name}}", { outputs })).toBeUndefined();
+  });
+
+  it("matches bindings with bracket paths", () => {
+    expect(isBinding("{{step.list.rows[0].name}}")).toBe(true);
   });
 
   it("resolves the whole node output when no field", () => {

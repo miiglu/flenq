@@ -52,7 +52,7 @@ export const mediaExecutor = (adapter: MediaAdapter | undefined): Executor => {
       if (operation === "put") {
         return step<Record<string, unknown>>("media:put", async () => {
           const data = resolveData(config);
-          const objectKey = key ?? `${fileName ?? "blob"}`;
+          const objectKey = buildPutKey(key, fileName);
           const out = await adapter.put({ key: objectKey, data, contentType, instanceId, sessionId });
           return { operation, key: out.key, url: out.url, contentType: out.contentType, size: out.size, ok: true };
         });
@@ -88,9 +88,12 @@ function contextOf(input: ExecutorInput): { instanceId?: string; sessionId?: str
   };
 }
 
-/** Bytes from config: `data` (base64 or JSON string/object) or a `path`. */
+/** Bytes from config: `data` (base64 or JSON string/object) or raw bytes. */
 function resolveData(config: Record<string, unknown>): ArrayBuffer | Uint8Array | string {
   const data = config.data ?? config.payload;
+  if (data === undefined || data === null) return "";
+  if (data instanceof ArrayBuffer) return data;
+  if (data instanceof Uint8Array) return data;
   if (typeof data === "string") {
     // base64 data URLs (e.g. from an image block) into raw bytes
     if (data.startsWith("data:")) {
@@ -99,7 +102,21 @@ function resolveData(config: Record<string, unknown>): ArrayBuffer | Uint8Array 
     }
     return data;
   }
-  return JSON.stringify(data ?? {});
+  return JSON.stringify(data);
+}
+
+/**
+ * Derive the object key for a `put`. Prefers an explicit `key`; otherwise falls
+ * back to `fileName`. When `key` has no extension but `fileName` carries one
+ * (`report`, `report.txt`), join them so the extension is preserved.
+ */
+function buildPutKey(key: string | undefined, fileName: string | undefined): string {
+  if (key && fileName) {
+    const hasExt = /\.[^./\\]+$/.test(key);
+    if (!hasExt) return `${key}${fileName}`;
+    return fileName;
+  }
+  return key ?? fileName ?? "blob";
 }
 
 function tryJson(text: string): unknown {
