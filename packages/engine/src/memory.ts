@@ -33,3 +33,31 @@ export class InMemoryStore implements MemoryStore {
     this.data.set(key, [...prev, ...turns]);
   }
 }
+
+/**
+ * Maps a memory scope selector to a concrete store key. Human-friendly selectors
+ * (no binding syntax in the UI):
+ *  - `"off"`    → no persistence (returns "")
+ *  - `"session"` → this conversation/instance (`globals.sessionId` || `instanceId`)
+ *  - `"agent"`   → all the owner's conversations (`globals.agentId`)
+ *  - `""` / unset → same as `"session"`
+ *  - any other string → used verbatim (advanced custom scope)
+ * The engine prefixes the result with `mem:`; an empty scope means no memory.
+ */
+export function resolveMemoryScope(
+  key: string | undefined,
+  globals?: Record<string, unknown>,
+): string {
+  if (key === "off") return "";
+  if (key === "agent") {
+    return (typeof globals?.agentId === "string" && globals.agentId) || "default";
+  }
+  if (!key || key === "session") {
+    return (
+      (typeof globals?.sessionId === "string" && globals.sessionId) ||
+      (typeof globals?.instanceId === "string" && globals.instanceId) ||
+      "default"
+    );
+  }
+  return key;
+}

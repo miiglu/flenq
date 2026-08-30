@@ -100,12 +100,20 @@ These are needed to actually *run* a saved flow end-to-end; listed so the phase 
 
 - [ ] **Trigger → instance wiring**: `trigger_*` nodes should call
       `env.WORKFLOWS.create({ params: { agentId, graph, instanceId } })` (currently passthrough).
-- [ ] **`callFlow` seam** (custom block wired + agent callable) — shared by `customExecutor`
-      and `toolRunner`. Not built. (Spec §3.2.)
+- [x] **`callFlow` seam** (custom block wired + agent callable) — shared by `customExecutor`
+      and `toolRunner`. **Built**: `callFlowImpl` + `CallFlow*` types in
+      `packages/engine/src/interpreter.ts`; sub-flow inputs via `{{ globals._input.* }}`
+      (added `globals.` binding support to `@flenq/shared`). Tests: `packages/engine/tests/callflow.test.ts`.
+      The two surfaces (`customExecutor`, `toolRunner`→callable) are still to be wired on top. (Spec §3.2.)
 - [ ] **`code` block / agent code-mode** sandbox — `@cloudflare/codemode` `DynamicWorkerExecutor`
       (network-blocked, 30s). (Architecture §7.8.1.)
 - [ ] **`trigger_data_change`** block (webhook / poll+watermark / platform-native). (Spec §3.6.)
-- [ ] **Custom block type** (user-authored palette node). Separate from callables.
+- [x] **Custom block type** (`custom` node) — `customExecutor` runs a saved sub-flow via `callFlow`;
+      registered in `buildRegistry`. Engine path done; editor needs the palette entry + `BlockType`
+      declaration. Separate from callables. (`packages/engine/src/executors/custom.ts`.)
+- [x] **Callable function (agent tool)** — agent `resolveToolMap` routes `{ name, subFlow }` tools to
+      `callFlow` (result fed back as the tool observation); built-in block tools still use `toolRunner`.
+      (`packages/engine/src/executors/agent.ts`.)
 - [ ] **Connections Settings UI** (backend exists; editor has no UI to create/edit secrets).
 
 ---

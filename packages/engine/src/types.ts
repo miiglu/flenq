@@ -45,6 +45,50 @@ export interface RunContext {
   input?: Record<string, unknown>;
   /** Global run data exposed to bindings (e.g. run id, timestamp). */
   globals?: Record<string, unknown>;
+  /** Resolves a saved sub-flow by id for `callFlow` (engine-provided). May return
+   *  null when the id is unknown/unauthorized; `callFlow` treats that as an error. */
+  resolveFlow?: (id: string) => Promise<FlowGraph | null> | FlowGraph | null;
+}
+
+/**
+ * Request to run a saved/inline sub-flow in an isolated scope. This is the
+ * single seam behind both the **custom block** (wired node, run by the
+ * interpreter) and the **callable function** (agent tool, model-called by name).
+ * They are separate surfaces; `callFlow` is the shared execution primitive.
+ */
+export interface CallFlowRequest {
+  /** Saved sub-flow id, resolved via `RunContext.resolveFlow`. */
+  id?: string;
+  /** Inline flow definition (used when `id` is absent). */
+  flow?: FlowGraph;
+  /** Inputs exposed to the sub-flow under `globals._input` (bindings read them). */
+  inputs?: Record<string, unknown>;
+  /** Node ids whose outputs are returned. When omitted, `all` is returned empty. */
+  outputNodes?: string[];
+  /** Hard cap on nodes executed within this sub-flow (safety). */
+  maxNodes?: number;
+}
+
+/** Result of a `callFlow` invocation. */
+export interface CallFlowResult {
+  /** Outputs of the requested `outputNodes`, keyed by node id. */
+  outputs: Record<string, unknown>;
+  /** Every successful node's output from the sub-flow, keyed by node id. */
+  all: Record<string, unknown>;
+  journal: Journal;
+}
+
+/** Runs a sub-flow in a scoped context (the `callFlow` primitive). */
+export type CallFlowFn = (req: CallFlowRequest) => Promise<CallFlowResult>;
+
+/** Engine context a `callFlow` needs to execute a sub-flow. */
+export interface CallFlowContext {
+  registry: ExecutorRegistry;
+  step: Step;
+  signal: AbortSignal;
+  log: (msg: string) => void;
+  globals?: Record<string, unknown>;
+  resolveFlow?: (id: string) => Promise<FlowGraph | null> | FlowGraph | null;
 }
 
 /** Runs another block type inline as a tool (used by the agent executor). */
@@ -69,6 +113,10 @@ export interface ExecutorInput {
   signal: AbortSignal;
   /** Lets an executor invoke another block as a sub-step (agent tools). */
   toolRunner?: ToolRunner;
+  /** Runs a saved/inline sub-flow in an isolated scope (custom block + callable). */
+  callFlow?: CallFlowFn;
+  /** Run-level globals (agent id, instance/session id, etc.) — read-only context. */
+  globals?: Record<string, unknown>;
 }
 
 export interface Executor {

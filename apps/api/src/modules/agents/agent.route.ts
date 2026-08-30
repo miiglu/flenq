@@ -1,5 +1,6 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { createAgentSchema, updateAgentSchema } from "./agent.validator";
+import { validateFlowRefs } from "./flow.validator";
 import * as service from "./agent.service";
 import { createApiDb } from "../../db/client";
 import type { Env } from "../../env";
@@ -93,6 +94,10 @@ agentsRoute.openapi(createRouteDef, async (c) => {
   if (!hasPermission(user.role, "agents:create")) return c.json({ error: "Forbidden" } as never, 403);
   const db = createApiDb(c.env.DB);
   const body = c.req.valid("json");
+  if (body.flowGraph) {
+    const missing = await validateFlowRefs(db, body.flowGraph, user.id);
+    if (missing.length) return c.json({ error: "Unknown function(s) referenced", missing } as never, 400);
+  }
   const row = await service.createAgentService(db, user, {
     id: crypto.randomUUID(),
     name: body.name,
@@ -130,6 +135,10 @@ agentsRoute.openapi(patchRoute, async (c) => {
   const db = createApiDb(c.env.DB);
   const { id } = c.req.valid("param");
   const body = c.req.valid("json");
+  if (body.flowGraph) {
+    const missing = await validateFlowRefs(db, body.flowGraph, user.id);
+    if (missing.length) return c.json({ error: "Unknown function(s) referenced", missing } as never, 400);
+  }
   const row = await service.updateAgentService(db, user, id, body as never);
   return c.json(row as never, 200);
 });

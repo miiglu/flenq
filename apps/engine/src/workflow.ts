@@ -15,6 +15,7 @@ import { workersAiAdapter } from "./adapters/ai";
 import { stagehandBrowserAdapter } from "./adapters/browser";
 import { storageAdapter } from "./adapters/storage";
 import { dataAdapter, apiSecretsResolver } from "./adapters/data";
+import { apiFlowResolver } from "./adapters/flow";
 import { memoryStore } from "./adapters/memory";
 import { chatAdapter } from "./adapters/chat";
 import { createEngineDb, type EngineDb } from "./db/client";
@@ -62,7 +63,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
       const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
       await step.do("run-turn", async () => {
-        await this.runTurn(graph, input, durableStep, registry, db, instanceId);
+        await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId);
       });
 
       const next = (await step.waitForEvent("wait-for-inbound", {
@@ -81,16 +82,24 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     registry: ReturnType<typeof buildRegistry>,
     db: EngineDb,
     instanceId: string,
+    ownerId?: string,
   ): Promise<void> {
     const interpreter = new Interpreter({
       registry,
       step,
+      resolveFlow: apiFlowResolver(this.env, ownerId),
       onNode: (r) => void this.journal(r, db, instanceId),
     });
     await interpreter.run({
       graph: graph as unknown as FlowGraph,
       input,
-      globals: { agent_id: this.env.FLENQ_ENV, ts: Date.now() },
+      globals: {
+        agent_id: this.env.FLENQ_ENV,
+        agentId: event.payload.agentId,
+        instanceId: event.payload.instanceId,
+        sessionId: event.payload.instanceId,
+        ts: Date.now(),
+      },
     });
   }
 

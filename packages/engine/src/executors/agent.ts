@@ -2,21 +2,38 @@ import type { Executor, ExecutorInput, NodeOutput } from "../types";
 import { runExecutor, field } from "./util";
 import type { AiAdapter } from "./ai";
 import type { MemoryStore, MemoryTurn } from "../memory";
+import { resolveMemoryScope } from "../memory";
 
-/** Normalizes the tools collection into a list of callable block types. */
-function resolveTools(config: Record<string, unknown>): string[] {
+interface ToolDef {
+  kind: "block" | "callable";
+  subFlow?: string;
+}
+
+/**
+ * Normalizes the tools collection into a name → definition map. A tool is either
+ * a built-in block type (string or `{blockType/type/value}`) or a user **callable
+ * function** (`{name, subFlow|ref}`) that runs a saved sub-flow via `callFlow`.
+ * Callables are distinct from the `custom` block: the model invokes them by name
+ * (ReAct `TOOL:`), whereas a custom block is wired onto the canvas.
+ */
+function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef> {
   const raw = config.tools;
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
+  if (!Array.isArray(raw)) return {};
+  const map: Record<string, ToolDef> = {};
   for (const item of raw) {
-    if (typeof item === "string") out.push(item);
-    else if (item && typeof item === "object") {
+    if (typeof item === "string") {
+      map[item] = { kind: "block" };
+      continue;
+    }
+    if (item && typeof item === "object") {
       const o = item as Record<string, unknown>;
-      const t = (o.blockType ?? o.type ?? o.value) as string | undefined;
-      if (t) out.push(t);
+      const subFlow = (o.subFlow ?? o.ref) as string | undefined;
+      const name = (o.name ?? o.blockType ?? o.type ?? o.value) as string | undefined;
+      if (!name) continue;
+      map[name] = subFlow ? { kind: "callable", subFlow } : { kind: "block" };
     }
   }
-  return out;
+  return map;
 }
 
 const TOOL_RE = /^TOOL:\s*([a-zA-Z0-9_-]+)\s*\n?([\s\S]*)$/i;
@@ -38,9 +55,10 @@ export const agentExecutor = (
       const model = field<string>(config, "model", "");
       const systemPrompt = field<string>(config, "systemPrompt", "");
       const userPrompt = field<string>(config, "prompt", "");
-      const memoryKey = field<string>(config, "memoryKey", "");
+      const memoryKey = resolveMemoryScope(field<string>(config, "memoryKey", "session"), input.globals);
       const maxSteps = Math.max(1, Math.min(10, field<number>(config, "maxSteps", 5)));
-      const tools = resolveTools(config);
+      const toolMap = resolveToolMap(config);
+      const tools = Object.keys(toolMap);
 
       if (!adapter) {
         return { text: "", fallback: true };
@@ -91,7 +109,7 @@ export const agentExecutor = (
         const text = out.text.trim();
 
         const toolMatch = text.match(TOOL_RE);
-        if (toolMatch && tools.includes(toolMatch[1])) {
+        if (toolMatch && toolMatch[1] in toolMap) {
           const name = toolMatch[1];
           let args: Record<string, unknown> = {};
           try {
@@ -99,9 +117,20 @@ export const agentExecutor = (
           } catch {
             args = {};
           }
-          const result = input.toolRunner
-            ? await input.toolRunner(name, args)
-            : {};
+          const def = toolMap[name];
+          let result: unknown;
+          if (def.kind === "callable") {
+            // User callable function: run the saved sub-flow via `callFlow` and
+            // feed its outputs back as the tool observation.
+            if (!input.callFlow) {
+              result = { error: "callFlow unavailable for callable" };
+            } else {
+              const r = await input.callFlow({ id: def.subFlow, inputs: args });
+              result = r.all;
+            }
+          } else {
+            result = input.toolRunner ? await input.toolRunner(name, args) : {};
+          }
           turns.push({ role: "assistant", content: text });
           turns.push({ role: "tool", content: `${name} result: ${JSON.stringify(result)}` });
           continue;

@@ -9,7 +9,11 @@
  */
 
 /** Expression placeholder, e.g. `{{step.abcdef1234.body}}`. */
-export const BINDING_RE = /^\s*\{\{\s*step\.([\w-]+)(?:\.([\w.-]+))?\s*\}\}\s*$/;
+export const BINDING_RE = /^\s*\{\{\s*(?:step|globals)\.[\w.-]+\s*\}\}\s*$/;
+/** Prior-block output reference: `{{step.<id>.<field>}}`. */
+export const STEP_BINDING_RE = /^\s*\{\{\s*step\.([\w-]+)(?:\.([\w.-]+))?\s*\}\}\s*$/;
+/** Run-global reference: `{{globals.<path>}}` (e.g. `{{globals.runId}}`, `{{globals._input.x}}`). */
+export const GLOBALS_BINDING_RE = /^\s*\{\{\s*globals\.([\w.-]+)\s*\}\}\s*$/;
 
 export type ValueMap = Record<string, Record<string, unknown>>;
 
@@ -30,19 +34,26 @@ function deepGet(obj: unknown, path: string): unknown {
 
 /**
  * Resolve a single value: if it matches `{{step.<id>.<field>}}` return the
- * referenced output (or undefined if missing); otherwise return it as-is.
- * Non-matching expressions are unevaluated and returned verbatim.
+ * referenced output, or `{{globals.<path>}}` return the run-global, or else
+ * return it as-is. Non-matching expressions are unevaluated and returned verbatim.
  */
 export function resolveBinding(value: unknown, opts: ResolveOptions): unknown {
   if (typeof value !== "string") return value;
-  const match = value.match(BINDING_RE);
-  if (!match) return value;
-  const nodeId = match[1]!;
-  const field = match[2];
-  const nodeOutputs = opts.outputs[nodeId];
-  if (!nodeOutputs) return undefined;
-  if (field === undefined) return nodeOutputs;
-  return deepGet(nodeOutputs, field);
+  const stepMatch = value.match(STEP_BINDING_RE);
+  if (stepMatch) {
+    const nodeId = stepMatch[1]!;
+    const field = stepMatch[2];
+    const nodeOutputs = opts.outputs[nodeId];
+    if (!nodeOutputs) return undefined;
+    if (field === undefined) return nodeOutputs;
+    return deepGet(nodeOutputs, field);
+  }
+  const globalsMatch = value.match(GLOBALS_BINDING_RE);
+  if (globalsMatch) {
+    if (!opts.globals) return undefined;
+    return deepGet(opts.globals, globalsMatch[1]!);
+  }
+  return value;
 }
 
 /** Resolve every value in a node config against the outputs map. */

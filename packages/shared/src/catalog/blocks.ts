@@ -91,6 +91,25 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     executor: "delay",
   },
 
+  // ── Custom block (user-authored sub-flow, wired on the canvas) ───────────
+  // Distinct from an agent callable: this is invoked by graph traversal (the
+  // interpreter), not by the model. Runs the referenced saved sub-flow (a
+  // `userFlows` row of kind `custom_block`) via the engine `callFlow` seam.
+  custom: {
+    type: "custom",
+    displayName: "Custom Block",
+    group: CATALOG_GROUP.Logic,
+    inputs: ["main"],
+    outputs: ["main"],
+    properties: [
+      { type: "notice", name: "notice", displayName: "Custom Block", noticeText: "Runs one of your saved Functions (sub-flows) in place. The sub-flow's node outputs are available downstream as this block's output." },
+      { type: "options", name: "subFlow", displayName: "Function", loadOptionsMethod: "functions", description: "The saved sub-flow to run." },
+      { type: "code", name: "inputs", displayName: "Inputs (JSON)", language: "json", description: "Values passed into the sub-flow (accessible inside it via {{globals._input.*}}). You can use values from earlier blocks.", placeholder: '{ "name": "value" }' },
+      { type: "code", name: "outputNodes", displayName: "Output nodes (JSON)", language: "json", description: "Optional: list of sub-flow node ids whose outputs to expose. Leave blank to expose all.", placeholder: '["result"]' },
+    ],
+    executor: "custom",
+  },
+
   // ── Data ────────────────────────────────────────────────────────────────
   data_store: {
     type: "data_store",
@@ -116,6 +135,27 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
       { type: "number", name: "limit", displayName: "Limit", min: 0, defaultValue: 50, description: "Most rows to return. (Select only)" },
     ],
     executor: "data_store",
+  },
+
+  // ── Media / Storage (R2-backed; connector domain) ────────────────────────
+  media: {
+    type: "media",
+    displayName: "Storage / Media",
+    group: CATALOG_GROUP.Data,
+    inputs: ["main"],
+    outputs: ["main"],
+    properties: [
+      { type: "notice", name: "notice", displayName: "Storage", noticeText: "Read or write engine-produced media (screenshots, attachments) in R2. Returns a relative /media/{key} URL usable by Chat Output." },
+      { type: "options", name: "operation", displayName: "Operation", options: [
+        { name: "Upload (put)", value: "put" },
+        { name: "Download (get)", value: "get" },
+        { name: "Delete", value: "delete" },
+      ], defaultValue: "put" },
+      { type: "string", name: "key", displayName: "Key", placeholder: "avatar.png", description: "Object key. You can use a value from an earlier block." },
+      { type: "code", name: "data", displayName: "Data (put)", language: "js", description: "The bytes/string to store (put only). You can use a value from an earlier block." },
+      { type: "string", name: "contentType", displayName: "Content type", placeholder: "image/png" },
+    ],
+    executor: "media",
   },
 
   // ── HTTP ────────────────────────────────────────────────────────────────
@@ -193,14 +233,13 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     inputs: [],
     outputs: ["main"],
     properties: [
-      { type: "options", name: "store", displayName: "Backing store", options: [
-        { value: "session", name: "Session (fast, short-term)" },
-        { value: "d1", name: "Database (durable)" },
-        { value: "r2", name: "Blob storage (large transcripts)" },
-      ], defaultValue: "session" },
-      { type: "string", name: "sessionKey", displayName: "Session key (optional)", placeholder: "custom scope", description: "Defaults to the conversation/session id, so each chat keeps its own history. Set this to share one memory across conversations." },
+      { type: "options", name: "sessionKey", displayName: "Memory scope", options: [
+        { value: "session", name: "This conversation" },
+        { value: "agent", name: "All my conversations" },
+      ], defaultValue: "session", description: "What this memory remembers. Wire this node into an agent's Memory input to share the same scope." },
       { type: "number", name: "maxTurns", displayName: "Max turns kept", defaultValue: 20, min: 1, max: 200, step: 1 },
-      { type: "number", name: "retentionDays", displayName: "Retention (days)", defaultValue: 90, min: 1, max: 3650, step: 1 },
+      { type: "string", name: "query", displayName: "Recall query (semantic)", placeholder: "what does the user prefer?", description: "If set, runs durable semantic recall over stored memories and returns it as `recall`. Requires the Agent Memory binding; otherwise empty." },
+      { type: "string", name: "remember", displayName: "Remember fact", placeholder: "user is vegan", description: "If set, stores this fact durably via Agent Memory `remember`. Requires the Agent Memory binding; otherwise ignored." },
     ],
     executor: "memory",
   },
@@ -220,6 +259,11 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
       { type: "code", name: "prompt", displayName: "User message (bindable)", language: "js" },
       { type: "collection", name: "tools", displayName: "Tools (block types it may call)" },
       { type: "number", name: "maxSteps", displayName: "Max tool steps", defaultValue: 5, min: 1, max: 10, step: 1 },
+      { type: "options", name: "memoryKey", displayName: "Conversation memory", options: [
+        { value: "off", name: "Off (stateless)" },
+        { value: "session", name: "Remember this conversation" },
+        { value: "agent", name: "Remember across all conversations" },
+      ], defaultValue: "session", description: "Enables durable conversation memory. Wire a Memory node into the Memory input to share its scope instead." },
     ],
     executor: "agent",
   },

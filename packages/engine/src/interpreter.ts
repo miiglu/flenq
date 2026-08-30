@@ -5,9 +5,20 @@ import {
   resolveNodeConfig,
   type ValueMap,
 } from "@flenq/shared";
-import type { ExecutorRegistry, Journal, NodeResult, RunContext, Step } from "./types";
+import type {
+  CallFlowContext,
+  CallFlowFn,
+  CallFlowRequest,
+  CallFlowResult,
+  ExecutorRegistry,
+  Journal,
+  NodeResult,
+  RunContext,
+  Step,
+} from "./types";
 
 const DEFAULT_MAX_STEPS = 200;
+const DEFAULT_CALLFLOW_DEPTH = 8;
 
 export interface InterpreterOptions {
   registry: ExecutorRegistry;
@@ -17,6 +28,12 @@ export interface InterpreterOptions {
   signal?: AbortSignal;
   onNode?: (result: NodeResult) => void;
   log?: (msg: string) => void;
+  /** Resolves a saved sub-flow by id for `callFlow`. */
+  resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
+  /** Ancestor sub-flow ids currently on the call stack (cycle detection). */
+  callStack?: string[];
+  /** Remaining nesting depth for `callFlow` (decremented per nested call). */
+  depth?: number;
 }
 
 /** Default step surface: run inline (used in tests and lightweight local runs). */
@@ -38,6 +55,9 @@ export class Interpreter {
   private signal: AbortSignal;
   private onNode?: (r: NodeResult) => void;
   private log: (msg: string) => void;
+  private resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
+  private callStack: string[];
+  private depth: number;
 
   constructor(options: InterpreterOptions) {
     this.registry = options.registry;
@@ -47,6 +67,9 @@ export class Interpreter {
     this.signal = options.signal ?? fallback.signal;
     this.onNode = options.onNode;
     this.log = options.log ?? (() => {});
+    this.resolveFlow = options.resolveFlow;
+    this.callStack = options.callStack ?? [];
+    this.depth = options.depth ?? DEFAULT_CALLFLOW_DEPTH;
   }
 
   /** Runs another block type inline as a tool (used by the agent executor). */
@@ -74,6 +97,23 @@ export class Interpreter {
     const journal: Journal = [];
     const incoming = incomingEdgeIndex(graph);
     const outgoing = outgoingEdgeIndex(graph);
+
+    // Build the `callFlow` primitive so executors (custom block + agent callable)
+    // can run saved/inline sub-flows in an isolated, cycle/depth-guarded scope.
+    const callFlow: CallFlowFn = (req) =>
+      callFlowImpl(
+        {
+          registry: this.registry,
+          step: this.step,
+          signal: this.signal,
+          log: this.log,
+          globals: context.globals,
+          resolveFlow: this.resolveFlow,
+        },
+        req,
+        this.callStack,
+        this.depth,
+      );
 
     // Entry nodes = those the trigger reaches, i.e. no incoming edge.
     const queue: string[] = graph.nodes
@@ -142,6 +182,8 @@ export class Interpreter {
           log: this.log,
           signal: this.signal,
           toolRunner: (blockType, cfg) => this.runTool(blockType, cfg, outputs),
+          callFlow,
+          globals: context.globals,
         });
         outputs[nodeId] = output;
         result = { nodeId, success: true, output, durationMs: Date.now() - start };
@@ -188,4 +230,59 @@ function takesNamedHandle(sourceHandle: string | undefined, result: NodeResult):
   const match = result.output.match as string | undefined;
   if (!match) return false;
   return sourceHandle === match;
+}
+
+/**
+ * Runs a sub-flow in an isolated scope — the shared primitive behind the custom
+ * block (wired node, run by the interpreter) and the callable function (agent
+ * tool, model-called by name). They are separate surfaces; this is the single
+ * execution mechanism they both delegate to.
+ *
+ * Safety: `depth` caps nesting (a sub-flow calling a sub-flow too deep throws);
+ * `callStack` detects direct/indirect cycles (a sub-flow invoking itself in its
+ * own ancestry throws). Inputs are surfaced to the sub-flow via `globals._input`
+ * (bindings read globals), and only the requested `outputNodes` are returned.
+ */
+export async function callFlowImpl(
+  ctx: CallFlowContext,
+  req: CallFlowRequest,
+  stack: string[],
+  depth: number,
+): Promise<CallFlowResult> {
+  if (depth <= 0) throw new Error("callFlow: max nesting depth exceeded");
+  const id = req.id;
+  if (id) {
+    if (stack.includes(id)) throw new Error(`callFlow: cycle detected for sub-flow "${id}"`);
+    stack = [...stack, id];
+  }
+  const childDepth = depth - 1;
+
+  const flow = req.flow ?? (id && ctx.resolveFlow ? await ctx.resolveFlow(id) : undefined);
+  if (!flow) throw new Error(`callFlow: no flow resolved for ${id ?? "(inline)"}`);
+
+  // Inputs are surfaced to the sub-flow via `globals._input` (bindings read globals).
+  const globals: Record<string, unknown> = {
+    ...ctx.globals,
+    ...(req.inputs !== undefined ? { _input: req.inputs } : {}),
+  };
+
+  const interpreter = new Interpreter({
+    registry: ctx.registry,
+    step: ctx.step,
+    signal: ctx.signal,
+    log: ctx.log,
+    maxSteps: req.maxNodes ?? DEFAULT_MAX_STEPS,
+    resolveFlow: ctx.resolveFlow,
+    callStack: stack,
+    depth: childDepth,
+  });
+
+  const journal = await interpreter.run({ graph: flow, globals });
+  const all: Record<string, unknown> = {};
+  for (const r of journal) if (r.success) all[r.nodeId] = r.output;
+
+  const outputs: Record<string, unknown> = {};
+  for (const k of req.outputNodes ?? []) if (k in all) outputs[k] = all[k];
+
+  return { outputs, all, journal };
 }

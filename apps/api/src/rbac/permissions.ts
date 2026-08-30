@@ -58,6 +58,10 @@ export const PERMISSIONS = [
   "secrets:manage:own",
   "secrets:read:all",
 
+  // user-authored functions (custom blocks + agent callables)
+  "functions:manage:own",
+  "functions:read:all",
+
   // admin
   "admin:access",
 ] as const;

@@ -303,18 +303,22 @@ These decisions were locked during the editor/engine build-out and refine §1–
   vs model-called (callable) — different surfaces, same `callFlow` seam.
 - **Template** — a pasted copy of nodes, *not* a block. Separate from both.
 
-### 7.2 `callFlow` execution seam
-- `callFlow(ref, inputs)` runs a saved sub-flow definition in a **scoped, namespaced**
-  context (prefixed node IDs so `{{ step.x.y }}` resolves locally, no parent collision).
-  Depth-guarded (~5–10) + cycle detection. Maps caller inputs → sub-flow entry inputs;
-  extracts exposed outputs → returns as the block's `NodeResult`. Shared by `customExecutor`
-  (wired) and `toolRunner` (agent callable). **Not yet implemented.**
+### 7.2 `callFlow` execution seam (built)
+- `callFlow(req, inputs)` runs a saved/inline sub-flow in a **scoped** context (separate
+  `outputs` map per invocation, so `{{ step.x.y }}` resolves locally with no parent collision).
+  Depth-guarded (`DEFAULT_CALLFLOW_DEPTH = 8`) + cycle detection via the ancestor `callStack`.
+  Maps caller `inputs` → sub-flow `{{ globals._input.* }}` bindings; extracts requested
+  `outputNodes` → returns as the block's result. Shared by `customExecutor` (wired) and
+  `toolRunner` (agent callable). Implemented in `packages/engine/src/interpreter.ts`
+  (`callFlowImpl` + `CallFlow*` types); tests in `packages/engine/tests/callflow.test.ts`.
 
 ### 7.3 Agent tools model
-- `agent.tools` = **allowlist** of tool names (security boundary). Built-in tools (block
-  *types*) run via `runTool` (inline — **already works**). Callables run via `callFlow`
-  (pending). `toolRunner` dispatches by name. ReAct loop (`TOOL:`/`ANSWER:` protocol) feeds
-  observations back until `ANSWER:` or max iterations.
+- `agent.tools` = **allowlist** of tool entries (security boundary). Each entry is either a
+  built-in block type (string or `{blockType}`) or a user **callable function** (`{name, subFlow}`).
+  Built-in tools run via `runTool` (inline). Callables run via `callFlow` — the saved sub-flow's
+  `all` outputs are fed back as the tool observation. `resolveToolMap` (`executors/agent.ts`)
+  dispatches by name. The ReAct loop (`TOOL:`/`ANSWER:` protocol) feeds observations back until
+  `ANSWER:` or max iterations.
 
 ### 7.4 Data adapter (external / BYOD) + per-user quota
 - Engine stays provider-agnostic via `DataAdapter`. `connection` → `resolveConnection`

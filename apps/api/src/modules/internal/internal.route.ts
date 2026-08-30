@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../../env";
 import { createApiDb } from "../../db/client";
 import { resolveConnectionSecret } from "../connections/connections.repo";
+import { resolveUserFlow } from "../userflows/userflows.repo";
 
 export const internalRoute = new Hono<{ Bindings: Env }>();
 
@@ -22,6 +23,22 @@ internalRoute.get("/connections/:id", async (c) => {
   const id = c.req.param("id");
   const ownerId = c.req.header("x-owner-id") ?? undefined;
   const resolved = await resolveConnectionSecret(createApiDb(c.env.DB), id, ownerId);
+  if (!resolved) return c.json({ error: "Not found" } as never, 404);
+  return c.json(resolved as never);
+});
+
+/**
+ * Resolver bridge for saved sub-flows (custom blocks + agent callables). The
+ * engine's `callFlow` seam resolves a `subFlow` id here at runtime; the api owns
+ * the `userFlows` table. Ownership is enforced when `x-owner-id` is supplied.
+ */
+internalRoute.get("/flows/:id", async (c) => {
+  if (c.req.header("cf-connecting-ip")) {
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const id = c.req.param("id");
+  const ownerId = c.req.header("x-owner-id") ?? undefined;
+  const resolved = await resolveUserFlow(createApiDb(c.env.DB), id, ownerId);
   if (!resolved) return c.json({ error: "Not found" } as never, 404);
   return c.json(resolved as never);
 });

@@ -119,7 +119,10 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   `callFlow` seam but are separate surfaces.
 - **`callFlow`** runs a saved sub-flow in a scoped/namespaced context (prefixed node IDs),
   depth-guarded + cycle-detected; extracts exposed outputs. Used by `customExecutor` (wired)
-  and `toolRunner` (agent callable). Not built yet.
+  and `toolRunner` (agent callable). **Built** (`packages/engine/src/interpreter.ts` →
+  `callFlowImpl` + `CallFlow*` types); sub-flow inputs surfaced via `{{globals._input.*}}`
+  (added `globals.` binding support to `@flenq/shared` bindings). The two surfaces
+  (`customExecutor`, `toolRunner`→callable) are still to be wired on top.
 - **Tools vs callable.** Built-in tools (block *types*) run via `runTool` — **already works**.
   Callables run via `callFlow` (pending). `agent.tools` is an allowlist; ReAct loop feeds
   tool observations back. Agent built-in tool usage is functional today; callables need `callFlow`.
@@ -201,10 +204,16 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 - ⬜ **`media` catalog block** (engine `mediaExecutor` exists, not placeable).
 - ⬜ **Vector memory backend** (embedding adapter + Vectorize) — **covered by Cloudflare Agent
   Memory** (no separate Vectorize work needed).
-- ⬜ **Custom block type** (user-authored palette block: declaration + palette entry + wiring +
-  interpreter executes its body/sub-flow). Separate from agent callables.
-- ⬜ **Callable function (agent) block** + `callFlow` interpreter seam (sub-flow the agent invokes
-  at runtime by name).
+- ✅ **Custom block type** — `customExecutor` (`packages/engine/src/executors/custom.ts`) runs a
+  saved/inline sub-flow via `callFlow` and returns its node outputs (namespaced under the node id so
+  `{{ step.<id>.<subNode>.* }}` binds). Config: `subFlow`/`flow`, `inputs` (→ `{{globals._input.*}}`),
+  optional `outputNodes`. Registered in `buildRegistry` as `custom`. The editor side still needs the
+  palette entry + `BlockType` declaration (`block.ts`), but the engine execution path is complete.
+  Separate from agent callables.
+- ✅ **Callable function (agent tool)** — the agent ReAct loop now resolves a tool entry
+  `{ name, subFlow }` and runs the saved sub-flow via `callFlow`, feeding `r.all` back as the tool
+  observation; built-in block tools still route through `toolRunner`. `toolRunner`/callable dispatch
+  unified in `executors/agent.ts` (`resolveToolMap`). Distinct from the wired custom block.
 - ⬜ **`trigger_data_change` block** (webhook / poll+watermark / platform-native change events).
 - ⬜ **AI-assisted builder** (prompt → streamed flow onto canvas) — design agreed, not built.
 - ⬜ **Official Carbon theming migration** (currently `theme === "white" ? Moon : Sun`).

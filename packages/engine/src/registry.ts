@@ -7,6 +7,7 @@ import { dataExecutor, type DataAdapter } from "./executors/data";
 import { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
 import { mediaExecutor, type MediaAdapter } from "./executors/media";
 import { agentExecutor } from "./executors/agent";
+import { customExecutor } from "./executors/custom";
 import { memoryExecutor } from "./executors/memoryNode";
 import { webSearchExecutor } from "./executors/webSearch";
 import type { MemoryStore } from "./memory";
@@ -38,6 +39,7 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     chat_output: chatOutputExecutor(adapters.chat),
     agent: agentExecutor(adapters.ai, adapters.memory),
     memory: memoryExecutor(adapters.memory),
+    custom: customExecutor,
   };
 
   // Trigger blocks: their ingest is handled out-of-band (connector/queue); a
