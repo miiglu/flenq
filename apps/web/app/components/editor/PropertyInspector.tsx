@@ -149,7 +149,7 @@ export function PropertyInspector({
               )}
             </>
           )}
-          {node.type === "custom" && (node.config as Record<string, unknown>)?.subFlow && onEditFunction && (
+          {node.type === "custom" && (node.config as Record<string, unknown>)?.subFlow && onEditFunction ? (
             <div style={{ display: "flex", gap: "0.5rem" }}>
               <Button
                 kind="secondary"
@@ -177,7 +177,7 @@ export function PropertyInspector({
                 </Button>
               )}
             </div>
-          )}
+          ) : null}
         </Stack>
       </div>
       <Modal

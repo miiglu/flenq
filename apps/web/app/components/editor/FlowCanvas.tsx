@@ -60,8 +60,8 @@ export function FlowCanvas({
 }: {
   nodes: Node[];
   edges: Edge[];
-  onNodesChange?: (nodes: Node[]) => void;
-  onEdgesChange?: (edges: Edge[]) => void;
+  onNodesChange?: (nodes: Node[] | ((prev: Node[]) => Node[])) => void;
+  onEdgesChange?: (edges: Edge[] | ((prev: Edge[]) => Edge[])) => void;
   onSelectionChange?: (nodeId: string | null) => void;
   onAdd?: (type: string, initialConfig?: Record<string, unknown>) => void;
 }) {
@@ -101,12 +101,12 @@ export function FlowCanvas({
 
   const handleDelete = useCallback(
     (nodeId: string) => {
-      onNodesChange?.((nodes as Node[]).filter((n) => n.id !== nodeId));
-      onEdgesChange?.((edges as Edge[]).filter((e) => e.source !== nodeId && e.target !== nodeId));
+      onNodesChange?.((prev: Node[]) => prev.filter((n) => n.id !== nodeId));
+      onEdgesChange?.((prev: Edge[]) => prev.filter((e) => e.source !== nodeId && e.target !== nodeId));
       onSelectionChange?.(null);
       closeMenu();
     },
-    [edges, onNodesChange, onEdgesChange, onSelectionChange, closeMenu],
+    [onNodesChange, onEdgesChange, onSelectionChange, closeMenu],
   );
 
   const handleDuplicate = useCallback(
