@@ -174,7 +174,115 @@ This covers the 5% of power users without polluting the 95% friendly path.
 
 ---
 
-## 6. What we deliberately do NOT copy
+## 6. Sub-workflows / Functions — modular reuse via Execute Sub-workflow (borrowed from n8n)
+
+Flenq's **Function** (`user_flows` row `kind=custom_block`) is n8n's *sub-workflow*: a
+saved, reusable graph called from a parent flow via a **Function block** (`custom`
+executor + `callFlow` seam). This section borrows n8n's verified shape for how a
+sub-workflow declares its contract and how a caller maps into it, so we do not invent
+a second I/O model.
+
+Source: n8n `ExecuteWorkflowTrigger` + `ExecuteWorkflow` at `n8n@2.7.4`
+`packages/nodes-base/nodes/ExecuteWorkflow/ExecuteWorkflowTrigger/ExecuteWorkflowTrigger.node.ts:98-229`
+and `packages/nodes-base/nodes/ExecuteWorkflow/ExecuteWorkflow/ExecuteWorkflow.node.ts:230-360`
+(and docs `n8n-docs/n8n-nodes-base.executeworkflow.md:5-17`).
+
+### 6.1 The callee declares its input contract (adapt from `ExecuteWorkflowTrigger`)
+
+The sub-workflow's **trigger** *is* its input schema. In n8n that is one
+`ExecuteWorkflowTrigger` node, first in the graph; in Flenq it is the owning
+`UserFlowRow.inputs` (stored JSON, `packages/shared/src/db/schema.ts:131`) plus the
+sub-flow graph. Both shapes are persisted, not inferred:
+
+```ts
+// n8n trigger "Input data mode" (INPUT_SOURCE)
+type InputSource = "workflowInputs" | "jsonExample" | "passthrough";
+
+// Flenq mirrors it (stored in UserFlowRow.inputs)
+type FunctionInputsSchema =
+  | { inputSource: "workflowInputs"; workflowInputs: { values: Array<{ name: string; type: string /* any|string|number|boolean|array|object */; description?: string }> } }
+  | { inputSource: "jsonExample"; jsonExample: string } // JSON string; types inferred from example values (null = any)
+  | { inputSource: "passthrough" }                       // accept all data, no contract
+```
+
+Behavior (n8n `ExecuteWorkflowTrigger.node.ts:206-229`, `getFieldEntries`):
+
+* `workflowInputs` — typed named fields; `execute()` trims caller data to exactly the
+  declared keys, injecting `FALLBACK_DEFAULT_VALUE` (`null`) for missing declared fields.
+  Agent `toolWorkflow` / `fromAI()` relies on this: no typed fields → the model has no
+  schema to fill.
+* `jsonExample` — same contract but *generated* from an example JSON object. Each key's
+  type is inferred from the example value (`null` → `any`).
+* `passthrough` — no schema; every caller item is passed through as-is (including
+  `binary`). Used when the sub-workflow genuinely handles `any` or carries binary; zero-
+  input sub-workflows use passthrough + a "Keep Only Set" node + sticky note so they do
+  not silently read stray caller fields.
+
+**Mapping for Flenq:** the `UserFlow` *is* the trigger. When no `workflowInputs` are
+declared we are in passthrough. Declared fields live in `user_flows.inputs`. The
+interpreter surfaces them to the sub-flow via `globals._input` (`packages/engine/src/interpreter.ts:263-266`:
+`{...ctx.globals, _input: req.inputs}`), exactly as bindings read `{{globals._input.*}}`.
+
+### 6.2 The caller maps inputs — automatic, then selective, then manual (adapt from `ExecuteWorkflow`)
+
+The caller is one **Function block** (`custom`, group `Logic`, `packages/shared/src/catalog/blocks.ts:98-107`
++ `packages/engine/src/executors/custom.ts`). It points at `config.subFlow` (the saved
+function id) and carries `config.inputs: Record<string, unknown>`. Flenq mirrors the
+three n8n stages, applied to `config.inputs`:
+
+1. **Automatic population** — when the caller selects a function whose `UserFlow.inputs`
+   has a schema (`workflowInputs` or `jsonExample` inferred), the Function block inspector
+   *auto-populates* one row per declared field. Implementation mirrors n8n's
+   `resourceMapper { localResourceMapperMethod: loadSubWorkflowInputs, mode: map }`
+   (`ExecuteWorkflow.node.ts:230-260`) and docs "input items will automatically display,
+   ready for you to fill in or map values" (`execteworkflow.md:5-8`).
+
+2. **Selective** — each populated field can be *removed* for this call. n8n: "You can
+   optionally remove requested input items, in which case the sub-workflow receives `null`"
+   (same doc `15`). Flenq: removing a row omits that key from `config.inputs`; the callee
+   sees `undefined` (coerced to `null` by trigger trimming if strict).
+
+3. **Manual / binding** — each remaining field's *value* is a literal or an expression
+   binding `{{ step.<id>.<field> }}` ( `bindings.ts: computeBindSources` supplies the
+   upstream `BindSource[]`; `KeyValueEditor`/`BindingPicker` insert `{{...}}`; the
+   interpreter resolves via `bindings.ts:59-70` + `callFlow`). n8n equivalents: `Attempt to
+   convert types` (type coercion) and the mapping UI. For passthrough/manual fallback, the
+   builder adds arbitrary key/value rows by hand (operator "I declare my own config").
+
+Thus **manual** is the fallback (`passthrough` / no schema → the `KeyValueEditor` rows
+with the Raw JSON toggle), and **automatic→selective→manual-value** is the industrial path
+when a schema exists. Both persist to the same `config.inputs` shape so the engine does
+not branch.
+
+### 6.3 Outputs — always automatic (no per-caller projection)
+
+n8n: "The last node of Workflow B sends the data back to the Execute Sub-workflow node"
+(`n8n-docs/n8n-nodes-base.executeworkflowtrigger.md` + `break-workflows-into-smaller-parts`).
+There is no caller-side "outputNodes" picker; every sub-workflow node output is available,
+namespaced under the caller block id by the interpreter.
+
+Flenq mirrors this: `customExecutor` always returns `r.all` (`custom.ts:23-27`) — all node
+outputs of the sub-flow, namespaced under `step.<customId>.*`. Downstream bindings use
+`{{ step.<customId>.<subNode>.<field> }}`; `OUTPUT_FIELDS` (`bindings.ts:9-18`) drives the
+picker suggestions. We intentionally removed the pre-industrial `outputNodes` JSON projection
+(`custom` catalog formerly had `code:outputNodes`) — selective projection lives in the old
+`callFlowImpl` `outputNodes` filter (`interpreter.ts:284-287`) but is no longer exposed on
+`custom`.
+
+### 6.4 Interaction with existing baselines
+
+* §1 Block declaration — `Function` keeps one declaration (notice only); its dynamic form is
+  driven by the callee schema, not by static `properties` (resourceMapper pattern).
+* §2 Property types — typed `workflowInputs.values[].type` reuses the §3.1 `FilterOperatorType`
+  type set (`string|number|boolean|array|object|any`); code/notice/datetime renderers unchanged.
+* §3 Condition grammar — unchanged; sub-flow inputs can carry any §3.1-typed value.
+* C4 parameter-bound edges — sub-workflow values may also arrive via param-bound edges
+  (`edge.target_handle` = param name); `callFlow` `_input` is the wire-form fallback for the
+  canvas-era builder.
+
+---
+
+## 7. What we deliberately do NOT copy
 
 - n8n is **Vue** + its own CRDT-based node editor → we use **React Flow** (already locked).
 - n8n runs on Node/self-host; we run on **Cloudflare Workflows + Durable Objects** (the
@@ -185,7 +293,7 @@ We borrow the **data model / grammar / UX pattern**, not the code or the engine.
 
 ---
 
-## 7. Concrete recommendation for Flenq mapping
+## 8. Concrete recommendation for Flenq mapping
 
 Adopt this exact baseline, with minimal adaptation:
 
@@ -197,6 +305,10 @@ Adopt this exact baseline, with minimal adaptation:
 5. **AND/OR combinator + true/false named outputs** → mirrors how a "logic connector"
    works on the canvas.
 6. **Code block** (§5) → power-user escape hatch.
+7. **Sub-workflows / Functions** (§6) → `UserFlowRow.inputs/outputs/params` is the callee
+   contract; Function block `config.inputs` is caller mapping; **auto-populate from callee
+   schema → selective remove → manual/binding value**; outputs are always automatic
+   (`r.all`), no projection JSON.
 
 This gives Flenq a **proven, industry-standard automation core** without racking
 anything from scratch — and the differentiators (conversation engine, native browser,

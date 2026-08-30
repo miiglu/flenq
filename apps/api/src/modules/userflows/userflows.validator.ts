@@ -6,9 +6,9 @@ export const createUserFlowSchema = z.object({
   description: z.string().max(500).optional().nullable(),
   icon: z.string().optional().nullable(),
   graph: z.unknown().optional(), // FlowGraph JSON
-  inputs: z.array(z.unknown()).optional(),
-  outputs: z.array(z.unknown()).optional(),
-  params: z.array(z.unknown()).optional(),
+  inputs: z.unknown().optional(),
+  outputs: z.unknown().optional(),
+  params: z.unknown().optional(),
   published: z.boolean().optional(),
 });
 

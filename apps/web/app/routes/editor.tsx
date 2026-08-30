@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent, Modal, TextInput, ComboBox } from "@carbon/react";
+import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton } from "@carbon/react";
 import { Save, Play, Sun, Moon, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan } from "@carbon/icons-react";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
@@ -8,7 +8,8 @@ import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
 import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction } from "~/lib/api";
 import type { AgentRecord } from "~/lib/api";
-import { BLOCK_TYPES } from "@flenq/shared";
+import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, type FunctionInputsSchema } from "@flenq/shared";
+import { FunctionSchemaEditor } from "~/components/editor/FunctionSchemaEditor";
 import type { Node, Edge } from "@xyflow/react";
 import styles from "./editor.module.scss";
 
@@ -26,6 +27,7 @@ export default function Editor() {
   const [saveState, setSaveState] = useState<{ ok: boolean; msg: string } | null>(null);
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [functionName, setFunctionName] = useState("");
+  const [createFunctionInputs, setCreateFunctionInputs] = useState<FunctionInputsSchema>({ inputSource: "passthrough" });
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [groupName, setGroupName] = useState("");
   const [showSaveFlowModal, setShowSaveFlowModal] = useState(false);
@@ -36,6 +38,8 @@ export default function Editor() {
   const [showDeleteFlowModal, setShowDeleteFlowModal] = useState(false);
   const [editingFunctionId, setEditingFunctionId] = useState<string | null>(null);
   const [editingFunctionName, setEditingFunctionName] = useState<string>("");
+  const [editingFunctionInputs, setEditingFunctionInputs] = useState<FunctionInputsSchema>({ inputSource: "passthrough" });
+  const [showFunctionInputsEditor, setShowFunctionInputsEditor] = useState(false);
   const [isEditingDirty, setIsEditingDirty] = useState(false);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
   const [pendingNavigation, setPendingNavigation] = useState<"new" | "load" | "back" | null>(null);
@@ -52,7 +56,7 @@ export default function Editor() {
     if (!editing) { loadedRef.current = false; return; }
     if (!loadedRef.current) { loadedRef.current = true; return; }
     setIsEditingDirty(true);
-  }, [rfNodes, rfEdges, editing]);
+  }, [rfNodes, rfEdges, editing, editingFunctionInputs]);
 
   // ── Undo/redo history (coalesced, synced with inspector edits) ────────────
   const nodesRef = useRef(rfNodes);
@@ -134,7 +138,7 @@ export default function Editor() {
     try {
       const row = await createFunction({ name: groupName.trim(), kind: "custom_block", graph: subgraph });
       functionId = row.id;
-    } catch {}
+    } catch { }
     const groupId = createNodeId();
     const groupNode: Node = {
       id: groupId,
@@ -169,14 +173,16 @@ export default function Editor() {
     setMainFlowSnapshot({ nodes: rfNodes, edges: rfEdges });
     setEditingFunctionId(fnId);
     setEditingFunctionName(fnName);
+    setEditingFunctionInputs({ inputSource: "passthrough" });
     setIsEditingDirty(false);
     loadedRef.current = false;
-    // Load function graph
+    // Load function graph (+ inputs schema §6.1)
     try {
-      const row = await getFunction(fnId);
+      const row = await getFunction(fnId) as unknown as { graph?: { nodes?: unknown[]; edges?: unknown[] }; inputs?: unknown };
       const graph = row.graph as { nodes?: unknown[]; edges?: unknown[] } | undefined;
       if (graph?.nodes) setRfNodes(toReactFlowNodes(graph.nodes as never));
       if (graph?.edges) setRfEdges(toReactFlowEdges(graph.edges as never));
+      setEditingFunctionInputs(parseFunctionInputs(row.inputs));
       setSelectedId(null);
     } catch (e) {
       setSaveState({ ok: false, msg: `Failed to load function: ${e instanceof Error ? e.message : String(e)}` });
@@ -188,15 +194,16 @@ export default function Editor() {
     if (!editingFunctionId) return;
     const graph = fromReactFlow(rfNodes as never, rfEdges as never);
     try {
-      await updateFunction(editingFunctionId, { graph });
+      await updateFunction(editingFunctionId, { graph: graph as never, inputs: editingFunctionInputs as never });
       setSaveState({ ok: true, msg: `Saved "${editingFunctionName}"` });
       setIsEditingDirty(false);
+      setFunctionsRefreshKey((k) => k + 1);
       setTimeout(() => setSaveState(null), 3000);
     } catch (e) {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
       setTimeout(() => setSaveState(null), 3000);
     }
-  }, [editingFunctionId, editingFunctionName, rfNodes, rfEdges]);
+  }, [editingFunctionId, editingFunctionName, rfNodes, rfEdges, editingFunctionInputs]);
 
   const handleDeleteFunction = useCallback(async (fnId: string) => {
     try {
@@ -252,6 +259,8 @@ export default function Editor() {
     setFunctionsRefreshKey((k) => k + 1);
     setEditingFunctionId(null);
     setEditingFunctionName("");
+    setEditingFunctionInputs({ inputSource: "passthrough" });
+    setShowFunctionInputsEditor(false);
     setMainFlowSnapshot(null);
     setIsEditingDirty(false);
     setSelectedId(null);
@@ -265,6 +274,8 @@ export default function Editor() {
       setRfEdges(mainFlowSnapshot!.edges);
       setEditingFunctionId(null);
       setEditingFunctionName("");
+      setEditingFunctionInputs({ inputSource: "passthrough" });
+      setShowFunctionInputsEditor(false);
       setMainFlowSnapshot(null);
       setIsEditingDirty(false);
       setSelectedId(null);
@@ -278,6 +289,8 @@ export default function Editor() {
         setFunctionsRefreshKey((k) => k + 1);
         setEditingFunctionId(null);
         setEditingFunctionName("");
+        setEditingFunctionInputs({ inputSource: "passthrough" });
+        setShowFunctionInputsEditor(false);
         setMainFlowSnapshot(null);
         setIsEditingDirty(false);
         setSelectedId(null);
@@ -303,11 +316,10 @@ export default function Editor() {
             url.searchParams.set("agent", pendingLoadId!);
             window.history.replaceState({}, "", url);
           }
-        }).catch(() => {});
+        }).catch(() => { });
       }
       setPendingNavigation(null);
       setPendingLoadId(null);
-      setShowFlowList(false);
     }, 50);
   }, [editing, mainFlowSnapshot, pendingNavigation, pendingLoadId]);
 
@@ -321,6 +333,8 @@ export default function Editor() {
         setRfEdges(mainFlowSnapshot!.edges);
         setEditingFunctionId(null);
         setEditingFunctionName("");
+        setEditingFunctionInputs({ inputSource: "passthrough" });
+        setShowFunctionInputsEditor(false);
         setMainFlowSnapshot(null);
         setIsEditingDirty(false);
         setSelectedId(null);
@@ -331,6 +345,8 @@ export default function Editor() {
           setFunctionsRefreshKey((k) => k + 1);
           setEditingFunctionId(null);
           setEditingFunctionName("");
+          setEditingFunctionInputs({ inputSource: "passthrough" });
+          setShowFunctionInputsEditor(false);
           setMainFlowSnapshot(null);
           setIsEditingDirty(false);
           setSelectedId(null);
@@ -355,11 +371,10 @@ export default function Editor() {
               url.searchParams.set("agent", pendingLoadId!);
               window.history.replaceState({}, "", url);
             }
-          }).catch(() => {});
+          }).catch(() => { });
         }
         setPendingNavigation(null);
         setPendingLoadId(null);
-        setShowFlowList(false);
       }, 100);
     }
   }, [editing, handleSaveFunction, mainFlowSnapshot, pendingNavigation, pendingLoadId]);
@@ -440,7 +455,6 @@ export default function Editor() {
       setSaveState({ ok: false, msg: `Load failed: ${e instanceof Error ? e.message : String(e)}` });
       setTimeout(() => setSaveState(null), 3000);
     }
-    setShowFlowList(false);
   }, [editing, isEditingDirty, handleBackToMain]);
 
   const [theme, setTheme] = useState<"white" | "g100">("white");
@@ -449,16 +463,17 @@ export default function Editor() {
     if (!functionName.trim()) return;
     const graph = fromReactFlow(rfNodes as never, rfEdges as never);
     try {
-      await createFunction({ name: functionName.trim(), kind: "custom_block", graph });
+      await createFunction({ name: functionName.trim(), kind: "custom_block", graph, inputs: createFunctionInputs as never });
       setSaveState({ ok: true, msg: `Saved "${functionName.trim()}" as Function` });
     } catch (e) {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
     }
     setShowSaveModal(false);
     setFunctionName("");
+    setCreateFunctionInputs({ inputSource: "passthrough" });
     setFunctionsRefreshKey((k) => k + 1);
     setTimeout(() => setSaveState(null), 3000);
-  }, [rfNodes, rfEdges, functionName]);
+  }, [rfNodes, rfEdges, functionName, createFunctionInputs]);
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
 
@@ -501,7 +516,7 @@ export default function Editor() {
   useEffect(() => {
     listAgents()
       .then((rows) => { if (Array.isArray(rows)) setAgentList(rows); })
-      .catch(() => {});
+      .catch(() => { });
   }, [agentId]);
 
   // Undo/redo keyboard shortcuts (Cmd/Ctrl+Z, Shift+Z or Ctrl+Y to redo).
@@ -650,7 +665,7 @@ export default function Editor() {
             <HeaderMenuItem>
               <ComboBox
                 id="flow-list-combobox"
-                label={`Flows (${agentList.length})`}
+                titleText={`Flows (${agentList.length})`}
                 placeholder="Select or search flows..."
                 items={agentList.length === 0 ? [{ id: "__empty", label: "No flows yet — create one with Save" }] : agentList.map((a) => ({ id: a.id, label: a.name }))}
                 itemToString={(item: { id: string; label: string } | null) => item?.label ?? ""}
@@ -663,7 +678,7 @@ export default function Editor() {
                     )
                   ) : null
                 }
-                onChange={({ selectedItem }: { selectedItem: { id: string; label: string } | null }) => {
+                onChange={({ selectedItem }) => {
                   if (selectedItem && selectedItem.id !== "__empty") handleLoadFlow(selectedItem.id);
                 }}
                 size="sm"
@@ -677,6 +692,9 @@ export default function Editor() {
                 Editing: {editingFunctionName}
                 {isEditingDirty && " (unsaved)"}
               </span>
+              <Button kind="ghost" size="sm" onClick={() => setShowFunctionInputsEditor(true)}>
+                Inputs
+              </Button>
               <Button kind="ghost" size="sm" renderIcon={ArrowLeft} onClick={handleBackToMain}>
                 Back
               </Button>
@@ -785,13 +803,13 @@ export default function Editor() {
                   prev.map((n) =>
                     n.id === selectedId
                       ? {
-                          ...n,
-                          ...(patch.name ? { data: { ...n.data, label: patch.name } } : {}),
-                          data: {
-                            ...n.data,
-                            ...(patch.config ? { config: { ...(n.data?.config as Record<string, unknown>), ...patch.config } } : {}),
-                          },
-                        }
+                        ...n,
+                        ...(patch.name ? { data: { ...n.data, label: patch.name } } : {}),
+                        data: {
+                          ...n.data,
+                          ...(patch.config ? { config: { ...(n.data?.config as Record<string, unknown>), ...patch.config } } : {}),
+                        },
+                      }
                       : n,
                   ),
                 );
@@ -826,21 +844,86 @@ export default function Editor() {
       <Modal
         open={showSaveModal}
         size="sm"
-        onRequestClose={() => { setShowSaveModal(false); setFunctionName(""); }}
+        onRequestClose={() => { setShowSaveModal(false); setFunctionName(""); setCreateFunctionInputs({ inputSource: "passthrough" }); }}
         onRequestSubmit={handleSaveAsFunction}
         modalHeading="Create Function"
         primaryButtonText="Save"
         secondaryButtonText="Cancel"
         primaryButtonDisabled={!functionName.trim()}
       >
-        <TextInput
-          id="function-name"
-          labelText="Function name"
-          placeholder="My custom function"
-          value={functionName}
-          onChange={(e) => setFunctionName((e.target as HTMLInputElement).value)}
-          size="sm"
-        />
+        <Stack gap={4}>
+          <TextInput
+            id="function-name"
+            labelText="Function name"
+            placeholder="My custom function"
+            value={functionName}
+            onChange={(e) => setFunctionName((e.target as HTMLInputElement).value)}
+            size="sm"
+          />
+          <Dropdown
+            id="create-fn-input-source"
+            titleText="Input data mode"
+            label={createFunctionInputs.inputSource === "workflowInputs" ? "Define using fields below" : createFunctionInputs.inputSource === "jsonExample" ? "Define using JSON example" : "Accept all data"}
+            items={[
+              { id: "workflowInputs", text: "Define using fields below" },
+              { id: "jsonExample", text: "Define using JSON example" },
+              { id: "passthrough", text: "Accept all data" },
+            ]}
+            itemToString={(i) => (i ? i.text : "")}
+            selectedItem={
+              createFunctionInputs.inputSource === "workflowInputs" ? { id: "workflowInputs", text: "Define using fields below" } :
+                createFunctionInputs.inputSource === "jsonExample" ? { id: "jsonExample", text: "Define using JSON example" } :
+                  { id: "passthrough", text: "Accept all data" }
+            }
+            onChange={({ selectedItem }) => {
+              if (!selectedItem) return;
+              if (selectedItem.id === "workflowInputs") {
+                const cur = createFunctionInputs.inputSource === "workflowInputs" ? createFunctionInputs.workflowInputs.values : [];
+                setCreateFunctionInputs({ inputSource: "workflowInputs", workflowInputs: { values: cur as never } });
+              } else if (selectedItem.id === "jsonExample") {
+                setCreateFunctionInputs({ inputSource: "jsonExample", jsonExample: '{\n  "aField": "a string",\n  "aNumber": 123\n}' });
+              } else setCreateFunctionInputs({ inputSource: "passthrough" });
+            }}
+            size="sm"
+          />
+          {createFunctionInputs.inputSource === "workflowInputs" && (
+            <>
+              <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>Typed fields the caller will map. Inside the function read via <code>{"{{globals._input.name}}"}</code>.</p>
+              <Stack gap={3}>
+                {(createFunctionInputs.workflowInputs.values.length === 0) && <p style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>No fields yet — add one below.</p>}
+                {createFunctionInputs.workflowInputs.values.map((f, i) => (
+                  <div key={i} style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+                    <TextInput id={`create-fn-field-name-${i}`} labelText="" placeholder="field name" value={f.name} onChange={(e) => {
+                      const nxt = [...createFunctionInputs.workflowInputs.values];
+                      nxt[i] = { ...nxt[i], name: (e.target as HTMLInputElement).value };
+                      setCreateFunctionInputs({ inputSource: "workflowInputs", workflowInputs: { values: nxt as never } });
+                    }} size="sm" />
+                    <Dropdown id={`create-fn-field-type-${i}`} titleText="" label={f.type} items={TYPE_OPTIONS.map((o) => ({ id: o.value, text: o.name }))} itemToString={(it) => (it ? it.text : "")} selectedItem={{ id: f.type, text: TYPE_OPTIONS.find((o) => o.value === f.type)?.name ?? f.type }} onChange={({ selectedItem }) => {
+                      if (!selectedItem) return;
+                      const nxt = [...createFunctionInputs.workflowInputs.values];
+                      nxt[i] = { ...nxt[i], type: selectedItem.id };
+                      setCreateFunctionInputs({ inputSource: "workflowInputs", workflowInputs: { values: nxt as never } });
+                    }} size="sm" />
+                    <IconButton kind="ghost" label="Remove field" onClick={() => {
+                      const nxt = createFunctionInputs.workflowInputs.values.filter((_, j) => j !== i);
+                      setCreateFunctionInputs({ inputSource: "workflowInputs", workflowInputs: { values: nxt as never } });
+                    }}><TrashCan /></IconButton>
+                  </div>
+                ))}
+              </Stack>
+              <Button kind="ghost" size="sm" renderIcon={Add} onClick={() => setCreateFunctionInputs({ inputSource: "workflowInputs", workflowInputs: { values: [...createFunctionInputs.workflowInputs.values, { name: "", type: "string" } as never] } })}>Add field</Button>
+            </>
+          )}
+          {createFunctionInputs.inputSource === "jsonExample" && (
+            <>
+              <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>Provide an example object; types are inferred. Use <code>null</code> for any type.</p>
+              <TextArea id="create-fn-json-example" labelText="JSON Example" value={(createFunctionInputs as { jsonExample: string }).jsonExample} onChange={(e) => setCreateFunctionInputs({ inputSource: "jsonExample", jsonExample: (e.target as HTMLTextAreaElement).value })} rows={4} />
+              {(() => { try { JSON.parse((createFunctionInputs as { jsonExample: string }).jsonExample); return null; } catch (err) { return <InlineNotification kind="error" title="Invalid JSON" subtitle={(err as Error).message} hideCloseButton lowContrast />; } })()}
+              {getDeclaredFields(createFunctionInputs).length > 0 && <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>Inferred: {getDeclaredFields(createFunctionInputs).map((f) => `${f.name}:${f.type}`).join(", ")}</p>}
+            </>
+          )}
+          {createFunctionInputs.inputSource === "passthrough" && <InlineNotification kind="info" title="Accept all data" subtitle="Whatever flows into the Function block is passed through automatically. No fields to map — add a schema for auto-populated, selective inputs." hideCloseButton lowContrast />}
+        </Stack>
       </Modal>
 
       <Modal
@@ -920,7 +1003,7 @@ export default function Editor() {
         open={showDeleteFlowModal}
         size="sm"
         onRequestClose={() => setShowDeleteFlowModal(false)}
-        onRequestSubmit={() => { handleDeleteFlow(agentId); setShowDeleteFlowModal(false); }}
+        onRequestSubmit={() => { handleDeleteFlow(agentId ?? ""); setShowDeleteFlowModal(false); }}
         modalHeading="Delete flow"
         primaryButtonText="Delete"
         secondaryButtonText="Cancel"
@@ -928,6 +1011,14 @@ export default function Editor() {
       >
         <p>Are you sure you want to delete this flow? This action cannot be undone.</p>
       </Modal>
+
+      <FunctionSchemaEditor
+        open={showFunctionInputsEditor}
+        schema={editingFunctionInputs}
+        onChange={setEditingFunctionInputs}
+        onSave={() => setShowFunctionInputsEditor(false)}
+        onClose={() => setShowFunctionInputsEditor(false)}
+      />
     </Theme>
   );
 }

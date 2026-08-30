@@ -15,6 +15,7 @@ export * from "./message/message";
 // Flow graph + binding resolution
 export * from "./flow/graph";
 export * from "./flow/bindings";
+export * from "./flow/functionInputs";
 
 // Core enums (channels, AI providers, groups)
 export * from "./enums";
