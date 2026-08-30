@@ -18,6 +18,8 @@ import {
   AiGenerate,
   MachineLearning,
   Chip,
+  FunctionMath,
+  Flow,
   OverflowMenuVertical,
 } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
@@ -57,15 +59,22 @@ const groupColor: Record<string, string> = {
   memory: "#0ea5e9",
   media: "#6366f1",
   web_search: "#14b8a6",
+  custom: "#8b5cf6",
 };
 
 export const BaseNode = memo(function BaseNode(props: NodeProps) {
   const type = props.type ?? "unknown";
-  const Icon = iconMap[type] ?? MachineLearning;
+  const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string; fnKind?: string };
+  // Function blocks reuse the palette logo: fx for a plain Function, Flow for a callable.
+  const Icon =
+    type === "custom"
+      ? data.fnKind === "callable"
+        ? Flow
+        : FunctionMath
+      : (iconMap[type] ?? MachineLearning);
   const accent = groupColor[type] ?? "#525252";
   const label = (props.data as { label?: string })?.label ?? type;
   const selected = props.selected;
-  const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string };
   const inputs: string[] =
     (BLOCK_TYPES[type]?.inputs as Array<string> | undefined) ?? ["main"];
   const menu = useContext(NodeMenuContext);
@@ -127,7 +136,26 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
           >
             <Icon size={22} />
           </div>
-          <span style={{ fontFamily: "Geist", fontWeight: 600, fontSize: "0.875rem", lineHeight: "1.2" }}>{label}</span>
+          <div>
+            <span style={{ fontFamily: "Geist", fontWeight: 600, fontSize: "0.875rem", lineHeight: "1.2" }}>{label}</span>
+            {type === "custom" && data.fnKind === "callable" && (
+              <span
+                style={{
+                  display: "block",
+                  fontSize: "0.55rem",
+                  fontWeight: 600,
+                  marginTop: "0.15rem",
+                  padding: "1px 5px",
+                  borderRadius: 3,
+                  background: "var(--cds-tag-background-purple)",
+                  color: "var(--cds-text-primary)",
+                  width: "fit-content",
+                }}
+              >
+                agent tool
+              </span>
+            )}
+          </div>
         </div>
         <IconButton
           size="sm"

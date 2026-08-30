@@ -16,14 +16,16 @@ export function ToolsRenderer({
   value,
   onChange,
   nodeId,
+  functionsRefreshKey,
 }: {
   prop: Property;
   value: unknown;
   onChange: (v: unknown) => void;
   nodeId: string;
+  functionsRefreshKey?: number;
 }) {
   const id = `${nodeId}-${prop.name}`;
-  const callables = useFunctionsList("callable");
+  const callables = useFunctionsList("callable", functionsRefreshKey);
 
   // Selected items can be strings (built-in) or {name, subFlow} objects (callables)
   const selected: Array<string | { name: string; subFlow: string }> = Array.isArray(value) ? value : [];

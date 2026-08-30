@@ -29,6 +29,7 @@ export default function Editor() {
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [functionName, setFunctionName] = useState("");
   const [createFunctionInputs, setCreateFunctionInputs] = useState<FunctionInputsSchema>({ inputSource: "passthrough" });
+  const [createFunctionKind, setCreateFunctionKind] = useState<"custom_block" | "callable">("custom_block");
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [groupName, setGroupName] = useState("");
   const [showSaveFlowModal, setShowSaveFlowModal] = useState(false);
@@ -40,6 +41,7 @@ export default function Editor() {
   const [editingFunctionId, setEditingFunctionId] = useState<string | null>(null);
   const [editingFunctionName, setEditingFunctionName] = useState<string>("");
   const [editingFunctionInputs, setEditingFunctionInputs] = useState<FunctionInputsSchema>({ inputSource: "passthrough" });
+  const [editingFunctionKind, setEditingFunctionKind] = useState<"custom_block" | "callable">("custom_block");
   const [showFunctionInputsEditor, setShowFunctionInputsEditor] = useState(false);
   const [isEditingDirty, setIsEditingDirty] = useState(false);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
@@ -51,12 +53,15 @@ export default function Editor() {
 
   const editing = editingFunctionId !== null;
 
-  const customFunctions = useFunctionsList("custom_block", functionsRefreshKey);
+  const customFunctions = useFunctionsList(undefined, functionsRefreshKey);
 
   // Track dirty state when editing a function
   const loadedRef = useRef(false);
+  // Programmatic badge sync (below) must not re-mark a saved function as dirty.
+  const skipDirtyRef = useRef(false);
   useEffect(() => {
     if (!editing) { loadedRef.current = false; return; }
+    if (skipDirtyRef.current) { skipDirtyRef.current = false; return; }
     if (!loadedRef.current) { loadedRef.current = true; return; }
     setIsEditingDirty(true);
   }, [rfNodes, rfEdges, editing, editingFunctionInputs]);
@@ -181,11 +186,12 @@ export default function Editor() {
     loadedRef.current = false;
     // Load function graph (+ inputs schema §6.1)
     try {
-      const row = await getFunction(fnId) as unknown as { graph?: { nodes?: unknown[]; edges?: unknown[] }; inputs?: unknown };
+      const row = await getFunction(fnId) as unknown as { graph?: { nodes?: unknown[]; edges?: unknown[] }; inputs?: unknown; kind?: "custom_block" | "callable" };
       const graph = row.graph as { nodes?: unknown[]; edges?: unknown[] } | undefined;
       if (graph?.nodes) setRfNodes(toReactFlowNodes(graph.nodes as never));
       if (graph?.edges) setRfEdges(toReactFlowEdges(graph.edges as never));
       setEditingFunctionInputs(parseFunctionInputs(row.inputs));
+      setEditingFunctionKind(row.kind ?? "custom_block");
       setSelectedId(null);
     } catch (e) {
       setSaveState({ ok: false, msg: `Failed to load function: ${e instanceof Error ? e.message : String(e)}` });
@@ -197,7 +203,7 @@ export default function Editor() {
     if (!editingFunctionId) return;
     const graph = fromReactFlow(rfNodes as never, rfEdges as never);
     try {
-      await updateFunction(editingFunctionId, { graph: graph as never, inputs: editingFunctionInputs as never });
+      await updateFunction(editingFunctionId, { graph: graph as never, inputs: editingFunctionInputs as never, kind: editingFunctionKind });
       setSaveState({ ok: true, msg: `Saved "${editingFunctionName}"` });
       setIsEditingDirty(false);
       setFunctionsRefreshKey((k) => k + 1);
@@ -206,7 +212,7 @@ export default function Editor() {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
       setTimeout(() => setSaveState(null), 3000);
     }
-  }, [editingFunctionId, editingFunctionName, rfNodes, rfEdges, editingFunctionInputs]);
+  }, [editingFunctionId, editingFunctionName, rfNodes, rfEdges, editingFunctionInputs, editingFunctionKind]);
 
   const handleDeleteFunction = useCallback(async (fnId: string) => {
     try {
@@ -466,17 +472,18 @@ export default function Editor() {
     if (!functionName.trim()) return;
     const graph = fromReactFlow(rfNodes as never, rfEdges as never);
     try {
-      await createFunction({ name: functionName.trim(), kind: "custom_block", graph, inputs: createFunctionInputs as never });
-      setSaveState({ ok: true, msg: `Saved "${functionName.trim()}" as Function` });
+      await createFunction({ name: functionName.trim(), kind: createFunctionKind, graph, inputs: createFunctionInputs as never });
+      setSaveState({ ok: true, msg: `Saved "${functionName.trim()}" as ${createFunctionKind === "callable" ? "Agent tool" : "Function"}` });
     } catch (e) {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
     }
     setShowSaveModal(false);
     setFunctionName("");
+    setCreateFunctionKind("custom_block");
     setCreateFunctionInputs({ inputSource: "passthrough" });
     setFunctionsRefreshKey((k) => k + 1);
     setTimeout(() => setSaveState(null), 3000);
-  }, [rfNodes, rfEdges, functionName, createFunctionInputs]);
+  }, [rfNodes, rfEdges, functionName, createFunctionInputs, createFunctionKind]);
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
 
@@ -581,11 +588,38 @@ export default function Editor() {
       data: {
         label: initialConfig?.label ?? def?.displayName ?? type,
         config: { ...defaultConfig, ...initialConfig },
+        ...(type === "custom"
+          ? {
+              subFlowId: (initialConfig?.subFlow as string | undefined) ?? null,
+              fnKind: customFunctions.find((f) => f.id === (initialConfig?.subFlow as string | undefined))?.kind ?? "custom_block",
+            }
+          : {}),
       },
     };
     setRfNodes((prev) => [...prev, n]);
     setSelectedId(id);
-  }, [rfNodes.length]);
+  }, [rfNodes.length, customFunctions]);
+
+  // Keep Function nodes' kind badge/icon in sync with the live function records,
+  // e.g. after flipping a function to Agent tool in the function editor.
+  useEffect(() => {
+    setRfNodesRaw((prev) => {
+      let changed = false;
+      const next = prev.map((n) => {
+        if (n.type !== "custom") return n;
+        const subFlowId = (n.data?.config as Record<string, unknown> | undefined)?.subFlow as string | undefined;
+        if (!subFlowId) return n;
+        const kind = customFunctions.find((f) => f.id === subFlowId)?.kind;
+        if (!kind || n.data?.fnKind === kind) return n;
+        changed = true;
+        return { ...n, data: { ...n.data, fnKind: kind } };
+      });
+      if (!changed) return prev;
+      skipDirtyRef.current = true;
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [functionsRefreshKey, customFunctions]);
 
   // Bridge ReactFlow nodes/edges to FlowGraph for validation
   const handleValidate = useCallback(() => {
@@ -695,6 +729,21 @@ export default function Editor() {
                 Editing: {editingFunctionName}
                 {isEditingDirty && " (unsaved)"}
               </span>
+              <Dropdown
+                id="edit-fn-kind"
+                titleText=""
+                label={editingFunctionKind === "callable" ? "Agent tool" : "Function"}
+                items={[
+                  { id: "custom_block", text: "Function" },
+                  { id: "callable", text: "Agent tool" },
+                ]}
+                itemToString={(i) => (i ? i.text : "")}
+                selectedItem={editingFunctionKind === "callable" ? { id: "callable", text: "Agent tool" } : { id: "custom_block", text: "Function" }}
+                onChange={({ selectedItem }) => {
+                  if (selectedItem?.id) setEditingFunctionKind(selectedItem.id as "custom_block" | "callable");
+                }}
+                size="sm"
+              />
               <Button kind="ghost" size="sm" onClick={() => setShowFunctionInputsEditor(true)}>
                 Inputs
               </Button>
@@ -798,6 +847,7 @@ export default function Editor() {
             <PropertyInspector
               node={selectedNode}
               bindSources={bindSources}
+              functionsRefreshKey={functionsRefreshKey}
               onEditFunction={handleEditFunction}
               onDeleteFunction={handleDeleteFunction}
               onChange={(patch) => {
@@ -847,7 +897,7 @@ export default function Editor() {
       <Modal
         open={showSaveModal}
         size="sm"
-        onRequestClose={() => { setShowSaveModal(false); setFunctionName(""); setCreateFunctionInputs({ inputSource: "passthrough" }); }}
+        onRequestClose={() => { setShowSaveModal(false); setFunctionName(""); setCreateFunctionKind("custom_block"); setCreateFunctionInputs({ inputSource: "passthrough" }); }}
         onRequestSubmit={handleSaveAsFunction}
         modalHeading="Create Function"
         primaryButtonText="Save"
@@ -863,6 +913,38 @@ export default function Editor() {
             onChange={(e) => setFunctionName((e.target as HTMLInputElement).value)}
             size="sm"
           />
+          <div>
+            <p style={{ fontSize: "0.7rem", fontWeight: 600, margin: "0 0 0.3rem" }}>Use as</p>
+            <div style={{ display: "flex", gap: "0.4rem" }}>
+              {(["custom_block", "callable"] as const).map((k) => {
+                const active = createFunctionKind === k;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setCreateFunctionKind(k)}
+                    style={{
+                      flex: 1,
+                      fontSize: "0.7rem",
+                      padding: "4px 8px",
+                      borderRadius: 4,
+                      border: active ? "1px solid var(--cds-focus)" : "1px solid var(--cds-border-subtle-01)",
+                      background: active ? "var(--cds-layer-02)" : "transparent",
+                      color: "var(--cds-text-primary)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {k === "callable" ? "Agent tool" : "Function"}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="cds--label-description" style={{ marginTop: "0.3rem" }}>
+              {createFunctionKind === "callable"
+                ? "The AI Agent can call this by name as a tool."
+                : "Appears in the Functions list as a block you wire into a flow."}
+            </p>
+          </div>
           <Dropdown
             id="create-fn-input-source"
             titleText="Input data mode"

@@ -83,6 +83,7 @@ export function PropertyInspector({
   onEditFunction,
   onDeleteFunction,
   bindSources,
+  functionsRefreshKey,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
@@ -92,6 +93,7 @@ export function PropertyInspector({
   onEditFunction?: (fnId: string, fnName: string) => void;
   onDeleteFunction?: (fnId: string) => void;
   bindSources?: BindSource[];
+  functionsRefreshKey?: number;
 }) {
   if (!node) {
     return (
@@ -133,7 +135,7 @@ export function PropertyInspector({
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "0.75rem" }}>
         <Stack gap={4}>
           {node.type === "data_store" ? (
-            <DataStoreRenderer node={node} onChange={onChange} bindSources={bindSources} />
+            <DataStoreRenderer node={node} onChange={onChange} bindSources={bindSources} functionsRefreshKey={functionsRefreshKey} />
           ) : node.type === "custom" ? (
             <FunctionBlockRenderer
               node={node}
@@ -141,6 +143,7 @@ export function PropertyInspector({
               onEditFunction={onEditFunction}
               onDeleteFunction={onDeleteFunction}
               bindSources={bindSources}
+              functionsRefreshKey={functionsRefreshKey}
             />
           ) : (
             <>
@@ -155,6 +158,7 @@ export function PropertyInspector({
                     nodeId={node.id}
                     config={node.config}
                     bindSources={bindSources}
+                    functionsRefreshKey={functionsRefreshKey}
                   />
                 ))}
               {def.properties.filter((prop) => isPropertyVisible(node, prop.name)).length === 0 && (

@@ -159,7 +159,7 @@ export function BlockPalette({
             {functions.map((fn) => (
               <SideNavLink
                 key={fn.id}
-                renderIcon={fn.kind === "callable" ? FunctionMath : Flow}
+                renderIcon={fn.kind === "callable" ? Flow : FunctionMath}
                 onClick={() => onAdd("custom", { subFlow: fn.id, label: fn.name })}
                 draggable
                 onDragStart={(e: React.DragEvent) => {
@@ -167,7 +167,25 @@ export function BlockPalette({
                   e.dataTransfer.effectAllowed = "move";
                 }}
               >
-                {fn.name}
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, width: "100%" }}>
+                  {fn.name}
+                  {fn.kind === "callable" && (
+                    <span
+                      style={{
+                        fontSize: "0.55rem",
+                        fontWeight: 600,
+                        padding: "1px 5px",
+                        borderRadius: 3,
+                        background: "var(--cds-tag-background-purple)",
+                        color: "var(--cds-text-primary)",
+                        whiteSpace: "nowrap",
+                        marginLeft: "auto",
+                      }}
+                    >
+                      agent tool
+                    </span>
+                  )}
+                </span>
               </SideNavLink>
             ))}
           </SideNavMenu>

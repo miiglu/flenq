@@ -18,6 +18,7 @@ export function PropertyRenderer({
   nodeId,
   config,
   bindSources,
+  functionsRefreshKey,
 }: {
   prop: Property;
   value: unknown;
@@ -25,6 +26,7 @@ export function PropertyRenderer({
   nodeId: string;
   config?: Record<string, unknown>;
   bindSources?: BindSource[];
+  functionsRefreshKey?: number;
 }) {
   const id = `${nodeId}-${prop.name}`;
 
@@ -75,7 +77,7 @@ export function PropertyRenderer({
       return <ConditionBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
     case "collection":
       if (prop.name === "tools") {
-        return <ToolsRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
+        return <ToolsRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} functionsRefreshKey={functionsRefreshKey} />;
       }
       return (
         <>

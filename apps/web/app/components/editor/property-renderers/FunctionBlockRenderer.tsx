@@ -26,18 +26,21 @@ export function FunctionBlockRenderer({
   onEditFunction,
   onDeleteFunction,
   bindSources,
+  functionsRefreshKey,
 }: {
   node: FlowNode;
   onChange: (patch: Partial<FlowNode>) => void;
   onEditFunction?: (fnId: string, fnName: string) => void;
   onDeleteFunction?: (fnId: string) => void;
   bindSources?: BindSource[];
+  functionsRefreshKey?: number;
 }) {
   const cfg = node.config ?? {};
-  const functions = useFunctionsList();
+  const functions = useFunctionsList(undefined, functionsRefreshKey);
   const subFlow = cfg.subFlow as string | undefined;
   const fn = functions.find((f) => f.id === subFlow);
   const fnName = fn?.name ?? node.name ?? "Sub-flow";
+  const fnKind = fn?.kind ?? "custom_block";
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const lastSel = useRef<{ k: string; s: number; e: number } | null>(null);
 
@@ -80,6 +83,7 @@ export function FunctionBlockRenderer({
             )}
           </div>
         </Tile>
+        {subFlow && <KindLabel fnKind={fnKind} />}
         {isPassthrough ? (
           <InlineNotification kind="info" title="Accept all data" subtitle="Whatever flows into this block is passed to the function as {{globals._input}}. No fields to map — add a schema on the function for auto-populated, selective inputs." hideCloseButton lowContrast />
         ) : (
@@ -169,6 +173,8 @@ export function FunctionBlockRenderer({
         </div>
       </Tile>
 
+      {subFlow && <KindLabel fnKind={fnKind} />}
+
       {schema.inputSource === "jsonExample" && (
         <InlineNotification kind="info" title="Inputs inferred from JSON example" subtitle="Edit the function's JSON example to change fields." hideCloseButton lowContrast />
       )}
@@ -250,5 +256,37 @@ export function FunctionBlockRenderer({
         <p>This deletes the function &quot;{fnName}&quot; for good. Other blocks using it will lose their sub-flow reference.</p>
       </Modal>
     </Stack>
+  );
+}
+
+function KindLabel({ fnKind }: { fnKind: "custom_block" | "callable" }) {
+  const isCallable = fnKind === "callable";
+  return (
+    <Tile style={{ padding: "0.5rem 0.75rem", background: "var(--cds-layer-02)" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.6rem" }}>
+        <div style={{ minWidth: 0 }}>
+          <p style={{ fontSize: "0.7rem", fontWeight: 600, margin: 0 }}>Used as</p>
+          <p style={{ fontSize: "0.65rem", color: "var(--cds-text-secondary)", margin: 0 }}>
+            {isCallable
+              ? "The AI Agent can call this by name as a tool. Change it in the function's edit screen."
+              : "A block you wire into a flow. Change it in the function's edit screen."}
+          </p>
+        </div>
+        <span
+          style={{
+            fontSize: "0.65rem",
+            fontWeight: 600,
+            padding: "3px 7px",
+            borderRadius: 4,
+            border: "1px solid var(--cds-border-subtle-01)",
+            background: "var(--cds-layer-01)",
+            color: "var(--cds-text-primary)",
+            flexShrink: 0,
+          }}
+        >
+          {isCallable ? "Agent tool" : "Function"}
+        </span>
+      </div>
+    </Tile>
   );
 }

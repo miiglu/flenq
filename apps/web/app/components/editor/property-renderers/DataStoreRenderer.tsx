@@ -21,6 +21,7 @@ export function DataStoreRenderer({
   node: FlowNode;
   onChange: (patch: Partial<FlowNode>) => void;
   bindSources?: BindSource[];
+  functionsRefreshKey?: number;
 }) {
   const cfg = node.config ?? {};
   const operation = (cfg.operation as string) ?? "select";
