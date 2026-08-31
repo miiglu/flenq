@@ -23,6 +23,9 @@ import {
   Hearing,
   DataTable,
   OverflowMenuVertical,
+  Checkmark,
+  Close,
+  Renew,
 } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import { NodeMenuContext } from "../nodeMenu";
@@ -121,6 +124,7 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
       style={{
         minWidth: 180,
         padding: "0.75rem",
+        position: "relative",
         borderLeft: `4px solid ${accent}`,
         borderColor: selected ? "var(--cds-focus)" : undefined,
         boxShadow: selected ? "0 0 0 1px var(--cds-focus)" : "0 1px 3px rgba(0,0,0,0.08)",
@@ -128,6 +132,39 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         ...execStyle,
       }}
     >
+      {/* Execution status badge — corner icon: ✓ success / ✕ error / ⏳ running */}
+      {execState && (
+        <div
+          style={{
+            position: "absolute",
+            top: -8,
+            right: -8,
+            width: 22,
+            height: 22,
+            borderRadius: "50%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background:
+              execState === "success" ? "#24a148" : execState === "error" ? "#da1e28" : "var(--cds-layer-02)",
+            border: `2px solid ${
+              execState === "success" ? "#24a148" : execState === "error" ? "#da1e28" : "var(--cds-focus)"
+            }`,
+            color: execState === "running" ? "var(--cds-text-primary)" : "#ffffff",
+            boxShadow: "0 1px 4px rgba(0,0,0,0.25)",
+            zIndex: 2,
+          }}
+          title={execState === "running" ? "Running" : execState === "success" ? "Completed" : "Failed"}
+        >
+          {execState === "success" ? (
+            <Checkmark size={14} />
+          ) : execState === "error" ? (
+            <Close size={14} />
+          ) : (
+            <Renew size={14} style={{ animation: "flenq-badge-spin 1.2s linear infinite" }} />
+          )}
+        </div>
+      )}
       {inputs.length > 0 && (
         <>
           <Handle type="target" position={Position.Left} style={{ background: accent, width: 8, height: 8 }} id={inputs[0]} />
@@ -218,6 +255,10 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         @keyframes flenq-exec-pulse {
           0%, 100% { box-shadow: 0 0 0 2px ${accent}, 0 0 6px ${accent}; }
           50% { box-shadow: 0 0 0 3px ${accent}, 0 0 18px ${accent}; }
+        }
+        @keyframes flenq-badge-spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
         }
       `}</style>
     </Tile>

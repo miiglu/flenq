@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -57,6 +57,7 @@ export function FlowCanvas({
   onEdgesChange,
   onSelectionChange,
   onAdd,
+  edgeExec,
 }: {
   nodes: Node[];
   edges: Edge[];
@@ -64,6 +65,8 @@ export function FlowCanvas({
   onEdgesChange?: (edges: Edge[] | ((prev: Edge[]) => Edge[])) => void;
   onSelectionChange?: (nodeId: string | null) => void;
   onAdd?: (type: string, initialConfig?: Record<string, unknown>) => void;
+  /** Per-edge execution state: "active" = token traveling, "done" = traveled. */
+  edgeExec?: Record<string, "active" | "done">;
 }) {
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => onNodesChange?.(applyNodeChanges(changes, nodes)),
@@ -164,12 +167,32 @@ export function FlowCanvas({
 
   const isEmpty = nodes.length === 0;
 
+  // Apply execution state to edges: an activated edge animates + glows along
+  // the actual path taken (fromEdge in the journal trace).
+  const styledEdges = useMemo(() => {
+    if (!edgeExec) return edges;
+    return edges.map((e) => {
+      const st = edgeExec[e.id];
+      if (!st) return e;
+      return {
+        ...e,
+        animated: true,
+        style: {
+          ...(e.style ?? {}),
+          stroke: st === "active" ? "#14b8a6" : "#24a148",
+          strokeWidth: st === "active" ? 3 : 2.5,
+          filter: st === "active" ? "drop-shadow(0 0 4px rgba(20,184,166,0.7))" : "drop-shadow(0 0 3px rgba(36,161,72,0.5))",
+        },
+      };
+    });
+  }, [edges, edgeExec]);
+
   return (
     <div style={{ flex: 1, height: "100%", position: "relative" }} onClick={closeMenu}>
       <NodeMenuContext.Provider value={menuApi}>
         <ReactFlow
           nodes={nodes}
-          edges={edges}
+          edges={styledEdges}
           onNodesChange={handleNodesChange}
           onEdgesChange={handleEdgesChange}
           onConnect={onConnect}

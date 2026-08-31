@@ -9,6 +9,12 @@ export default async function handleRequest(
   responseHeaders: Headers,
   routerContext: EntryContext,
 ) {
+  // Official Carbon SSR theming: resolve the saved theme from the cookie so the
+  // server-rendered HTML (html attribute + <Theme> wrappers) matches the client.
+  const cookie = request.headers.get("cookie") ?? "";
+  const match = /flenq-theme=(white|g100)/.exec(cookie);
+  (globalThis as Record<string, unknown>).__FLENQ_SSR_THEME__ = match?.[1] ?? "white";
+
   // Chrome DevTools well-known probe — return 204, not 500 (no route)
   if (new URL(request.url).pathname.startsWith("/.well-known/")) {
     return new Response(null, { status: 204 });

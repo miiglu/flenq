@@ -88,6 +88,14 @@ export function listConnections() {
   return apiFetch<ConnectionRecord[]>(`/connections`);
 }
 
+export function createConnection(payload: { name: string; type: string; config?: unknown }) {
+  return apiFetch<ConnectionRecord>(`/connections`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function deleteConnection(id: string) {
+  return apiFetch<void>(`/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export interface CreateInstanceInput {
   agentId: string;
   config?: Record<string, unknown>;
@@ -119,6 +127,16 @@ export function listInstances() {
   return apiFetch<InstanceRecord[]>(`/instances`);
 }
 
+export type InstanceControlAction = "pause" | "resume" | "terminate" | "restart" | "deactivate" | "activate";
+
+export function controlInstance(id: string, action: InstanceControlAction) {
+  return apiFetch<InstanceRecord>(`/instances/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ action }) });
+}
+
+export function getInstance(id: string) {
+  return apiFetch<InstanceRecord>(`/instances/${encodeURIComponent(id)}`);
+}
+
 export interface JournalRecord {
   id: number;
   instanceId: string;
@@ -126,11 +144,67 @@ export interface JournalRecord {
   success: number;
   error: string | null;
   outputJson: string;
+  status: "running" | "success" | "error";
+  startedAt: string | null;
+  fromEdge: string | null;
+  turn: number;
   createdAt: string;
 }
 
 export function listJournals(instanceId: string, limit = 100) {
   return apiFetch<JournalRecord[]>(`/journals?instance_id=${encodeURIComponent(instanceId)}&limit=${limit}`);
+}
+
+export type JournalStreamEvent = { kind: "journal"; journal: JournalRecord } | { kind: "end"; reason: string };
+
+/**
+ * SSE execution stream. Resolves once the stream closes; onJournal is called
+ * per `journal` event. The API relays the engine's token-gated SSE tail.
+ */
+export async function streamJournals(
+  instanceId: string,
+  onJournal: (j: JournalRecord) => void,
+  afterId = 0,
+  signal?: AbortSignal,
+): Promise<void> {
+  const user = currentUser();
+  const headers = new Headers();
+  headers.set("x-user-id", user.id);
+  headers.set("x-user-role", user.role);
+  if (signal) signal.addEventListener("abort", () => controller.abort());
+  const controller = new AbortController();
+
+  const res = await fetch(`${API_URL}/journals/stream?instance_id=${encodeURIComponent(instanceId)}&after_id=${afterId}`, {
+    headers,
+    signal: controller.signal,
+  });
+  if (!res.ok || !res.body) {
+    throw new Error(`Stream failed: ${res.status}`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      // Parse SSE frames: event: <name>\ndata: <json>\n\n
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const eventLine = frame.split("\n").find((l) => l.startsWith("event: "));
+        const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+        if (!dataLine) continue;
+        const data = JSON.parse(dataLine.slice(6));
+        if (eventLine?.includes("journal")) onJournal(data as JournalRecord);
+        // "end" → the stream is done; keep draining until close.
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export interface UserFlow {

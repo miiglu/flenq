@@ -40,7 +40,7 @@ export default function Login() {
       signIn({ id: user.id, role: "developer", email: user.email, name: user.name ?? undefined });
       // Fresh identity — don't inherit a stale flow from a previous session/db.
       localStorage.removeItem("flenq-agent-id");
-      navigate("/editor", { replace: true });
+      navigate("/dashboard", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed");
       setLoading(false);

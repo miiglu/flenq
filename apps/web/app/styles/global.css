@@ -7,7 +7,9 @@
 
 html,
 body {
-  @apply bg-white dark:bg-gray-950;
+  /* Carbon theme token — resolves via html[data-carbon-theme] so the body
+     always matches the app theme (dark stays dark during route transitions). */
+  background: var(--cds-background, #ffffff);
 
   @media (prefers-color-scheme: dark) {
     color-scheme: dark;

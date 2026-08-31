@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton } from "@carbon/react";
-import { Save, Play, PlayFilled, Sun, Moon, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan } from "@carbon/icons-react";
+import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, HeaderGlobalBar, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton } from "@carbon/react";
+import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart } from "@carbon/icons-react";
+import { ThemeToggle, ProfileMenu } from "~/components/AppHeader";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { computeBindSources } from "~/components/editor/property-renderers/bindings";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
-import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listJournals } from "~/lib/api";
+import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, streamJournals } from "~/lib/api";
+import type { JournalRecord } from "~/lib/api";
 import { isAuthenticated } from "~/lib/auth";
+import { useAppTheme } from "~/lib/theme";
 import type { AgentRecord } from "~/lib/api";
 import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, toCallableTool, AGENT_TOOL_BLOCK_KEYS, type FunctionInputsSchema } from "@flenq/shared";
 import { FunctionSchemaEditor } from "~/components/editor/FunctionSchemaEditor";
@@ -101,15 +104,32 @@ export default function Editor() {
     }, 400);
   }, [syncFlags]);
 
+  // Clear execution traces (badges, edge animation, console) — called by the
+  // console Reset button, when Run re-runs, and automatically when the canvas is
+  // edited so stale results never misrepresent the current graph.
+  const resetExecution = useCallback(() => {
+    setRfNodesRaw((prev) =>
+      prev.map((n) => {
+        if (!(n.data as Record<string, unknown>)?.execState) return n;
+        const { execState, ...rest } = n.data as Record<string, unknown>;
+        return { ...n, data: rest };
+      }),
+    );
+    setEdgeExec({});
+    setExecConsole([]);
+  }, []);
+
   const setRfNodes = useCallback((updater: Node[] | ((prev: Node[]) => Node[])) => {
     record();
+    resetExecution();
     setRfNodesRaw(updater);
-  }, [record]);
+  }, [record, resetExecution]);
 
   const setRfEdges = useCallback((updater: Edge[] | ((prev: Edge[]) => Edge[])) => {
     record();
+    resetExecution();
     setRfEdgesRaw(updater);
-  }, [record]);
+  }, [record, resetExecution]);
 
   const undo = useCallback(() => {
     if (!history.current.length) return;
@@ -470,8 +490,8 @@ export default function Editor() {
     }
   }, [editing, isEditingDirty, handleBackToMain]);
 
-  const [theme, setTheme] = useState<"white" | "g100">("white");
   const navigate = useNavigate();
+  const { theme, toggleTheme } = useAppTheme();
 
   // Auth guard — redirect to login when no identity is stored.
   useEffect(() => {
@@ -513,24 +533,6 @@ export default function Editor() {
     () => (selectedId ? computeBindSources(rfNodes as never, rfEdges as never, selectedId, customFunctions) : []),
     [rfNodes, rfEdges, selectedId, customFunctions],
   );
-
-  useEffect(() => {
-    const saved = localStorage.getItem("flenq-theme") as "white" | "g100" | null;
-    const sysDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const t = saved ?? (sysDark ? "g100" : "white");
-    setTheme(t);
-    document.documentElement.setAttribute("data-carbon-theme", t);
-    if (t === "g100") document.documentElement.classList.add("dark");
-    else document.documentElement.classList.remove("dark");
-  }, []);
-
-  const toggleTheme = useCallback(() => {
-    const next = theme === "white" ? "g100" : "white";
-    setTheme(next);
-    localStorage.setItem("flenq-theme", next);
-    document.documentElement.setAttribute("data-carbon-theme", next);
-    document.documentElement.classList.toggle("dark", next === "g100");
-  }, [theme]);
 
   // Fetch agent list for flow switcher
   useEffect(() => {
@@ -733,6 +735,8 @@ export default function Editor() {
   }, [flowName, rfNodes, rfEdges]);
 
   const handleRun = useCallback(async () => {
+    // Re-running always clears the previous trace first — one click = clean run.
+    resetExecution();
     const res = validateGraph(fromReactFlow(rfNodes as never, rfEdges as never));
     if (!res.ok) {
       setValidation({ ok: false, error: res.error });
@@ -754,55 +758,99 @@ export default function Editor() {
       setRunState({ running: false, ok: false, msg: `Run failed: ${e instanceof Error ? e.message : String(e)}` });
     }
     setTimeout(() => setRunState(null), 6000);
-  }, [agentId, rfNodes, rfEdges]);
+  }, [agentId, rfNodes, rfEdges, resetExecution]);
 
-  // Execution tracing — poll the instance's journals and light up nodes as they
-  // run (n8n-style). Stops when the instance stops producing new journals.
+  // Execution tracing — live SSE stream from the engine (via API proxy). Journal
+// events are applied one-by-one with pacing (~380ms) so fast flows still narrate
+// a sequence: node pulses → check, edge animates as the token travels along the
+// real path (fromEdge), run.started/run.finished bound the console.
+const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
+  const [edgeExec, setEdgeExec] = useState<Record<string, "active" | "done">>({});
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const execQueue = useRef<JournalRecord[]>([]);
+  const execTimer = useRef<number | null>(null);
+
+  const applyExecJournal = useCallback((j: JournalRecord) => {
+    if (j.nodeId === "run.started") {
+      setExecConsole([]);
+      setEdgeExec({});
+      return;
+    }
+    // Node state: running → pulse, success/error → check/cross.
+    setRfNodesRaw((prev) =>
+      prev.map((n) => {
+        if (n.id !== j.nodeId) return n;
+        const cur = (n.data?.execState as string | undefined) ?? null;
+        if (j.status === cur) return n;
+        return { ...n, data: { ...n.data, execState: j.status } };
+      }),
+    );
+    // Edge activation: the token just traveled this edge into the node.
+    const fromEdge = j.fromEdge;
+    if (fromEdge) {
+      setEdgeExec((prev) => ({ ...prev, [fromEdge]: "active" }));
+      // After the node completes, the edge settles to "done".
+      if (j.status === "success" || j.status === "error") {
+        setEdgeExec((prev) => ({ ...prev, [fromEdge]: "done" }));
+      }
+    }
+    if (j.nodeId !== "run.finished") {
+      setExecConsole((prev) => [...prev, j]);
+    }
+  }, []);
+
+  const pumpExecQueue = useCallback(() => {
+    const next = execQueue.current.shift();
+    if (!next) {
+      execTimer.current = null;
+      return;
+    }
+    applyExecJournal(next);
+    execTimer.current = window.setTimeout(pumpExecQueue, 380);
+  }, [applyExecJournal]);
+
   useEffect(() => {
     if (!runInstanceId) return;
     let cancelled = false;
-    let lastCount = -1;
-    let stableRounds = 0;
-    const tick = async () => {
-      if (cancelled) return;
+    const controller = new AbortController();
+    setExecConsole([]);
+    setEdgeExec({});
+    setConsoleOpen(true);
+    (async () => {
       try {
-        const rows = await listJournals(runInstanceId, 100);
-        if (cancelled) return;
-        const state: Record<string, "running" | "success" | "error"> = {};
-        for (const r of rows) {
-          state[r.nodeId] = r.success ? "success" : "error";
-        }
-        setRfNodesRaw((prev) =>
-          prev.map((n) => {
-            const st = state[n.id];
-            const cur = (n.data?.execState as string | undefined) ?? null;
-            if (st && st !== cur) return { ...n, data: { ...n.data, execState: st } };
-            if (!st && cur) {
-              const { execState, ...rest } = n.data as Record<string, unknown>;
-              return { ...n, data: rest };
-            }
-            return n;
-          }),
-        );
-        if (rows.length === lastCount) stableRounds += 1;
-        else stableRounds = 0;
-        lastCount = rows.length;
-        if (rows.length === 0 || stableRounds >= 6) {
-          clearTimeout(timer);
-          return;
-        }
+        await streamJournals(runInstanceId, (j) => {
+          if (cancelled) return;
+          execQueue.current.push(j);
+          if (!execTimer.current) pumpExecQueue();
+        }, 0, controller.signal);
       } catch {
-        clearTimeout(timer);
-        return;
+        // Stream closed or failed — flush remaining queued events.
+        if (!cancelled && execQueue.current.length > 0 && !execTimer.current) pumpExecQueue();
+      } finally {
+        if (!cancelled) {
+          // Flush anything still queued, then settle the console.
+          const flush = () => {
+            if (execQueue.current.length > 0) {
+              const j = execQueue.current.shift()!;
+              applyExecJournal(j);
+              execTimer.current = window.setTimeout(flush, 380);
+            } else {
+              execTimer.current = null;
+              setRunState((s) => (s ? { ...s, running: false } : s));
+            }
+          };
+          if (!execTimer.current) flush();
+        }
       }
-      timer = setTimeout(tick, 1500);
-    };
-    let timer = setTimeout(tick, 800);
+    })();
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      controller.abort();
+      if (execTimer.current) clearTimeout(execTimer.current);
+      execTimer.current = null;
+      execQueue.current = [];
     };
-  }, [runInstanceId]);
+  }, [runInstanceId, pumpExecQueue, applyExecJournal]);
 
   return (
     <Theme theme={theme}>
@@ -810,14 +858,17 @@ export default function Editor() {
         <Header aria-label="Flenq">
           <SkipToContent />
           <HeaderMenuButton aria-label={paletteCollapsed ? "Expand palette" : "Collapse palette"} onClick={() => setPaletteCollapsed((v) => !v)} isActive={!paletteCollapsed} isCollapsible />
-          <HeaderName href="/" prefix="Miiglu">
+          <HeaderName href="/dashboard" prefix="Miiglu">
             Flenq
           </HeaderName>
           <HeaderNavigation aria-label="Main">
+            <HeaderMenuItem href="/dashboard">
+              Flows
+            </HeaderMenuItem>
             <HeaderMenuItem href="/editor" isCurrentPage>
               Editor
             </HeaderMenuItem>
-            <HeaderMenuItem href="/">Marketplace</HeaderMenuItem>
+            <HeaderMenuItem href="/settings">Settings</HeaderMenuItem>
             <HeaderMenuItem>
               <ComboBox
                 id="flow-list-combobox"
@@ -905,10 +956,12 @@ export default function Editor() {
             <Button kind="ghost" size="sm" renderIcon={Undo} disabled={!canUndo} iconDescription="Undo (Ctrl+Z)" tooltipPosition="bottom" hasIconOnly onClick={undo} />
             <Button kind="ghost" size="sm" renderIcon={Redo} disabled={!canRedo} iconDescription="Redo (Ctrl+Shift+Z)" tooltipPosition="bottom" hasIconOnly onClick={redo} />
             <Button kind="ghost" size="sm" renderIcon={GroupObjects} disabled={!canGroup} iconDescription="Group into block" tooltipPosition="bottom" hasIconOnly onClick={() => setShowGroupModal(true)} />
-            <Button kind="ghost" size="sm" renderIcon={theme === "white" ? Moon : Sun} iconDescription="Toggle theme" tooltipPosition="bottom" hasIconOnly onClick={toggleTheme} />
             <Button kind="tertiary" size="sm" renderIcon={PlayFilled} onClick={handleRun} disabled={editing || rfNodes.length === 0}>
               {runState?.running ? "Running…" : "Run"}
             </Button>
+            {execConsole.length > 0 && (
+              <Button kind="ghost" size="sm" renderIcon={Restart} iconDescription="Reset execution trace" tooltipPosition="bottom" hasIconOnly onClick={resetExecution} />
+            )}
             <Button kind="ghost" size="sm" renderIcon={Play} onClick={handleValidate}>
               Validate
             </Button>
@@ -924,6 +977,10 @@ export default function Editor() {
               {editing ? "Save Function" : "Save"}
             </Button>
           </div>
+          <HeaderGlobalBar>
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            <ProfileMenu />
+          </HeaderGlobalBar>
         </Header>
 
         {/* Content wrapper offset by fixed header (3rem) — toast overlay */}
@@ -972,6 +1029,7 @@ export default function Editor() {
             <FlowCanvas
               nodes={rfNodes}
               edges={rfEdges}
+              edgeExec={edgeExec}
               onNodesChange={setRfNodes}
               onEdgesChange={setRfEdges}
               onSelectionChange={setSelectedId}
@@ -1019,6 +1077,36 @@ export default function Editor() {
               }}
             />
           </div>
+
+          {consoleOpen && (
+            <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-02)", flexShrink: 0, display: "flex", flexDirection: "column", maxHeight: "240px", overflow: "hidden" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.35rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-01)" }}>
+                <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--cds-text-primary)", fontFamily: "Geist" }}>Run Console</span>
+                <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)" }}>{execConsole.length} steps {runInstanceId ? `· ${runInstanceId.slice(0, 8)}` : ""}</span>
+                <div style={{ flex: 1 }} />
+                <button type="button" onClick={() => setConsoleOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--cds-text-secondary)", fontSize: "0.75rem" }}>Close</button>
+              </div>
+              <div style={{ overflowY: "auto", padding: "0.25rem 0" }}>
+                {execConsole.length === 0 && (
+                  <div style={{ padding: "0.75rem 1rem", fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>Waiting for execution events…</div>
+                )}
+                {execConsole.map((j, i) => (
+                  <div key={`${j.id}-${i}`} style={{ display: "flex", gap: "0.5rem", alignItems: "flex-start", padding: "0.3rem 1rem", cursor: "pointer" }} onClick={() => setSelectedId(j.nodeId)}>
+                    <span style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)", width: 42, flexShrink: 0, paddingTop: "0.15rem" }}>
+                      {j.status === "running" ? "⏳" : j.status === "success" ? "✓" : "✕"}
+                    </span>
+                    <span style={{ fontSize: "0.75rem", fontFamily: "Geist", fontWeight: 600, minWidth: 110, flexShrink: 0 }}>{j.nodeId}</span>
+                    <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", minWidth: 46, flexShrink: 0 }}>T{j.turn}</span>
+                    {j.error ? (
+                      <span style={{ fontSize: "0.7rem", color: "var(--cds-support-error)" }}>{j.error}</span>
+                    ) : (
+                      <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{j.outputJson}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", padding: "0.5rem 1rem", fontSize: "0.75rem", color: "var(--cds-text-secondary)", background: "var(--cds-layer-01)", flexShrink: 0, display: "flex", justifyContent: "space-between" }}>
             <span>

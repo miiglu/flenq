@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@carbon/icons-react": "^11.87.0",
+    "@carbon/motion": "^11.51.0",
     "@carbon/react": "^1.115.0",
     "@carbon/styles": "^1.114.0",
     "@flenq/shared": "workspace:^",
