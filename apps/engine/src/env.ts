@@ -19,6 +19,8 @@ import type { StoreReq as DataStoreStoreReq, QueryReq as DataStoreQueryReq } fro
 import type {
   MemoryListEntry,
   MemoryListReq,
+  MemoryMirrorReq,
+  MemoryMirrorResult,
   MemoryRecallReq,
   MemoryRecallResult,
   MemoryRememberReq,
@@ -92,6 +94,7 @@ export interface PollTriggerBinding {
 /** Per-installed-agent durable memory Durable Object (architecture §7.10, spec §3.8). */
 export interface MemoryDoStub {
   remember(req: MemoryRememberReq): Promise<{ id: number; inserted: boolean }>;
+  mirrorTurns(req: MemoryMirrorReq): Promise<MemoryMirrorResult>;
   recall(req: MemoryRecallReq): Promise<MemoryRecallResult>;
   list(req: MemoryListReq): Promise<{ rows: MemoryListEntry[] }>;
   remove(req: MemoryRemoveReq): Promise<{ removed: number }>;

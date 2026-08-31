@@ -165,11 +165,18 @@ describe("DoMemoryStore (our MemoryDO + Vectorize default)", () => {
       hits: [],
     }));
     const remember = vi.fn(async (req: { scope: string; content: string }) => ({ id: 1, inserted: true }));
-    const stub = { recall, remember, list: vi.fn(async () => ({ rows: [] })), remove: vi.fn(async () => ({ removed: 0 })) };
+    const mirrorTurns = vi.fn(async (req: unknown) => ({ queued: 1, totalBuffered: 1 }));
+    const stub = {
+      recall,
+      remember,
+      mirrorTurns,
+      list: vi.fn(async () => ({ rows: [] })),
+      remove: vi.fn(async () => ({ removed: 0 })),
+    };
     const idFromName = vi.fn((name: string) => ({ tag: `id:${name}` }));
     const get = vi.fn(() => stub);
     const binding = { idFromName, get } as unknown as MemoryDoBinding;
-    return { binding, stub, recall, remember, idFromName };
+    return { binding, stub, recall, remember, mirrorTurns, idFromName };
   }
 
   it("keeps the transcript in KV (inherited load/append)", async () => {
@@ -199,6 +206,44 @@ describe("DoMemoryStore (our MemoryDO + Vectorize default)", () => {
     const store = new DoMemoryStore(kv, binding, "agent-123");
     await store.remember("mem:alice", "Alice is vegan.");
     expect(remember).toHaveBeenCalledWith({ agentId: "agent-123", scope: "alice", content: "Alice is vegan." });
+  });
+
+  it("append mirrors turns to the MemoryDO AND keeps the KV transcript", async () => {
+    const kv = fakeKv();
+    const { binding, mirrorTurns, idFromName } = fakeMemoryDo();
+    const store = new DoMemoryStore(kv, binding, "agent-123");
+    const turns = [
+      { role: "user" as const, content: "I prefer tea" },
+      { role: "assistant" as const, content: "noted" },
+    ];
+    await store.append("mem:alice", turns);
+    // exact transcript persists in KV (verbatim source of truth)
+    expect(await store.load("mem:alice")).toEqual(turns);
+    // plus the idle-extraction mirror to the MemoryDO
+    expect(idFromName).toHaveBeenCalledWith("agent-123");
+    expect(mirrorTurns).toHaveBeenCalledWith({
+      agentId: "agent-123",
+      scope: "alice",
+      sessionId: "mem:alice",
+      turns,
+    });
+  });
+
+  it("append mirroring is best-effort when the DO errors (transcript survives)", async () => {
+    const kv = fakeKv();
+    const binding = {
+      idFromName: (name: string) => ({ tag: `id:${name}` }),
+      get: () => ({
+        mirrorTurns: async () => { throw new Error("DO down"); },
+        recall: async () => ({ answer: "", count: 0, hits: [] }),
+        remember: async () => ({ id: 1, inserted: true }),
+      }),
+    } as unknown as MemoryDoBinding;
+    const store = new DoMemoryStore(kv, binding, "agent-123");
+    await expect(
+      store.append("mem:alice", [{ role: "user", content: "hi" }]),
+    ).resolves.toBeUndefined();
+    expect(await store.load("mem:alice")).toEqual([{ role: "user", content: "hi" }]);
   });
 
   it("recall/remember are no-ops and never throw without a binding", async () => {
@@ -250,6 +295,7 @@ function fakeMemoryDoBinding() {
     get: () => ({
       recall: async () => ({ answer: "", count: 0, hits: [] }),
       remember: async () => ({ id: 1, inserted: true }),
+      mirrorTurns: async () => ({ queued: 0, totalBuffered: 0 }),
       list: async () => ({ rows: [] }),
       remove: async () => ({ removed: 0 }),
     }),

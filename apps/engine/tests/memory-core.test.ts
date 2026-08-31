@@ -2,30 +2,47 @@ import { describe, it, expect, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import type { SqlLike } from "../src/adapters/platform-store";
 import {
+  MEMORY_EXTRACT_CHAR_BUDGET,
+  MEMORY_EXTRACT_MAX_ITEMS,
+  buildExtractionPrompt,
   buildRecallAnswer,
   countMemoriesSql,
+  countTurnsSql,
   deleteMemorySql,
+  deleteTurnsSql,
   embedTexts,
   ensureMemorySchemaSql,
   escapeLike,
   hydrateByIdsSql,
   insertMemorySql,
+  insertTurnSql,
   keywordRecallSql,
   listAgentMemoriesSql,
   listMemoriesSql,
+  llmResponseText,
+  parseExtraction,
+  pendingTurnsSql,
   rankRowsById,
   recallRowsToHits,
   semanticRecallSql,
   tokenize,
-  type SemanticIndex,
+  trimTranscript,
   type Embeddings,
+  type MemoryRow,
+  type SemanticIndex,
 } from "../src/adapters/memory-core";
 
-/** Real SQLite (node:sqlite) behind the `SqlLike` surface — same schema/exec path as DO SQLite. */
+/** Real SQLite (node:sqlite) behind the `SqlLike` surface — same schema/exec path as DO SQLite.
+ *  Multi-statement DDL (the schema batch) runs via `db.exec`; row-returning queries go through
+ *  `prepare` (which executes only a single statement) with bound params. */
 function sqliteLike(): SqlLike {
   const db = new DatabaseSync(":memory:");
   return {
     exec(query: string, ...params: unknown[]) {
+      if (params.length === 0 && query.includes(";") && !/^\s*(select|pragma)/i.test(query)) {
+        db.exec(query);
+        return { toArray: () => [] };
+      }
       const stmt = db.prepare(query);
       const rows = stmt.all(...(params as never[]));
       return { toArray: () => rows as Array<Record<string, unknown>> };
@@ -205,9 +222,217 @@ describe("answer formatting", () => {
 
   it("maps rows to hits with optional scores", () => {
     const hits = recallRowsToHits(
-      [{ id: 1, scope: "s", agentId: "a", content: "x", kind: "fact", sessionId: null, createdAt: "", updatedAt: "" }],
+      [mkRow("s", "a", "x")],
       { 1: 0.9 },
     );
     expect(hits).toEqual([{ id: 1, content: "x", score: 0.9 }]);
+  });
+});
+
+function mkRow(scope: string, agentId: string, content: string): MemoryRow {
+  return {
+    id: 1,
+    scope,
+    agentId,
+    content,
+    kind: "fact",
+    sessionId: null,
+    topic: null,
+    supersededAt: null,
+    createdAt: "",
+    updatedAt: "",
+  };
+}
+
+describe("schema v2 (topic/superseded_at + turns buffer, idempotent)", () => {
+  it("adds v2 columns and the turns table; running twice is a no-op", () => {
+    const sql = sqliteLike();
+    ensureMemorySchemaSql(sql);
+    ensureMemorySchemaSql(sql);
+    const cols = sql
+      .exec("SELECT name FROM pragma_table_info('memories')")
+      .toArray()
+      .map((c) => String(c.name));
+    expect(cols).toEqual(expect.arrayContaining(["topic", "superseded_at"]));
+    const tables = sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((r) => String(r.name));
+    expect(tables).toContain("turns");
+  });
+
+  it("upgrades an existing v1 table (missing topic/superseded_at) in place", () => {
+    const db = new DatabaseSync(":memory:");
+    const sql: SqlLike = {
+      exec(query: string, ...params: unknown[]) {
+        if (params.length === 0 && query.includes(";") && !/^\s*(select|pragma)/i.test(query)) {
+          db.exec(query);
+          return { toArray: () => [] };
+        }
+        const stmt = db.prepare(query);
+        const rows = stmt.all(...(params as never[]));
+        return { toArray: () => rows as Array<Record<string, unknown>> };
+      },
+    };
+    db.exec(`CREATE TABLE memories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL, agent_id TEXT NOT NULL, content TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'fact', session_id TEXT,
+      content_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    )`);
+    ensureMemorySchemaSql(sql);
+    const cols = sql.exec("SELECT name FROM pragma_table_info('memories')").toArray().map((c) => String(c.name));
+    expect(cols).toEqual(expect.arrayContaining(["topic", "superseded_at"]));
+    // the pre-existing row survives and is readable
+    db.exec(`INSERT INTO memories (scope, agent_id, content, content_hash, created_at, updated_at) VALUES ('s','a','old','h','2026-01-01','2026-01-01')`);
+    expect(listMemoriesSql(sql, { scope: "s", includeSuperseded: true })).toHaveLength(1);
+  });
+});
+
+describe("turn buffer (mirror → idle extraction)", () => {
+  it("inserts turns content-addressed (idempotent re-mirror)", () => {
+    const sql = sqliteLike();
+    const a = insertTurnSql(sql, { contentHash: "t1", scope: "alice", agentId: "agent-1", role: "user", content: "hi", createdAt: now("01") });
+    const b = insertTurnSql(sql, { contentHash: "t1", scope: "alice", agentId: "agent-1", role: "user", content: "hi", createdAt: now("02") });
+    expect(a.inserted).toBe(true);
+    expect(b.inserted).toBe(false);
+    expect(b.id).toBe(a.id);
+    expect(countTurnsSql(sql)).toBe(1);
+  });
+
+  it("returns un-mined turns oldest-first and deletes processed ones", () => {
+    const sql = sqliteLike();
+    for (let i = 1; i <= 3; i++) {
+      insertTurnSql(sql, { contentHash: `t${i}`, scope: "alice", agentId: "agent-1", role: "user", content: `m${i}`, createdAt: now(String(i)) });
+    }
+    const pending = pendingTurnsSql(sql, { limit: 10 });
+    expect(pending.map((t) => (t as { content: string }).content)).toEqual(["m1", "m2", "m3"]);
+    expect(pending[0].scope).toBe("alice");
+    deleteTurnsSql(sql, { ids: pending.map((t) => t.id) });
+    expect(countTurnsSql(sql)).toBe(0);
+  });
+
+  it("respects the batch limit", () => {
+    const sql = sqliteLike();
+    for (let i = 1; i <= 5; i++) {
+      insertTurnSql(sql, { contentHash: `t${i}`, scope: "s", agentId: "a", role: "user", content: `m${i}`, createdAt: now(String(i)) });
+    }
+    expect(pendingTurnsSql(sql, { limit: 2 })).toHaveLength(2);
+  });
+});
+
+describe("topic supersession (Agent Memory-mirrored)", () => {
+  it("a newer same-topic fact supersedes the older one; latest surfaces, history kept", () => {
+    const sql = sqliteLike();
+    insertMemorySql(sql, { agentId: "a", scope: "alice", content: "Alice prefers tea.", contentHash: "h1", kind: "fact", topic: "drink preference", createdAt: now("01") });
+    insertMemorySql(sql, { agentId: "a", scope: "alice", content: "Alice now prefers oat-milk coffee.", contentHash: "h2", kind: "fact", topic: "drink preference", createdAt: now("02") });
+    // active recall shows only the latest
+    const active = listMemoriesSql(sql, { scope: "alice" });
+    expect(active.map((r) => r.content)).toEqual(["Alice now prefers oat-milk coffee."]);
+    // history is preserved when including superseded
+    const all = listMemoriesSql(sql, { scope: "alice", includeSuperseded: true });
+    expect(all).toHaveLength(2);
+    expect(all.map((r) => r.supersededAt)).toEqual([null, expect.stringMatching(/^2026/)]);
+  });
+
+  it("keyword recall excludes superseded rows", () => {
+    const sql = sqliteLike();
+    insertMemorySql(sql, { agentId: "a", scope: "s", content: "Alice prefers tea.", contentHash: "h1", kind: "fact", topic: "drink", createdAt: now("01") });
+    insertMemorySql(sql, { agentId: "a", scope: "s", content: "Alice prefers coffee.", contentHash: "h2", kind: "fact", topic: "drink", createdAt: now("02") });
+    expect(keywordRecallSql(sql, { scope: "s", terms: ["alice"], limit: 5 }).map((r) => r.content)).toEqual(["Alice prefers coffee."]);
+  });
+
+  it("hydrateByIds excludes superseded rows (orphaned vector matches drop out)", () => {
+    const sql = sqliteLike();
+    const a = insertMemorySql(sql, { agentId: "a", scope: "s", content: "v1", contentHash: "h1", kind: "fact", topic: "t", createdAt: now("01") });
+    insertMemorySql(sql, { agentId: "a", scope: "s", content: "v2", contentHash: "h2", kind: "fact", topic: "t", createdAt: now("02") });
+    expect(hydrateByIdsSql(sql, [a.id])).toHaveLength(0);
+  });
+
+  it("only facts/instructions supersede; events/tasks and different topics are untouched", () => {
+    const sql = sqliteLike();
+    insertMemorySql(sql, { agentId: "a", scope: "s", content: "deployed v1", contentHash: "h1", kind: "event", topic: "deploys", createdAt: now("01") });
+    insertMemorySql(sql, { agentId: "a", scope: "s", content: "deployed v2", contentHash: "h2", kind: "event", topic: "deploys", createdAt: now("02") });
+    insertMemorySql(sql, { agentId: "a", scope: "s", content: "drinks tea", contentHash: "h3", kind: "fact", topic: "drink", createdAt: now("03") });
+    // both events live on; the fact row exists on a different topic
+    expect(keywordRecallSql(sql, { scope: "s", terms: ["deployed"], limit: 5 })).toHaveLength(2);
+    expect(keywordRecallSql(sql, { scope: "s", terms: ["drinks"], limit: 5 })).toHaveLength(1);
+  });
+
+  it("a content-hash dedupe hit does not supersede anything", () => {
+    const sql = sqliteLike();
+    insertMemorySql(sql, { agentId: "a", scope: "s", content: "same", contentHash: "h1", kind: "fact", topic: "t", createdAt: now("01") });
+    insertMemorySql(sql, { agentId: "a", scope: "s", content: "same", contentHash: "h1", kind: "fact", topic: "t", createdAt: now("02") });
+    expect(listMemoriesSql(sql, { scope: "s", includeSuperseded: true })).toHaveLength(1);
+  });
+});
+
+describe("extraction prompt + parser", () => {
+  it("builds a system+user chat prompt with role-labeled transcript", () => {
+    const msgs = buildExtractionPrompt("alice", [
+      { role: "user", content: "I prefer tea", createdAt: "2026-08-31T00:00:01.000Z" },
+      { role: "assistant", content: "noted" },
+    ]);
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0].role).toBe("system");
+    expect(msgs[0].content).toContain("fact");
+    expect(msgs[0].content).toContain("instruction");
+    expect(msgs[0].content).toContain("JSON array");
+    expect(msgs[1].content).toContain(`[2026-08-31T00:00:01.000Z] USER: I prefer tea`);
+    expect(msgs[1].content).toContain(`Memory scope: alice`);
+  });
+
+  it("parses a clean JSON array into typed candidates", () => {
+    const items = parseExtraction(`[{"type":"fact","content":"Alice prefers tea.","topic":"drink preference"},{"type":"event","content":"Deployed v2.","topic":"deploys"}]`);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toEqual({ type: "fact", content: "Alice prefers tea.", topic: "drink preference" });
+    expect(items[1]).toEqual({ type: "event", content: "Deployed v2." });
+  });
+
+  it("tolerates markdown fences and prose around the JSON", () => {
+    const text = 'Sure! Here you go:\n```json\n[{"type":"fact","content":"Likes coffee."}]\n```';
+    expect(parseExtraction(text)).toEqual([{ type: "fact", content: "Likes coffee." }]);
+  });
+
+  it("returns [] for garbage, non-arrays, and empty output", () => {
+    expect(parseExtraction("no json here")).toEqual([]);
+    expect(parseExtraction('{"type":"fact"}')).toEqual([]);
+    expect(parseExtraction("[]")).toEqual([]);
+  });
+
+  it("validates kinds, skips empty content, and dedupes within the batch", () => {
+    const items = parseExtraction(
+      `[{"type":"mystery","content":"anything","topic":"x"},{"type":"","content":""},{"type":"fact","content":"same"},{"type":"fact","content":"same"}]`,
+    );
+    expect(items).toEqual([{ type: "fact", content: "anything", topic: "x" }, { type: "fact", content: "same" }]);
+  });
+
+  it("caps at MEMORY_EXTRACT_MAX_ITEMS", () => {
+    const huge = Array.from({ length: MEMORY_EXTRACT_MAX_ITEMS + 5 }, (_, i) => ({ type: "fact", content: `m${i}` }));
+    expect(parseExtraction(JSON.stringify(huge))).toHaveLength(MEMORY_EXTRACT_MAX_ITEMS);
+  });
+});
+
+describe("extraction helpers (llm text + transcript trim)", () => {
+  it("normalizes Workers AI chat output shapes", () => {
+    expect(llmResponseText({ response: "ok" })).toBe("ok");
+    expect(llmResponseText({ result: { response: "nested" } })).toBe("nested");
+    expect(llmResponseText({ what: 1 })).toBe("");
+    expect(llmResponseText(null)).toBe("");
+  });
+
+  it("keeps the whole transcript within budget as-is", () => {
+    const turns = Array.from({ length: 3 }, (_, i) => ({ role: "user", content: "x".repeat(10) }));
+    expect(trimTranscript(turns, 1000)).toBe(turns);
+  });
+
+  it("trims oldest first below the budget while keeping the latest message", () => {
+    const long = "z".repeat(400);
+    const turns = [
+      { role: "user", content: long },
+      { role: "assistant", content: "short" },
+    ];
+    const out = trimTranscript(turns, 250);
+    expect(out).toHaveLength(1);
+    expect(out[0].content).toBe("short");
+    // default budget is exported
+    expect(MEMORY_EXTRACT_CHAR_BUDGET).toBeGreaterThan(0);
   });
 });

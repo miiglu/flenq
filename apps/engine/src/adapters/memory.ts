@@ -143,6 +143,25 @@ export class DoMemoryStore extends AgentMemoryStore {
       // best-effort
     }
   }
+
+  /** Mirror appended turns into the MemoryDO idle-extraction buffer as well as
+   *  the KV transcript (which stays the verbatim source of truth). Tool turns
+   *  are dropped by the DO. Best-effort — a DO hiccup never breaks the run. */
+  override async append(key: string, turns: MemoryTurn[]): Promise<void> {
+    await super.append(key, turns);
+    if (!this.memoryDo || !turns.length) return;
+    try {
+      const stub = this.memoryDo.get(this.memoryDo.idFromName(this.instanceId()));
+      await stub.mirrorTurns({
+        agentId: this.instanceId(),
+        scope: this.scopeOf(key),
+        sessionId: key,
+        turns,
+      });
+    } catch {
+      // best-effort
+    }
+  }
 }
 
 /** Factory used by `workflow.ts`. Cascade: MEMORY (managed) → MEMORY_DO (ours) → KV-only. */
