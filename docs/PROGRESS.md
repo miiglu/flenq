@@ -73,17 +73,22 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 - **`INBOUND_EVENT_TYPE` moved** to `apps/engine/src/inbound.ts` (re-exported from `workflow.ts`).
 - Enables the local loop **create → turn 1 → park → `POST /events` → consumer → resume → journals**.
 
-### Data change trigger 🟡 (surface + poll listener done, wiring still open)
+### Data change trigger 🟢 (surface + listener + wiring done)
 - **`trigger_data_change`** (Triggers) — fires when selected data changes; no input port.
 - Settings: **Connection** (BYOD), **Table**, **Watch mode** (`platform` managed /
   `poll` interval / `webhook` push, default `platform`), **Check every** seconds shown only
   in Poll mode (conditional field in the inspector). **Row change** selector (Any/Added/
   Changed/Removed; `Removed` marked webhook/platform-only in the inspector).
 - Palette + canvas icon (`DataTable`, teal); jargon-free `notice` explainer.
-- **Poll listener built** — per-trigger `PollTrigger` DO (`apps/engine/src/durable/poll-trigger.ts`):
+- **Listener built** — per-trigger `PollTrigger` DO (`apps/engine/src/durable/poll-trigger.ts`):
   cursor + alarm co-located, `POST/DELETE /poll-triggers` control routes, pure testable core in
   `poll-core.ts` (param-SQL watermark delta), enqueues `data_change` events onto the queue.
-  Still open: trigger→instance wiring, platform write-events, webhook ingestion (see §5).
+- **Trigger→instance wiring + ingestion built (2026-09-01)** — `POST /instances` provisions
+  each trigger's machinery from a shared graph scan (`@flenq/shared` `collectTriggerWiring`):
+  PollTrigger DOs (poll), DataStore DO watches (platform), public `POST /webhooks/{path}`
+  routes (webhook, registered by the API), and `SchedulerTrigger` DOs for `trigger_scheduler`
+  (cron / fireAt alarm fire path). Remaining: **teardown on instance delete** + webhook
+  secrets (see docs/events-and-wait-v1.md §8).
 
 ---
 
@@ -274,13 +279,14 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   `{ name, subFlow }` and runs the saved sub-flow via `callFlow`, feeding `r.all` back as the tool
   observation; built-in block tools still route through `toolRunner`. `toolRunner`/callable dispatch
   unified in `executors/agent.ts` (`resolveToolMap`). Distinct from the wired custom block.
-- 🟡 **`trigger_data_change` block** — **surface done**: connection, table, **Watch mode**
+- ✅ **`trigger_data_change` block** — **surface done**: connection, table, **Watch mode**
   (platform/poll/webhook), **Row change** (any/insert/update/delete), Poll-only interval;
-  `DataTable` icon. **Poll listener built**: per-trigger `PollTrigger` DO (cursor + alarm
+  `DataTable` icon. **Listener built**: per-trigger `PollTrigger` DO (cursor + alarm
   co-located; `POST/DELETE /poll-triggers`; pure, testable core in `poll-core.ts`; param-SQL
-  watermark delta; enqueues `data_change` events). **Still open**: trigger→instance wiring
-  (who provisions a trigger's DO + flow instance), platform write-events, webhook ingestion.
-  (`docs/events-and-wait-v1.md` §7).
+  watermark delta; enqueues `data_change` events). **Wiring + ingestion built (2026-09-01)**:
+  `POST /instances` provisions PollTrigger DOs / DataStore watches / webhook routes /
+  SchedulerTrigger DOs from the shared graph scan; remaining gaps are teardown-on-delete +
+  webhook secrets. (`docs/events-and-wait-v1.md` §7/§8).
 - ⬜ **AI-assisted builder** (prompt → streamed flow onto canvas) — design agreed, not built.
 - ⬜ **Official Carbon theming migration** (currently `theme === "white" ? Moon : Sun`).
 

@@ -1,7 +1,9 @@
 import { eq } from "drizzle-orm";
+import { FlowGraph, collectTriggerWiring } from "@flenq/shared";
 import { agents } from "../../db/schema";
 import type { ApiDb } from "../../db/client";
 import * as repo from "./instance.repo";
+import * as webhookRepo from "../webhooks/webhook.repo";
 import { HttpError } from "../../lib/errors";
 import type { AuthUser } from "../../middleware/auth";
 import { hasPermission } from "../../rbac/roles";
@@ -48,6 +50,26 @@ export async function createInstanceService(
   } catch (e) {
     if (e instanceof HttpError) throw e;
     throw new HttpError(502, `Engine unreachable: ${String(e)}`);
+  }
+
+  // Trigger → instance wiring (webhook half): register the public webhook routes
+  // declared by trigger blocks before returning so the surface is live the moment
+  // the instance exists. Poll/platform provisioning is engine-owned (it holds the
+  // POLL_TRIGGER + DATA_STORE bindings). Duplicate paths re-point to the latest
+  // instance (last create wins — v1).
+  const parsed = FlowGraph.safeParse(graph);
+  if (parsed.success) {
+    const wiring = collectTriggerWiring(parsed.data, { instanceId, agentId: input.agentId, ownerId: user.id });
+    for (const route of wiring.webhooks) {
+      await webhookRepo.upsertRoute(db, {
+        path: route.path,
+        ownerId: user.id,
+        agentId: input.agentId,
+        instanceId,
+        eventType: route.eventType,
+        tableName: route.table ?? null,
+      });
+    }
   }
 
   return row;

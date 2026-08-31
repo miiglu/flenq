@@ -15,6 +15,13 @@
       "when": 1788023307028,
       "tag": "0001_shallow_justice",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1788150693795,
+      "tag": "0002_sloppy_tomas",
+      "breakpoints": true
     }
   ]
 }

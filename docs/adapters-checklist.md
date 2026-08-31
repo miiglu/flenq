@@ -122,8 +122,11 @@ the future managed swap behind the same interface.
 ## 4. Related runtime gaps (same phase, not strictly "adapters")
 These are needed to actually *run* a saved flow end-to-end; listed so the phase is complete.
 
-- [ ] **Trigger → instance wiring**: `trigger_*` nodes should call
-      `env.WORKFLOWS.create({ params: { agentId, graph, instanceId } })` (currently passthrough).
+- [x] **Trigger → instance wiring**: `POST /instances` (engine) provisions each trigger's
+      machinery from the shared `collectTriggerWiring(graph, ctx)` scan — PollTrigger DOs
+      (poll), DataStore DO watches (platform), SchedulerTrigger DOs (scheduler), and the API's
+      public `POST /webhooks/{path}` routes (webhook). Remaining: teardown on instance delete +
+      webhook secrets. (`docs/events-and-wait-v1.md` §8.)
 - [x] **`callFlow` seam** (custom block wired + agent callable) — shared by `customExecutor`
       and `toolRunner`. **Built**: `callFlowImpl` + `CallFlow*` types in
       `packages/engine/src/interpreter.ts`; sub-flow inputs via `{{ globals._input.* }}`
@@ -131,7 +134,9 @@ These are needed to actually *run* a saved flow end-to-end; listed so the phase 
       The two surfaces (`customExecutor`, `toolRunner`→callable) are still to be wired on top. (Spec §3.2.)
 - [ ] **`code` block / agent code-mode** sandbox — `@cloudflare/codemode` `DynamicWorkerExecutor`
       (network-blocked, 30s). (Architecture §7.8.1.)
-- [ ] **`trigger_data_change`** block (webhook / poll+watermark / platform-native). (Spec §3.6.)
+- [x] **`trigger_data_change`** block (webhook / poll+watermark / platform-native). (Spec §3.6.) —
+      listener (PollTrigger DO) + instance wiring + webhook/platform/scheduler ingestion built;
+      teardown + webhook secrets remain.
 - [x] **Custom block type** (`custom` node) — `customExecutor` runs a saved sub-flow via `callFlow`;
       registered in `buildRegistry`. Engine path done; editor needs the palette entry + `BlockType`
       declaration. Separate from callables. (`packages/engine/src/executors/custom.ts`.)

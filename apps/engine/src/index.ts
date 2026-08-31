@@ -10,6 +10,7 @@ export { AgentWorkflow } from "./workflow";
 export { ChatSession } from "./durable/chat-session";
 export { DataStore } from "./durable/data-store";
 export { PollTrigger } from "./durable/poll-trigger";
+export { SchedulerTrigger } from "./durable/schedule-trigger";
 export { MemoryDO } from "./durable/memory-do";
 
 export default {

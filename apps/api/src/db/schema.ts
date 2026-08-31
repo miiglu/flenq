@@ -238,6 +238,23 @@ export const triggerState = sqliteTable(
   (t) => [primaryKey({ columns: [t.ownerId, t.triggerKey] })],
 );
 
+// ── Public webhook ingestion routes (trigger_http_webhook + data_change "Webhook" watch).
+//    Path is the public key (`POST /webhooks/{path}`); registration happens on
+//    instance create (docs/events-and-wait-v1.md §7). Last create re-points a taken path. ──
+export const webhookRoutes = sqliteTable(
+  "webhook_routes",
+  {
+    path: text("path").primaryKey(),
+    ownerId: text("owner_id").notNull().references(() => users.id),
+    agentId: text("agent_id").notNull(),
+    instanceId: text("instance_id").notNull(),
+    eventType: text("event_type", { enum: ["webhook", "data_change"] }).notNull().default("webhook"),
+    tableName: text("table_name"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_webhook_routes_instance").on(t.instanceId)],
+);
+
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type Agent = typeof agents.$inferSelect;
@@ -249,3 +266,4 @@ export type Connection = typeof connections.$inferSelect;
 export type Secret = typeof secrets.$inferSelect;
 export type StoreUsage = typeof storeUsage.$inferSelect;
 export type TriggerState = typeof triggerState.$inferSelect;
+export type WebhookRoute = typeof webhookRoutes.$inferSelect;

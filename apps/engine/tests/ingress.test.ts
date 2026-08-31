@@ -3,6 +3,9 @@ import { InboundEvent } from "@flenq/shared";
 import { chatMessageToEvent } from "../src/durable/chat-inbound";
 import { handleFetch, queueMessages } from "../src/handlers";
 import { INBOUND_EVENT_TYPE } from "../src/inbound";
+import type { PollConfig } from "../src/poll/poll-core";
+import type { SchedulerTriggerConfig } from "../src/schedule/schedule-core";
+import type { DataWatch } from "../src/adapters/platform-store";
 import type { Env } from "../src/env";
 
 /** Minimal Map-backed KV stand-in for session state. */
@@ -33,6 +36,7 @@ function makeEnv(overrides: Record<string, unknown> = {}) {
     },
     SESSION_STATE: new MapKv(),
     AGENT_WORKFLOW: {
+      create: vi.fn(async () => undefined),
       get: (instanceId: string) => ({
         sendEvent: vi.fn(async (resume: unknown) => {
           resumes.push({ instanceId: String(instanceId), resume });
@@ -182,6 +186,171 @@ describe("/chat/<sessionId> proxy (engine → ChatSession DO)", () => {
     const { env } = makeEnv({ CHAT_SESSION: undefined });
     const res = await handleFetch(new Request("http://engine/chat/sess-1", { method: "POST", body: "{}" }), env);
     expect(res.status).toBe(501);
+  });
+});
+
+describe("POST /instances (trigger → instance wiring)", () => {
+  /** Fresh provisioning spies for the poll + platform bindings. */
+  function triggerEnv() {
+    const provisions: PollConfig[] = [];
+    const watches: DataWatch[] = [];
+    const schedules: SchedulerTriggerConfig[] = [];
+    const createFn = vi.fn(async () => undefined);
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: () => ({ sendEvent: vi.fn(async () => undefined) }),
+      },
+      POLL_TRIGGER: {
+        idFromName: (name: string) => ({ tag: `poll:${name}` }),
+        get: () => ({
+          provision: vi.fn(async (cfg: PollConfig) => void provisions.push(cfg)),
+        }),
+      },
+      SCHEDULER_TRIGGER: {
+        idFromName: (name: string) => ({ tag: `sched:${name}` }),
+        get: () => ({
+          provision: vi.fn(async (cfg: SchedulerTriggerConfig) => void schedules.push(cfg)),
+        }),
+      },
+      DATA_STORE: {
+        idFromName: (name: string) => ({ tag: `ds:${name}` }),
+        get: () => ({
+          addWatch: vi.fn(async (w: DataWatch) => void watches.push(w)),
+        }),
+      },
+    });
+    return { env: env.env, provisions, watches, schedules, createFn };
+  }
+
+  const body = {
+    agentId: "agent-1",
+    instanceId: "inst-1",
+    ownerId: "owner-1",
+  };
+
+  it("provisions a PollTrigger DO for data_change poll mode", async () => {
+    const { env, provisions, watches } = triggerEnv();
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({
+          ...body,
+          graph: {
+            nodes: [
+              { id: "w", type: "trigger_data_change", position: { x: 0, y: 0 }, config: { connection: "pg", table: "users", watchMode: "poll", pollInterval: 30, changeType: "insert" } },
+              { id: "run", type: "passthrough", position: { x: 0, y: 0 }, config: {} },
+            ],
+            edges: [],
+          },
+        }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(201);
+    expect(provisions).toHaveLength(1);
+    expect(provisions[0]).toMatchObject({
+      id: "inst-1:w",
+      ownerId: "owner-1",
+      connection: "pg",
+      table: "users",
+      intervalSeconds: 30,
+      changeType: "insert",
+      instanceId: "inst-1",
+    });
+    expect(watches).toHaveLength(0);
+  });
+
+  it("registers platform watches for data_change platform mode (aggregates per owner)", async () => {
+    const { env, provisions, watches } = triggerEnv();
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({
+          ...body,
+          graph: {
+            nodes: [
+              { id: "a", type: "trigger_data_change", position: { x: 0, y: 0 }, config: { table: "leads" } },
+              { id: "b", type: "trigger_data_change", position: { x: 0, y: 0 }, config: { connection: "platform", table: "orders", watchMode: "platform", changeType: "insert" } },
+            ],
+            edges: [],
+          },
+        }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(201);
+    expect(watches).toHaveLength(2);
+    expect(watches[0]).toMatchObject({ tableName: "leads", instanceId: "inst-1", changeType: "any" });
+    expect(watches[1]).toMatchObject({ tableName: "orders", changeType: "insert" });
+    expect(provisions).toHaveLength(0);
+  });
+
+  it("creates the instance without provisioning for webhook/plain flows (API owns webhooks)", async () => {
+    const { env, provisions, watches, createFn } = triggerEnv();
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({
+          ...body,
+          graph: {
+            nodes: [{ id: "h", type: "trigger_http_webhook", position: { x: 0, y: 0 }, config: { path: "/hook" } }],
+            edges: [],
+          },
+        }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(201);
+    expect(createFn).toHaveBeenCalledTimes(1);
+    expect(provisions).toHaveLength(0);
+    expect(watches).toHaveLength(0);
+  });
+
+  it("provisions a SchedulerTrigger DO for trigger_scheduler (cron + fireAt)", async () => {
+    const { env, provisions, watches, schedules } = triggerEnv();
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({
+          ...body,
+          graph: {
+            nodes: [
+              { id: "s1", type: "trigger_scheduler", position: { x: 0, y: 0 }, config: { mode: "cron", cron: "0 9 * * *" } },
+              { id: "s2", type: "trigger_scheduler", position: { x: 0, y: 0 }, config: { mode: "fireAt", fireAt: 1778_000_000_000, timezone: "America/New_York" } },
+            ],
+            edges: [],
+          },
+        }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(201);
+    expect(schedules).toHaveLength(2);
+    expect(schedules[0]).toMatchObject({
+      triggerKey: "inst-1:s1",
+      instanceId: "inst-1",
+      mode: "cron",
+      cron: "0 9 * * *",
+    });
+    expect(schedules[1]).toMatchObject({ triggerKey: "inst-1:s2", mode: "fireAt", fireAt: 1778_000_000_000 });
+    expect(provisions).toHaveLength(0);
+    expect(watches).toHaveLength(0);
+  });
+
+  it("tolerates a malformed graph (no trigger wiring, instance still created)", async () => {
+    const { env, provisions, watches, createFn } = triggerEnv();
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({ ...body, graph: { not: "a flow graph" } }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(201);
+    expect(createFn).toHaveBeenCalledTimes(1);
+    expect(provisions).toHaveLength(0);
+    expect(watches).toHaveLength(0);
   });
 });
 

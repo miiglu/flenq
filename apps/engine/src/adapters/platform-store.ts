@@ -36,6 +36,48 @@ export interface QueryReq {
 export type StoreResult = { id?: string; affected?: number };
 export type QueryResult = { rows: unknown[] };
 
+/** A platform data watch: when `tableName` changes for the owner, wake `instanceId`
+ *  (docs/events-and-wait-v1.md §7 — trigger_data_change "Platform (managed)" mode).
+ *  `changeType "any"` fires on insert/update/delete; specific types filter. */
+export interface DataWatch {
+  tableName: string;
+  instanceId: string;
+  changeType: "any" | "insert" | "update" | "delete";
+}
+
+/** A `data_change` InboundEvent to emit for one watched instance. */
+export interface WatchEvent {
+  instanceId: string;
+  payload: Record<string, unknown>;
+}
+
+/** Pure: which watched instances should hear about a successful store operation?
+ *  Mirrors the PollTrigger event payload shape ({table, connection, kind, count, row, rows}). */
+export function planWatchEvents(
+  watches: DataWatch[],
+  tableName: string,
+  operation: "insert" | "update" | "delete",
+  row: Record<string, unknown> | null,
+): WatchEvent[] {
+  const events: WatchEvent[] = [];
+  for (const watch of watches) {
+    if (watch.tableName !== tableName) continue;
+    if (watch.changeType !== "any" && watch.changeType !== operation) continue;
+    events.push({
+      instanceId: watch.instanceId,
+      payload: {
+        table: tableName,
+        connection: "platform",
+        kind: operation,
+        count: 1,
+        row,
+        rows: row ? [row] : [],
+      },
+    });
+  }
+  return events;
+}
+
 function byteLength(s: string): number {
   return new TextEncoder().encode(s).byteLength;
 }

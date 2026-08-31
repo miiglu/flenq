@@ -27,3 +27,48 @@ describe("buildPlatformWhere (platform SQL builder)", () => {
     expect(() => buildPlatformWhere("o", "t", "[1,2]")).toThrow(/must be an object/);
   });
 });
+
+import { planWatchEvents } from "../src/adapters/platform-store";
+
+describe("planWatchEvents (platform data_change firing)", () => {
+  const watches = [
+    { tableName: "users", instanceId: "inst-1", changeType: "any" as const },
+    { tableName: "users", instanceId: "inst-2", changeType: "insert" as const },
+    { tableName: "orders", instanceId: "inst-3", changeType: "any" as const },
+    { tableName: "teams", instanceId: "inst-4", changeType: "update" as const },
+    { tableName: "teams", instanceId: "inst-5", changeType: "delete" as const },
+  ];
+
+  it("fires 'any' watchers on insert/update/delete, in the PollTrigger payload shape", () => {
+    const events = planWatchEvents(watches, "users", "insert", { email: "a@b.c" });
+    expect(events).toHaveLength(2);
+    expect(events.map((e) => e.instanceId).sort()).toEqual(["inst-1", "inst-2"]);
+    expect(events[0].payload).toMatchObject({
+      table: "users",
+      connection: "platform",
+      kind: "insert",
+      count: 1,
+      row: { email: "a@b.c" },
+      rows: [{ email: "a@b.c" }],
+    });
+  });
+
+  it("respects typed change interest (delete only matches 'any' + 'delete')", () => {
+    const events = planWatchEvents(watches, "teams", "delete", null);
+    expect(events.map((e) => e.instanceId)).toEqual(["inst-5"]);
+  });
+
+  it("matches specific operation watchers", () => {
+    const events = planWatchEvents(watches, "teams", "update", { id: 2 });
+    expect(events.map((e) => e.instanceId)).toEqual(["inst-4"]);
+  });
+
+  it("no watchers for an unwatched table", () => {
+    expect(planWatchEvents(watches, "ghost", "insert", {})).toEqual([]);
+  });
+
+  it("delete events carry a null row", () => {
+    const events = planWatchEvents([{ tableName: "users", instanceId: "i", changeType: "any" }], "users", "delete", null);
+    expect(events[0].payload).toMatchObject({ kind: "delete", row: null, rows: [] });
+  });
+});

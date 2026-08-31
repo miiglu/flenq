@@ -15,6 +15,7 @@ import { InboundEvent } from "@flenq/shared";
 import { INBOUND_EVENT_TYPE } from "./inbound";
 import type { AgentParams } from "./params";
 import type { PollConfig } from "./poll/poll-core";
+import { provisionTriggers } from "./triggers";
 import type { Env } from "./env";
 
 const EVENT_TYPES: Array<InboundEvent["type"]> = ["message", "webhook", "cron", "approval", "data_change"];
@@ -71,6 +72,18 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
         initialInput: body.initialInput,
       },
     });
+    // Trigger → instance wiring: provision PollTrigger DOs + platform data
+    // watches declared by trigger blocks in the graph (docs/events-and-wait-v1.md §7).
+    // Webhook routes are registered on the API's public surface from the same
+    // scan helper; cron ingestion is a documented gap. Wiring is skipped without
+    // an owner — BYOD/poll scoping and platform watch placement are owner-bound.
+    if (body.ownerId) {
+      await provisionTriggers(body.graph, env, {
+        instanceId: body.instanceId,
+        agentId: body.agentId,
+        ownerId: body.ownerId,
+      });
+    }
     return new Response(JSON.stringify({ ok: true, instanceId: body.instanceId }), { status: 201 });
   }
 

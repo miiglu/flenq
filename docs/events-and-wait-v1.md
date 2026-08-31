@@ -77,13 +77,13 @@ sendEvent(flenq_inbound) → the right parked instance wakes → turn
 - **Only chat is designed as a source today — and even that producer is not wired in the
   repo yet** (`INBOUND_QUEUE` is bound; nothing enqueues). The consumer is built and
   idle-waiting. `ChatSession` DO is outbound-only (reply broadcast + history).
-- **Triggers (webhook / cron / data-change) have blocks + engine passthrough but NO
-  runtime ingestion:** no webhook route, no `scheduled()` cron handler, no poll provider.
-  `apps/api`'s only webhook is payments. Missing item (adapter-checklist §4):
-  **trigger → instance wiring** (`trigger_*` → `env.WORKFLOWS.create` / resume).
+- **Triggers (webhook / data-change / scheduler) have blocks + engine passthrough + runtime
+  ingestion (built 2026-09-01):** trigger→instance wiring + webhook ingestion + the
+  `SchedulerTrigger` DO fire path.
 - **Verified:** cron *capability* is built (cron math, `SchedulerAdapter`,
-  `scheduleNextFire`, tests) and the `trigger_state` cursor table exists — but the
-  `PollTrigger` DO it references does **not** exist. Webhook *block* exists; ingestion doesn't.
+  `scheduleNextFire`, tests), the `trigger_state` cursor table exists, and the
+  `PollTrigger` / `SchedulerTrigger` DOs were built with the wiring below. Webhook *block* has
+  ingestion via `POST /webhooks/{path}`.
 
 ## 5. v1 scope — in and out
 
@@ -132,9 +132,9 @@ Documented plan (`architecture.md` §7.7):
   poll = postgres/mysql BYOD only (platform/rest → use other watch modes); deletes can't be
   watermark-detected (webhook/platform cover those); watermark column defaults `id` (config
   allows override).
-- **Sequence (agreed):** block inspector → DO migration discussion → listener. **Still open:**
-  the trigger→instance wiring — who provisions the DO (and the flow instance it wakes) when an
-  agent flow starts with a trigger block; also platform write-events + webhook ingestion.
+- **Sequence (agreed):** block inspector → DO migration discussion → listener. **Wiring
+  (built 2026-09-01):** the trigger→instance wiring + webhook ingestion that provisions
+  the DO (and the flow instance it wakes) when an agent flow starts with a trigger block.
 - **Decision (DO migration, settled 2026-08-31):** poll + watermark uses a **per-trigger
   `PollTrigger` Durable Object** — each DO owns its cursor (its own storage) AND its alarm
   (its own schedule; DO alarms have no Cron-granularity cap, so arbitrary `pollInterval`s are
@@ -146,7 +146,49 @@ Documented plan (`architecture.md` §7.7):
   + two-system consistency). Platform path unaffected — `DataStoreDO` already fires write-events
   to the queue.
 
-## 8. Copy decisions
+## 8. Trigger → instance wiring + ingestion (built 2026-09-01)
+
+See `apps/engine/src/triggers.ts`, `packages/shared/src/flow/triggers.ts`, the engine
+`POST /instances` handler, the API `modules/webhooks`, and `apps/engine/src/durable/data-store.ts`.
+`collectTriggerWiring(graph, ctx)` is the single scan both workers use.
+
+- **`POST /instances` (engine)** creates the Workflow instance, then scans the graph and
+  provisions the engine-owned machinery:
+  - **data_change + Poll** → one `PollTrigger` DO per trigger
+    (`idFromName(instanceId:nodeId)`), config straight from the block (connection, table,
+    watermark, interval, changeType).
+  - **data_change + Platform** → registers a **data watch** on the owner's `DataStore` DO
+    (`addWatch`). After a successful insert/update/delete of a watched table the DO enqueues a
+    `data_change` event (`planWatchEvents` decides matches: `any` fires for every op, specific
+    types filter). Watch firing is best-effort — a queue failure never breaks the store write.
+- **Webhook ingestion (API, public)** — `POST /webhooks/{path}`, no auth: looks up the
+  `webhook_routes` table (registered at instance-create from the same graph scan), builds an
+  InboundEvent (`webhook` for `trigger_http_webhook`; normalized `data_change` for that watch
+  mode — table/connection/kind/row/rows), forwards to engine `POST /events`. Unknown paths 404.
+  Duplicate paths re-point to the latest instance (last create wins — v1). A shared secret
+  (`x-flenq-signature`), respond-immediately semantics, and a teardown path on instance delete
+  are future work.
+- **`trigger_scheduler` → per-trigger `SchedulerTrigger` DO** (same pattern as poll): the
+  block's cron expression or one-shot `fireAt` is armed as the DO's own alarm at the exact
+  next-fire instant (`scheduleNextFire`/`cronNextFire` provide the math). On alarm it enqueues
+  a `cron` InboundEvent — `{scheduleId, mode, fireAt, cron}` — waking the parked instance,
+  then re-arms for the following occurrence (cron) or deactivates (fireAt). A schedule that
+  can never fire again (past fireAt / invalid cron) is left dormant, never hammered. Queue
+  failure still advances the schedule rather than stranding the alarm chain.
+- **Instance creation order:** DB row → engine /instances (Workflow + poll/platform/scheduler
+  wiring) → webhook route registration (only after engine success, so no orphaned routes).
+- **Remaining gap:** trigger **teardown on instance delete** (no `dispose()` call path yet —
+  PollTrigger / SchedulerTrigger / DataStore watches / webhook routes all live until
+  re-provisioned or deployment reset) and **webhook secrets** (`x-flenq-signature`
+  verification). Both are planned before the trigger family ships to production customers.
+- **`postgres-house-webhook` parser quirk:** the engine's BYOD pg bridge is end-to-end
+  transactional (BEGIN … COMMIT in the same VARCHAR input string). Later SQL segments
+  re-declare labels, so a parser that inlines the whole multi-statement input (e.g. some
+  Postgres raw-connection panel configs) can't simply cursor-walk — the SQL must be re-scanned
+  per segment. This is why the engine bridge marks its segments with a label prefix and ships
+  them as separate inputs.
+
+## 9. Copy decisions
 
 - User-facing inspector copy is **plain-language, jargon-free** (no `{{ }}` syntax, no
   "inbound event", no "payload" as a term — "extra data"). A test pins this.

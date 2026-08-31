@@ -12,6 +12,13 @@ const repo = vi.hoisted(() => ({
 
 vi.mock("../src/modules/instances/instance.repo", () => repo);
 
+const webhookRepo = vi.hoisted(() => ({
+  getRouteByPath: vi.fn(),
+  upsertRoute: vi.fn(),
+}));
+
+vi.mock("../src/modules/webhooks/webhook.repo", () => webhookRepo);
+
 const instance = { id: "i1", agentId: "a1", ownerId: "u1", active: true, createdAt: "", updatedAt: "" };
 const agent = { id: "a1", ownerId: "u1", name: "x", flowGraph: { nodes: [] }, createdAt: "", updatedAt: "" };
 
@@ -28,6 +35,7 @@ function fakeEnv(fetchImpl: (req: Request) => Promise<Response>): Env {
 describe("instance.service", () => {
   beforeEach(() => {
     for (const k of Object.keys(repo)) (repo as any)[k].mockReset();
+    for (const k of Object.keys(webhookRepo)) (webhookRepo as any)[k].mockReset();
   });
 
   it("createInstance throws 404 if agent not found", async () => {
@@ -43,6 +51,35 @@ describe("instance.service", () => {
     expect(res.id).toBe("i1");
     expect(repo.createInstance).toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("registers webhook routes declared by trigger blocks after engine success", async () => {
+    repo.createInstance.mockResolvedValue(instance);
+    const agentWithHook = {
+      ...agent,
+      flowGraph: {
+        nodes: [{ id: "h", type: "trigger_http_webhook", position: { x: 0, y: 0 }, config: { path: "/hook" } }],
+        edges: [],
+      },
+    };
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    await service.createInstanceService(fakeDb([agentWithHook]), fakeEnv(fetchMock), { id: "u1", role: "user" }, { agentId: "a1" });
+    expect(webhookRepo.upsertRoute).toHaveBeenCalledTimes(1);
+    const call = webhookRepo.upsertRoute.mock.calls[0][1];
+    expect(call).toMatchObject({
+      path: "hook",
+      ownerId: "u1",
+      agentId: "a1",
+      eventType: "webhook",
+    });
+    expect(typeof call.instanceId).toBe("string");
+  });
+
+  it("registers nothing when the graph has no webhook triggers", async () => {
+    repo.createInstance.mockResolvedValue(instance);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    await service.createInstanceService(fakeDb([agent]), fakeEnv(fetchMock), { id: "u1", role: "user" }, { agentId: "a1" });
+    expect(webhookRepo.upsertRoute).not.toHaveBeenCalled();
   });
 
   it("createInstance throws 502 when engine responds non-OK", async () => {

@@ -1,0 +1,97 @@
+import { Hono } from "hono";
+import type { Env } from "../../env";
+import { createApiDb } from "../../db/client";
+import { getRouteByPath } from "./webhook.repo";
+
+/**
+ * Public webhook ingestion (docs/events-and-wait-v1.md §7). The webhook trigger
+ * (`trigger_http_webhook`) and the data_change "Webhook" watch surface here:
+ * `POST /webhooks/{path}` maps a public request to the parked Workflow instance
+ * registered at instance-create time and forwards it to the engine's `/events`
+ * inlet as an InboundEvent (webhook | data_change).
+ *
+ * Deliberately unauthenticated — webhook requests come from external systems
+ * with no user headers. A route only exists if an authenticated install created
+ * it; unknown paths 404.
+ */
+export const webhookRoute = new Hono<{ Bindings: Env }>();
+
+const SAFE_HEADERS = ["host", "content-type", "user-agent", "x-flenq-signature"];
+
+function pickHeaders(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of SAFE_HEADERS) {
+    const value = headers.get(name);
+    if (value) out[name] = value;
+  }
+  return out;
+}
+
+webhookRoute.post("/:path", async (c) => {
+  const path = decodeURIComponent(c.req.param("path"));
+  const db = createApiDb(c.env.DB);
+  const route = await getRouteByPath(db, path);
+  if (!route) return c.json({ error: "Not found" }, 404);
+
+  const contentType = c.req.header("content-type") ?? "";
+  const raw = await c.req.text();
+
+  const params = new URL(c.req.url).searchParams;
+  const query: Record<string, string> = {};
+  params.forEach((value, key) => {
+    query[key] = value;
+  });
+
+  const payload: Record<string, unknown> = {
+    method: c.req.method,
+    path: `/${path}`,
+    query,
+    headers: pickHeaders(c.req.raw.headers),
+  };
+  if (raw) {
+    if (contentType.includes("application/json")) {
+      try {
+        payload.body = JSON.parse(raw);
+      } catch {
+        payload.body = raw; // keep raw text on malformed JSON
+      }
+    } else {
+      payload.body = raw;
+    }
+  }
+
+  // data_change routes normalize the posted payload into the data_change shape
+  // ({table, connection, kind, row, rows}) the trigger block outputs.
+  if (route.eventType === "data_change") {
+    const body = payload.body as Record<string, unknown> | undefined;
+    payload.table = route.tableName ?? payload.table ?? undefined;
+    payload.connection = "webhook";
+    payload.kind = (body?.kind as string) ?? "any";
+    if (body?.row) {
+      payload.row = body.row;
+      payload.rows = body.rows ?? [body.row];
+    } else if (Array.isArray(body?.rows)) {
+      payload.rows = body.rows;
+    }
+  }
+
+  const event = {
+    event_id: crypto.randomUUID(),
+    instance_id: route.instanceId,
+    type: route.eventType,
+    channel: "webhook",
+    payload,
+    timestamp: new Date().toISOString(),
+  };
+
+  const res = await c.env.ENGINE.fetch("https://engine/events", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(event),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    return c.json({ error: `engine: ${res.status} ${text}` }, 502);
+  }
+  return c.json({ ok: true, event_id: event.event_id, instance_id: route.instanceId }, 202);
+});

@@ -15,6 +15,7 @@
 import type { Fetcher, DurableObjectId } from "@cloudflare/workers-types";
 import type { AgentParams } from "./params";
 import type { PollConfig } from "./poll/poll-core";
+import type { SchedulerTriggerConfig } from "./schedule/schedule-core";
 import type { StoreReq as DataStoreStoreReq, QueryReq as DataStoreQueryReq } from "./adapters/platform-store";
 import type {
   MemoryListEntry,
@@ -26,6 +27,7 @@ import type {
   MemoryRememberReq,
   MemoryRemoveReq,
 } from "./adapters/memory-core";
+import type { DataWatch } from "./adapters/platform-store";
 
 /**
  * Cloudflare Agent Memory binding (managed, semantic memory). Private beta: the
@@ -75,6 +77,8 @@ export interface ChatSessionBinding {
 export interface DataStoreStub {
   store(req: DataStoreStoreReq): Promise<{ id?: string; affected?: number }>;
   query(req: DataStoreQueryReq): Promise<{ rows: unknown[] }>;
+  addWatch(watch: DataWatch): Promise<{ ok: true }>;
+  removeInstanceWatches(instanceId: string): Promise<{ removed: number }>;
 }
 export interface DataStoreBinding {
   idFromName(name: string): DurableObjectId;
@@ -89,6 +93,16 @@ export interface PollTriggerStub {
 export interface PollTriggerBinding {
   idFromName(name: string): DurableObjectId;
   get(id: DurableObjectId): PollTriggerStub;
+}
+
+/** Per-trigger scheduler Durable Object (`trigger_scheduler`, docs §7/§9). */
+export interface SchedulerTriggerStub {
+  provision(cfg: SchedulerTriggerConfig): Promise<{ ok: boolean; reason?: string }>;
+  dispose(): Promise<{ ok: true }>;
+}
+export interface SchedulerTriggerBinding {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): SchedulerTriggerStub;
 }
 
 /** Per-installed-agent durable memory Durable Object (architecture §7.10, spec §3.8). */
@@ -128,6 +142,8 @@ export interface Env {
   DATA_STORE?: DataStoreBinding;
   /** Per-trigger poll Durable Object (data_change poll watching). */
   POLL_TRIGGER?: PollTriggerBinding;
+  /** Per-trigger scheduler Durable Object (cron / fireAt scheduling). */
+  SCHEDULER_TRIGGER?: SchedulerTriggerBinding;
   /** Deployment target: development | staging | production. */
   FLENQ_ENV: string;
   /** Optional AI Gateway id (dashboard-provisioned). Omit to call Workers AI directly. */
