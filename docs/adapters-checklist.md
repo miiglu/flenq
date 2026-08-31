@@ -69,29 +69,53 @@ Interface: `packages/engine/src/executors/chat.ts` (`ChatAdapter`). Now wired (w
       Separate task; required for true end-to-end web-chat.
 - [ ] **Channel connectors** (WhatsApp/Telegram/email) — deferred (per-Worker ingress + egress).
 
-## 3. MemoryStore (`agent` + `memory` blocks) — ✅ (Cloudflare Agent Memory)
-Interface: `packages/engine/src/memory.ts` (`MemoryStore`). Implemented as `AgentMemoryStore`
-(`apps/engine/src/adapters/memory.ts`), wired into `workflow.ts` (both `agent` + `memory` executors).
+## 3. MemoryStore (`agent` + `memory` blocks) — ✅ (Our MemoryDO + Vectorize)
+Interface: `packages/engine/src/memory.ts` (`MemoryStore`). Production default is `DoMemoryStore`
+(`apps/engine/src/adapters/memory.ts`) backed by `MemoryDO` (SQLite source of truth) + a shared
+Vectorize index + Workers AI embeddings; `AgentMemoryStore` (Cloudflare Agent Memory) is retained as
+the future managed swap behind the same interface.
 
-- [x] **Decision: use Cloudflare Agent Memory** (`agent_memory` binding) instead of a hand-rolled
-      DO `MemoryStore`. It is DO + Vectorize + Workers AI under the hood: durable, semantic recall,
-      auto-compaction, per-entity isolation. (Architecture §7.10, spec §3.8.)
-- [x] **Adapter** `apps/engine/src/adapters/memory.ts`: exact transcript in `SESSION_STATE` KV
-      (load/append, keeps `history`/`count`/`tokenEstimate` working); mirrors turns into Agent
-      Memory via `ingest` for durable semantic recall. Binding errors are best-effort (never break a run).
-- [x] **Semantic recall + remember**: `recall(key, query)` → synthesized answer; `remember(key, content)`
-      → explicit fact. `agent` injects `recall` as a `## Recalled memory` system section; the `memory`
-      block exposes `recall` output + `remember` config. Both optional on `MemoryStore` → KV-only /
-      `InMemoryStore` degrade gracefully (no-op).
-- [x] **Multi-tenant isolation**: profile name + KV transcript key are scoped by `agentId`
-      (`memoryStore(env, event.payload.agentId)`), so different agents/customers never share a
-      profile or transcript (docs isolation model `namespace > profile > memory`).
-- [x] **Binding + Env**: `MEMORY?: AgentMemoryBinding` in `Env`; `agent_memory` entry in
-      `wrangler.jsonc` (`MEMORY` → namespace `flenq-agent-memory`). **Private beta** — must create
-      the namespace; binding optional, degrades to KV-only when absent.
-- [x] **Wire into `workflow.ts`**: `memory: memoryStore(this.env)` passed to `buildRegistry`.
-- [x] Unit tests — `apps/engine/tests/memory-adapter.test.ts` (KV transcript, ingest side-effect,
-      binding-error resilience, profile-name sanitization). 19 tests pass.
+- [x] **Decision: build our own durable memory (`MemoryDO` + Vectorize)** instead of waiting on the
+      Cloudflare Agent Memory beta — not allowlisted (`agent-memory namespace create` → code 10018)
+      and remote-only (broke `wrangler dev`; 10193). Ours: `MemoryDO` per installed agent
+      (`idFromName(agentId)`, SQLite `memories` rows scoped by resolved memory scope) + shared
+      Vectorize index `flenq-memory` (768-dim `@cf/baai/bge-base-en-v1.5`, metadata `agentId`+`scope`);
+      Agent Memory stays as a drop-in swap when `MEMORY` is bound. (Architecture §7.10, spec §3.8.)
+- [x] **Store** `DoMemoryStore`: exact transcript in `SESSION_STATE` KV (load/append — keeps
+      `history`/`count`/`tokenEstimate` working); `recall`/`remember` delegated to the `MemoryDO`.
+      Recall = embed query → vector top-K (tenant-filtered) → hydrate full content from SQLite →
+      bullets injected; keyword `LIKE` fallback when Vectorize is missing/errored. Memory errors are
+      best-effort (never break a run). `remember()` writes explicit facts, deduped by content hash.
+- [x] **Semantic recall + remember**: `recall(key, query)` → grounded bullet facts (deterministic, no
+      extra LLM synthesis); `remember(key, content)` → explicit fact (indexed immediately). `agent`
+      injects `recall` as a `## Recalled memory` system section; the `memory` block exposes `recall`
+      output + `remember` config. Both optional on `MemoryStore` → KV-only / `InMemoryStore` degrade
+      gracefully (no-op).
+- [x] **Multi-tenant isolation**: one `MemoryDO` per `agentId` (named via `idFromName`), rows + vector
+      metadata tagged with the resolved memory `scope` (session / agent / custom). Different
+      agents/customers never share rows; the shared vector index filters by `agentId`.
+      (docs isolation model `namespace > profile > memory`.)
+- [x] **Binding + Env**: `MEMORY_DO?` on `Env` (`MemoryDO` class via `new_sqlite_classes` migration v4)
+      + `VECTORIZE?` (`flenq-memory`, 768-dim, cosine) in `wrangler.jsonc`. Factory cascade in
+      `memoryStore(env, scope)`: `MEMORY` → `AgentMemoryStore` (managed) · `MEMORY_DO` →
+      `DoMemoryStore` (production default) · neither → KV-only transcript.
+- [x] **Wire into `workflow.ts`**: `memory: memoryStore(this.env, event.payload.agentId)` unchanged.
+- [x] **Automatic extraction (Agent Memory-mirrored)**: `DoMemoryStore.append` mirrors new turns into
+      the `MemoryDO` (`mirrorTurns` RPC, tool turns skipped). The DO re-arms its sole idle alarm on each
+      mirror; at idle (~20s) it runs the extraction stage: oldest-first un-mined turns (≤200, transcript
+      trimmed to a character budget) → structured prompt → Workers AI
+      `@cf/meta/llama-3.3-70b-instruct-fp8-fast` → JSON items `{type, content, topic?}` (types:
+      **fact/event/instruction/task**) → stored via the same content-addressed `remember` path
+      (sha-256 dedupe). Facts/instructions with a topic key **supersede** an older same-topic row
+      (latest surfaces; history preserved). Mined turns are deleted only after a successful extraction;
+      a failed/empty batch keeps the turns and re-arms on a retry cadence. No AI binding → buffer no-ops.
+      (Cloudflare constraint honored: ingest at idle batches, never after every model turn.)
+- [x] **Retrieval respects supersession**: keyword/vector/recent recall returns only `superseded_at IS NULL`
+      rows (vector rows for superseded memories are orphaned best-effort; SQLite stays truth).
+      Single-pass vector→keyword recall (no parallel multi-source retrieval — v1 scope).
+- [x] Unit tests — memory adapter (KV transcript, cascade, isolation, turn-mirroring) + MemoryDO core
+      (SQLite RPC, dedupe, supersession, recall vector-vs-keyword, extraction prompt + parser, idle
+      batching).
 
 ---
 

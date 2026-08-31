@@ -34,11 +34,19 @@
   "ai": { "binding": "AI" },
 
   // Cloudflare Agent Memory — durable semantic memory for the `agent` + `memory`
-  // blocks. PRIVATE BETA: create the namespace in the dashboard/API first, then set
-  // `namespace`. Binding is optional in code; absent = KV-only transcript storage.
-  "agent_memory": [
-    { "binding": "MEMORY", "namespace": "flenq-agent-memory" }
-  ],
+  // blocks. DISABLED: the product is private beta and this account isn't allowlisted
+  // yet (`wrangler agent-memory namespace create` → Not allowed [10018]). The binding
+  // is also remote-only, so leaving it in breaks `wrangler dev` (it forces a remote
+  // preview session). The production memory default when `MEMORY` is absent is our
+  // durable MEMORY_DO + VECTORIZE stack (binding below) — KV-only transcript is the
+  // final fallback when neither is bound.
+  //
+  // To re-enable once beta access is granted:
+  //   npx wrangler agent-memory namespace create flenq-agent-memory
+  // then add:
+  //   "agent_memory": [ { "binding": "MEMORY", "namespace": "flenq-agent-memory" } ]
+  // The memoryStore factory prefers MEMORY (managed) over MEMORY_DO when both are bound.
+  //
 
   // Stagehand (v2.5) is Playwright-based; @cloudflare/playwright is its
   // Cloudflare-compatible runtime.
@@ -68,13 +76,31 @@
     "bindings": [
       { "name": "CHAT_SESSION", "class_name": "ChatSession" },
       { "name": "DATA_STORE", "class_name": "DataStore" },
-      { "name": "POLL_TRIGGER", "class_name": "PollTrigger" }
+      { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
+      { "name": "MEMORY_DO", "class_name": "MemoryDO" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_classes": ["ChatSession"] },
     { "tag": "v2", "new_classes": ["DataStore"] },
-    { "tag": "v3", "new_classes": ["PollTrigger"] }
+    { "tag": "v3", "new_classes": ["PollTrigger"] },
+    { "tag": "v4", "new_sqlite_classes": ["MemoryDO"] }
+  ],
+
+  // Durable semantic memory index (memory block + agent recall, architecture §7.10 /
+  // spec §3.8). MemoryDO (SQLite) is the source of truth; VECTORIZE is the retrieval
+  // index. The index's `dimension` (768) + `metric` (cosine) are set at creation and
+  // must match @cf/baai/bge-base-en-v1.5. Queues + vectorize indexes are account-level
+  // resources with per-env names: dev `flenq-inbound`/`flenq-memory`, staging
+  // `...-staging`, production `...-prod`. Create each remote index before its first
+  // deploy, e.g.:
+  //   npx wrangler vectorize create flenq-memory --dimensions 768 --metric cosine
+  //   npx wrangler vectorize create flenq-memory-staging --dimensions 768 --metric cosine
+  //   npx wrangler vectorize create flenq-memory-prod --dimensions 768 --metric cosine
+  // Vectorize bindings are NOT inherited into named environments, so they must be
+  // repeated per env (see below); same for durable_objects/workflows/queues/browser/ai.
+  "vectorize": [
+    { "binding": "VECTORIZE", "index_name": "flenq-memory" }
   ],
 
   "vars": {
@@ -96,7 +122,31 @@
       ],
       "r2_buckets": [
         { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media-staging" }
-      ]
+      ],
+      "vectorize": [
+        { "binding": "VECTORIZE", "index_name": "flenq-memory-staging" }
+      ],
+      "workflows": [
+        { "binding": "AGENT_WORKFLOW", "name": "agent", "class_name": "AgentWorkflow" }
+      ],
+      "queues": {
+        "producers": [
+          { "queue": "flenq-inbound-staging", "binding": "INBOUND_QUEUE" }
+        ],
+        "consumers": [
+          { "queue": "flenq-inbound-staging", "max_batch_size": 10, "max_retries": 3 }
+        ]
+      },
+      "browser": { "binding": "BROWSER" },
+      "ai": { "binding": "AI" },
+      "durable_objects": {
+        "bindings": [
+          { "name": "CHAT_SESSION", "class_name": "ChatSession" },
+          { "name": "DATA_STORE", "class_name": "DataStore" },
+          { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
+          { "name": "MEMORY_DO", "class_name": "MemoryDO" }
+        ]
+      }
     },
     "production": {
       "name": "flenq-engine",
@@ -112,7 +162,31 @@
       ],
       "r2_buckets": [
         { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media" }
-      ]
+      ],
+      "vectorize": [
+        { "binding": "VECTORIZE", "index_name": "flenq-memory-prod" }
+      ],
+      "workflows": [
+        { "binding": "AGENT_WORKFLOW", "name": "agent", "class_name": "AgentWorkflow" }
+      ],
+      "queues": {
+        "producers": [
+          { "queue": "flenq-inbound-prod", "binding": "INBOUND_QUEUE" }
+        ],
+        "consumers": [
+          { "queue": "flenq-inbound-prod", "max_batch_size": 10, "max_retries": 3 }
+        ]
+      },
+      "browser": { "binding": "BROWSER" },
+      "ai": { "binding": "AI" },
+      "durable_objects": {
+        "bindings": [
+          { "name": "CHAT_SESSION", "class_name": "ChatSession" },
+          { "name": "DATA_STORE", "class_name": "DataStore" },
+          { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
+          { "name": "MEMORY_DO", "class_name": "MemoryDO" }
+        ]
+      }
     }
   }
 }

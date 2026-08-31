@@ -186,7 +186,8 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 - **Storage architecture (decided).** Engine stores split by state, each isolated per entity:
   `data_store` platform → **our DO-SQLite** (`DataStoreDO`, per owner/flow; scale upgrade from v1
   D1); `data_store` BYOD (postgres/mysql/rest) → **direct TLS** to the user's DB (no DO/Hyperdrive);
-  `memory` (agent) → **Cloudflare Agent Memory** binding (managed; DO + Vectorize + Workers AI);
+  `memory` (agent) → **our `MemoryDO` + Vectorize** (SQLite source of truth + Workers AI embeddings;
+  Cloudflare Agent Memory retained as optional managed swap);
   media → R2; cache/secrets → KV; journals → D1 (→ Queue). Runtime **resolver bridge** needed
   (engine `DB` ≠ api D1) for BYOD to resolve at runtime.   (Architecture §7.10, spec §3.8.)
 - **Agent capability stack (decided).** One multi-modal `agent` orchestrates tools and can live inside a
@@ -223,13 +224,30 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   Cloudflare **Pub/Sub (MQTT)** for device telemetry ingress, `DataStoreDO` per-device state, `device_command`
   as the actuation analog of `chat_output`, agent+vision+memory for intelligence. Documented in spec §3.10,
   architecture §7.12. (Cloudflare Pub/Sub is beta — main maturity risk.)
-- ✅ **Agent memory via Cloudflare Agent Memory** — `agent_memory` binding (`MEMORY`) + `AgentMemoryStore`
-  adapter (`apps/engine/src/adapters/memory.ts`): exact transcript in `SESSION_STATE` KV, turns mirrored
-  into Agent Memory via `ingest`; `recall(key, query)` enriches the agent prompt (system `## Recalled memory`)
-  and the `memory` block exposes `recall` output + `remember` config. Wired into `workflow.ts` for `agent` +
-  `memory` executors. Private-beta caveat: namespace must be created; binding optional (KV-only fallback).
-  24 tests pass. (Architecture §7.10, spec §3.8.) Profiles + KV transcript scoped by `agentId`
-  for multi-tenant isolation (docs `namespace > profile > memory` model).
+- ✅ **Durable semantic memory — our `MemoryDO` + Vectorize** — the `memoryStore(env, scope)` factory
+  (`apps/engine/src/adapters/memory.ts`) cascades `MEMORY` → `AgentMemoryStore` (managed Cloudflare
+  Agent Memory) · `MEMORY_DO` → `DoMemoryStore` (our production default) · neither → KV-only
+  transcript. `DoMemoryStore` = a `MemoryDO` per installed agent (SQLite `memories`, scoped by resolved
+  memory scope, deduped by content hash) + shared Vectorize index `flenq-memory` (768-dim
+  `@cf/baai/bge-base-en-v1.5`, metadata `agentId`+`scope`) + keyword `LIKE` fallback.
+  `recall(key, query)` → embed → vector top-K → hydrate from SQLite → `## Recalled memory` bullets;
+  `remember(key, content)` → explicit fact. `MemoryStore` interface + `workflow.ts` wiring unchanged.
+  Agent Memory beta proved gated (not allowlisted → `10018`; remote-only broke dev) → our own build is
+  the default. Tests: memory-adapter + memory-core (see below). (Architecture §7.10, spec §3.8.)
+- ✅ **Automatic memory extraction (Agent Memory-mirrored)** — `append()` mirrors turns into the
+  `MemoryDO` (`mirrorTurns`), which re-arms its idle alarm per turn; at idle (~20s) it batches
+  oldest-first un-mined turns and LLM-extracts (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) memories
+  classified as **fact/event/instruction/task**, content-addressed dedupe, **topic-key supersession**
+  (facts/instructions supersede same-topic rows; latest recalls, history preserved), vector-indexed via
+  the same path as `remember`. Failed/empty batches keep turns and retry; mined turns cleared only on
+  success; KV transcript is the verbatim safety net. Never runs per-model-turn — idle batching only.
+  (Architecture §7.10, spec §3.8, adapters-checklist §3.)
+- ✅ **wrangler per-env bindings fixed** — wrangler does NOT inherit `durable_objects`/`workflows`/
+  `queues`/`browser`/`ai`/`vectorize` into named environments (silently dropped on `-e staging|prod`).
+  `apps/engine/wrangler.jsonc` now declares all of them in `staging` + `production`, with per-env
+  account-level resource names: queue `flenq-inbound-{staging,prod}`, vectorize `flenq-memory-{staging,prod}`
+  (DO class names stay identical — DO classes are per-Worker namespaces, no collision).
+  `wrangler deploy -e staging|production --dry-run` validate clean with the full binding set.
 - ✅ **Platform `data_store` → `DataStoreDO` (DO-SQLite)** — `data_records`/`data_quota` migrated from
   shared D1 into a per-owner Durable Object (`apps/engine/src/durable/data-store.ts`, addressed via
   `idFromName(ownerId)`). Storage logic is pure + testable (`apps/engine/src/adapters/platform-store.ts`,
@@ -244,8 +262,8 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   `x-owner-id` + per-call store/query scoping), so BYOD resolution and platform data are owned-scoped. No follow-ups
   remain. (Architecture §7.4, §7.10; `packages/engine/src/executors/data.ts`.)
 - ⬜ **`media` catalog block** (engine `mediaExecutor` exists, not placeable).
-- ⬜ **Vector memory backend** (embedding adapter + Vectorize) — **covered by Cloudflare Agent
-  Memory** (no separate Vectorize work needed).
+- ✅ **Vector memory backend** — built as part of durable memory (above): our Workers AI embeddings +
+  shared Vectorize index `flenq-memory`, no Agent Memory dependency.
 - ✅ **Custom block type** — `customExecutor` (`packages/engine/src/executors/custom.ts`) runs a
   saved/inline sub-flow via `callFlow` and returns its node outputs (namespaced under the node id so
   `{{ step.<id>.<subNode>.* }}` binds). Config: `subFlow`/`flow`, `inputs` (→ `{{globals._input.*}}`),

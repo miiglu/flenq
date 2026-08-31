@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { AgentMemoryStore } from "../src/adapters/memory";
-import type { AgentMemoryBinding, AgentMemoryProfile } from "../src/env";
+import { AgentMemoryStore, DoMemoryStore, memoryStore } from "../src/adapters/memory";
+import type { AgentMemoryBinding, AgentMemoryProfile, MemoryDoBinding } from "../src/env";
 
 function fakeKv(initial: Record<string, string> = {}) {
   const store = new Map<string, string>(Object.entries(initial));
@@ -156,3 +156,102 @@ describe("AgentMemoryStore", () => {
     expect(await store.recall("mem:x", "q")).toBe("");
   });
 });
+
+describe("DoMemoryStore (our MemoryDO + Vectorize default)", () => {
+  function fakeMemoryDo() {
+    const recall = vi.fn(async (req: { scope: string; query: string }) => ({
+      answer: `recalled:${req.scope}:${req.query}`,
+      count: 1,
+      hits: [],
+    }));
+    const remember = vi.fn(async (req: { scope: string; content: string }) => ({ id: 1, inserted: true }));
+    const stub = { recall, remember, list: vi.fn(async () => ({ rows: [] })), remove: vi.fn(async () => ({ removed: 0 })) };
+    const idFromName = vi.fn((name: string) => ({ tag: `id:${name}` }));
+    const get = vi.fn(() => stub);
+    const binding = { idFromName, get } as unknown as MemoryDoBinding;
+    return { binding, stub, recall, remember, idFromName };
+  }
+
+  it("keeps the transcript in KV (inherited load/append)", async () => {
+    const kv = fakeKv();
+    const store = new DoMemoryStore(kv);
+    await store.append("mem:alice", [{ role: "user", content: "hi" }]);
+    expect(await store.load("mem:alice")).toEqual([{ role: "user", content: "hi" }]);
+  });
+
+  it("recall delegates to the per-agent MemoryDO, stripping the `mem:` prefix", async () => {
+    const kv = fakeKv();
+    const { binding, recall, idFromName } = fakeMemoryDo();
+    const store = new DoMemoryStore(kv, binding, "agent-123");
+    const answer = await store.recall("mem:alice", "what does alice like?");
+    expect(answer).toBe("recalled:alice:what does alice like?");
+    expect(idFromName).toHaveBeenCalledWith("agent-123");
+    expect(recall).toHaveBeenCalledWith({
+      agentId: "agent-123",
+      scope: "alice",
+      query: "what does alice like?",
+    });
+  });
+
+  it("remember stores an explicit fact via the MemoryDO", async () => {
+    const kv = fakeKv();
+    const { binding, remember } = fakeMemoryDo();
+    const store = new DoMemoryStore(kv, binding, "agent-123");
+    await store.remember("mem:alice", "Alice is vegan.");
+    expect(remember).toHaveBeenCalledWith({ agentId: "agent-123", scope: "alice", content: "Alice is vegan." });
+  });
+
+  it("recall/remember are no-ops and never throw without a binding", async () => {
+    const kv = fakeKv();
+    const store = new DoMemoryStore(kv);
+    expect(await store.recall("mem:x", "q")).toBe("");
+    await expect(store.remember("mem:x", "fact")).resolves.toBeUndefined();
+  });
+
+  it("recall/remember are best-effort when the DO errors", async () => {
+    const kv = fakeKv();
+    const binding = {
+      idFromName: (name: string) => ({ tag: `id:${name}` }),
+      get: () => ({ recall: async () => { throw new Error("DO down"); }, remember: async () => { throw new Error("DO down"); } }),
+    } as unknown as MemoryDoBinding;
+    const store = new DoMemoryStore(kv, binding, "agent-123");
+    expect(await store.recall("mem:x", "q")).toBe("");
+    await expect(store.remember("mem:x", "f")).resolves.toBeUndefined();
+  });
+});
+
+describe("memoryStore factory cascade", () => {
+  it("prefers the managed Agent Memory binding when MEMORY is bound", () => {
+    const { binding } = fakeBinding();
+    const kv = fakeKv() as unknown as KVNamespace;
+    const memDo = { idFromName: () => ({ tag: "id" }), get: vi.fn() } as unknown as MemoryDoBinding;
+    const store = memoryStore({ SESSION_STATE: kv, MEMORY: binding, MEMORY_DO: memDo }, "agent-1");
+    expect(store).toBeInstanceOf(AgentMemoryStore);
+  });
+
+  it("falls back to DoMemoryStore (our MemoryDO + Vectorize) when only MEMORY_DO is bound", () => {
+    const kv = fakeKv() as unknown as KVNamespace;
+    const memDo = fakeMemoryDoBinding();
+    const store = memoryStore({ SESSION_STATE: kv, MEMORY_DO: memDo }, "agent-1");
+    expect(store).toBeInstanceOf(DoMemoryStore);
+  });
+
+  it("degrades to KV-only transcript (AgentMemoryStore, no binding)", () => {
+    const kv = fakeKv() as unknown as KVNamespace;
+    const store = memoryStore({ SESSION_STATE: kv }, "agent-1");
+    expect(store).toBeInstanceOf(AgentMemoryStore);
+    expect((store as AgentMemoryStore).recall).toBeDefined();
+  });
+});
+
+function fakeMemoryDoBinding() {
+  return {
+    idFromName: (name: string) => ({ tag: `id:${name}` }),
+    get: () => ({
+      recall: async () => ({ answer: "", count: 0, hits: [] }),
+      remember: async () => ({ id: 1, inserted: true }),
+      list: async () => ({ rows: [] }),
+      remove: async () => ({ removed: 0 }),
+    }),
+  } as unknown as MemoryDoBinding;
+}

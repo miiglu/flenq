@@ -128,7 +128,7 @@ export const agentExecutor = (
       const key = memoryKey ? `mem:${memoryKey}` : "";
       const history: MemoryTurn[] = key && memory ? await memory.load(key) : [];
 
-      // Durable semantic recall (Cloudflare Agent Memory). Enriches the prompt with
+      // Durable semantic recall (memory adapter). Enriches the prompt with
       // cross-session facts; empty when the binding is absent or finds nothing.
       let recalled = "";
       if (key && memory?.recall) {

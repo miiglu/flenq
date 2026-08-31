@@ -16,6 +16,14 @@ import type { Fetcher, DurableObjectId } from "@cloudflare/workers-types";
 import type { AgentParams } from "./params";
 import type { PollConfig } from "./poll/poll-core";
 import type { StoreReq as DataStoreStoreReq, QueryReq as DataStoreQueryReq } from "./adapters/platform-store";
+import type {
+  MemoryListEntry,
+  MemoryListReq,
+  MemoryRecallReq,
+  MemoryRecallResult,
+  MemoryRememberReq,
+  MemoryRemoveReq,
+} from "./adapters/memory-core";
 
 /**
  * Cloudflare Agent Memory binding (managed, semantic memory). Private beta: the
@@ -81,6 +89,18 @@ export interface PollTriggerBinding {
   get(id: DurableObjectId): PollTriggerStub;
 }
 
+/** Per-installed-agent durable memory Durable Object (architecture §7.10, spec §3.8). */
+export interface MemoryDoStub {
+  remember(req: MemoryRememberReq): Promise<{ id: number; inserted: boolean }>;
+  recall(req: MemoryRecallReq): Promise<MemoryRecallResult>;
+  list(req: MemoryListReq): Promise<{ rows: MemoryListEntry[] }>;
+  remove(req: MemoryRemoveReq): Promise<{ removed: number }>;
+}
+export interface MemoryDoBinding {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): MemoryDoStub;
+}
+
 export interface Env {
   AGENT_WORKFLOW: Workflow<AgentParams>;
   INBOUND_QUEUE: Queue<unknown>;
@@ -92,6 +112,10 @@ export interface Env {
   ROOT_STORAGE: R2Bucket;
   /** Cloudflare Agent Memory binding (optional — private beta). Durable semantic memory. */
   MEMORY?: AgentMemoryBinding;
+  /** Per-installed-agent durable memory Durable Object (SQLite source of truth). */
+  MEMORY_DO?: MemoryDoBinding;
+  /** Vectorize retrieval index backing `MemoryDO` semantic recall (768-dim). */
+  VECTORIZE?: Vectorize;
   /** Chat session Durable Object binding (web-chat real-time delivery). */
   CHAT_SESSION?: ChatSessionBinding;
   /** Service binding to the API Worker — runtime connection-resolver bridge

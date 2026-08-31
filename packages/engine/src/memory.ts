@@ -11,12 +11,12 @@ export interface MemoryStore {
   load(key: string): Promise<MemoryTurn[]>;
   append(key: string, turns: MemoryTurn[]): Promise<void>;
   /**
-   * Optional durable semantic recall (Cloudflare Agent Memory). Returns a
+   * Optional durable semantic recall (memory adapter). Returns a
    * synthesized answer grounded in stored memories, or "" when unavailable.
    * Scoped to the same `key` as `load`/`append`.
    */
   recall?(key: string, query: string): Promise<string>;
-  /** Optional explicit fact storage (Cloudflare Agent Memory `remember`). */
+  /** Optional explicit fact storage (durable memory `remember`). */
   remember?(key: string, content: string): Promise<void>;
 }
 

@@ -485,9 +485,34 @@ The engine's persistence splits by state; each store is isolated per entity/tena
 - **`data_store` BYOD (postgres/mysql/rest) → direct TLS.** Already built; connects to the user's
   own DB via `postgres.js`/`mysql2`/fetch. No DO, no Hyperdrive (Hyperdrive is only for *our*
   managed DB, an optional later upgrade).
-- **`memory` (agent) → Cloudflare Agent Memory.** Managed `agent_memory` binding (DO + Vectorize +
-  Workers AI under the hood). Durable, semantic, auto-compacting, per-entity isolated. Replaces a
-  hand-rolled `MemoryStore` (adapters checklist item 3).
+- **`memory` (agent) → our `MemoryDO` + Vectorize.** Durable semantic memory rebuilt in-house after
+  Cloudflare Agent Memory proved beta-gated (findings below). A `MemoryDO` Durable Object per installed
+  agent (SQLite = source-of-truth `memories` rows, scoped by resolved memory scope) + one shared
+  Vectorize index (`flenq-memory`, metadata `agentId` + `scope`) + Workers AI embeddings
+  (`@cf/baai/bge-base-en-v1.5`, 768-dim). Recall: embed the query → vector top-K (tenant-filtered) →
+  hydrate full content from SQLite → bullet list injected into the prompt as `## Recalled memory`;
+  keyword `LIKE` fallback when Vectorize is missing/errored. `remember()` writes explicit facts
+  (deduped by content hash). **Automatic extraction (mirrors the Agent Memory pipeline):** `append()`
+  mirrors new turns into the MemoryDO, which re-arms its idle alarm each turn; when the conversation
+  goes idle (~20s) the DO runs the extraction stage — structured transcript → Workers AI
+  (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) extracts candidate memories, each classified into a kind
+  (**fact / event / instruction / task**), deduped by content-address (sha-256 of content) and stored via
+  the same `remember` path; facts/instructions carry an optional topic key and **supersede** an older
+  same-topic memory (latest surfaces, history preserved). Raw turns stay verbatim in KV (the transcript),
+  so nothing is lost if an extraction batch fails — mined turns are only cleared after success, and a
+  failed run re-arms on a retry cadence. Ingestion is batched at natural idle checkpoints, never
+  per-model-turn (the Cloudflare-recommended constraint). Retrieval stays single-pass vector→keyword
+  (vs Agent Memory's parallel multi-source retrieval) as a v1. (Full design → `docs/adapters-checklist.md` §3.)
+
+**Findings — Cloudflare Agent Memory (private beta).** Chosen originally for speed (§7.10 decision),
+but the beta gates blocked production: `wrangler agent-memory namespace create flenq-agent-memory` →
+**code 10018 "Not allowed"** (account not allowlisted), and the `agent_memory` binding is **remote-only**
+so it forces a remote preview session and failed `wrangler dev` (earlier **10193 "You are not authorized
+to use Agent Memory bindings"**). We stopped waiting on the beta and built our own stack. Agent Memory
+remains the **future managed swap**: the `MemoryStore` interface (`packages/engine/src/memory.ts`) is
+untouched and the factory (`apps/engine/src/adapters/memory.ts`) cascades `MEMORY` → `AgentMemoryStore`
+(managed) · `MEMORY_DO` → `DoMemoryStore` (our production default) · neither → KV-only transcript.
+Re-enable recipe: create the namespace once allowlisted, re-add `agent_memory` to `wrangler.jsonc`.
 - **media → R2**, **cache/resolved secrets → KV**, **journals → D1 (→ Queue batch, optional)**.
 
 **Runtime resolver bridge (resolved):** the engine's `DB` ≠ the API's D1 where connections/secrets
