@@ -17,6 +17,18 @@ export interface NodeResult {
   error?: string;
   /** Execution duration for observability. */
   durationMs?: number;
+  /** Edge (source→target) that carried execution into this node; absent for entry nodes. */
+  fromEdge?: string;
+  /** 0-based turn: 0 = initial run, 1..n = each event resume. */
+  turn?: number;
+}
+
+/** Fired just before a node starts executing (for live execution tracing). */
+export interface NodeStartInfo {
+  nodeId: string;
+  nodeType: string;
+  fromEdge?: string;
+  turn?: number;
 }
 
 /** What the engine should do to make a node durable/retryable (Workflows step). */

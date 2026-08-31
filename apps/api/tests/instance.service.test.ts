@@ -121,4 +121,85 @@ describe("instance.service", () => {
     await service.listInstancesService({} as ApiDb, { id: "admin", role: "admin" });
     expect(repo.listInstances).toHaveBeenCalledWith(expect.anything());
   });
+
+  it("resume_or_create reuses an existing active instance (deterministic id)", async () => {
+    repo.getInstance.mockResolvedValue({ ...instance, id: "flow-a1" });
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    const res = await service.createInstanceService(
+      fakeDb([agent]),
+      fakeEnv(fetchMock),
+      { id: "u1", role: "user" },
+      { agentId: "a1", mode: "resume_or_create" },
+    );
+    expect(res).toMatchObject({ id: "flow-a1", resumed: true });
+    expect(repo.createInstance).not.toHaveBeenCalled();
+    const body = JSON.parse(await (fetchMock.mock.calls[0][0] as Request).text());
+    expect(body.mode).toBe("resume_or_create");
+    expect(body.instanceId).toBe("flow-a1");
+  });
+
+  it("resume_or_create scopes instance id per session for chat", async () => {
+    repo.getInstance.mockResolvedValue(null);
+    repo.createInstance.mockResolvedValue(instance);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    await service.createInstanceService(
+      fakeDb([agent]),
+      fakeEnv(fetchMock),
+      { id: "u1", role: "user" },
+      { agentId: "a1", mode: "resume_or_create", sessionId: "sess-9" },
+    );
+    const body = JSON.parse(await (fetchMock.mock.calls[0][0] as Request).text());
+    expect(body.instanceId).toBe("flow-a1-sess-9");
+  });
+
+  it("resume_or_create creates a new instance when none exists", async () => {
+    repo.getInstance.mockResolvedValue(null);
+    repo.createInstance.mockResolvedValue(instance);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    const res = await service.createInstanceService(
+      fakeDb([agent]),
+      fakeEnv(fetchMock),
+      { id: "u1", role: "user" },
+      { agentId: "a1", mode: "resume_or_create" },
+    );
+    expect(res.id).toBe("i1");
+    expect(repo.createInstance).toHaveBeenCalled();
+  });
+
+  it("create mode always uses a fresh random id", async () => {
+    repo.createInstance.mockResolvedValue(instance);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    await service.createInstanceService(fakeDb([agent]), fakeEnv(fetchMock), { id: "u1", role: "user" }, { agentId: "a1" });
+    const body = JSON.parse(await (fetchMock.mock.calls[0][0] as Request).text());
+    expect(body.instanceId).not.toBe("flow:a1");
+    expect(repo.createInstance).toHaveBeenCalled();
+  });
+
+  it("control deactivate flags the instance inactive without engine call", async () => {
+    repo.getInstance.mockResolvedValue(instance);
+    const updateMock = vi.fn();
+    (repo as any).updateInstance = updateMock;
+    updateMock.mockResolvedValue({ ...instance, active: false });
+    const fetchMock = vi.fn();
+    await service.controlInstanceService({} as ApiDb, fakeEnv(fetchMock), { id: "u1", role: "user" }, "i1", "deactivate");
+    expect(updateMock).toHaveBeenCalledWith(expect.anything(), "i1", { active: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("control terminate proxies to the engine PATCH", async () => {
+    repo.getInstance.mockResolvedValue(instance);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    await service.controlInstanceService({} as ApiDb, fakeEnv(fetchMock), { id: "u1", role: "user" }, "i1", "terminate");
+    const req = fetchMock.mock.calls[0][0] as Request;
+    expect(req.method).toBe("PATCH");
+    expect(req.url).toContain("/instances/i1");
+    expect(JSON.parse(await req.text())).toEqual({ action: "terminate" });
+  });
+
+  it("control throws 403 for non-owner without read:all", async () => {
+    repo.getInstance.mockResolvedValue({ ...instance, ownerId: "someone-else" });
+    await expect(
+      service.controlInstanceService({} as ApiDb, fakeEnv(vi.fn() as never), { id: "u2", role: "user" }, "i1", "pause"),
+    ).rejects.toMatchObject({ status: 403 });
+  });
 });

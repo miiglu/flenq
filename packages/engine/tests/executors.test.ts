@@ -91,9 +91,8 @@ describe("httpExecutor", () => {
 });
 
 describe("aiExecutor", () => {
-  it("falls back gracefully without an adapter", async () => {
-    const out = await aiExecutor(undefined)(input({ config: { operation: "generate" } }));
-    expect(out.fallback).toBe(true);
+  it("fails loudly without an adapter", async () => {
+    await expect(aiExecutor(undefined)(input({ config: { operation: "generate" } }))).rejects.toThrow(/adapter not configured/i);
   });
 
   it("calls the adapter and returns text/usage", async () => {
@@ -105,9 +104,8 @@ describe("aiExecutor", () => {
 });
 
 describe("browserExecutor", () => {
-  it("falls back gracefully without an adapter", async () => {
-    const out = await browserExecutor(undefined)(input({ config: { url: "https://x" } }));
-    expect(out.fallback).toBe(true);
+  it("fails loudly without an adapter", async () => {
+    await expect(browserExecutor(undefined)(input({ config: { url: "https://x" } }))).rejects.toThrow(/adapter not configured/i);
   });
 
   it("navigates via adapter for goto", async () => {
@@ -140,11 +138,12 @@ describe("browserExecutor", () => {
     expect(shot).toHaveBeenCalledWith(expect.objectContaining({ saveToStorage: true, url: "https://x" }));
   });
 
-  it("falls back when screenshot is not implemented", async () => {
-    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }) } as never)(input({
-      config: { url: "https://x", action: "screenshot", saveToStorage: true },
-    }));
-    expect(out.fallback).toBe(true);
+  it("fails loudly when screenshot is not implemented", async () => {
+    await expect(
+      browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }) } as never)(input({
+        config: { url: "https://x", action: "screenshot", saveToStorage: true },
+      })),
+    ).rejects.toThrow(/no screenshot support/i);
   });
 });
 
@@ -160,9 +159,8 @@ describe("dataExecutor", () => {
     const out = await dataExecutor({ store: async () => ({ id: "" }), query })(input({ config: { operation: "query", sql: "SELECT 1" } }));
     expect(out.rows).toEqual([{ a: 1 }]);
   });
-  it("falls back without an adapter", async () => {
-    const out = await dataExecutor(undefined)(input({ config: { operation: "select" } }));
-    expect(out.fallback).toBe(true);
+  it("fails loudly without an adapter", async () => {
+    await expect(dataExecutor(undefined)(input({ config: { operation: "select" } }))).rejects.toThrow(/adapter not configured/i);
   });
 });
 
@@ -180,9 +178,8 @@ describe("chat executors", () => {
     expect(out).toMatchObject({ channel: "whatsapp", message: "inbound message" });
   });
 
-  it("chat_output falls back without an adapter", async () => {
-    const out = await chatOutputExecutor(undefined)(input({ config: { channel: "web-chat", text: "hi" } }));
-    expect(out.fallback).toBe(true);
+  it("chat_output fails loudly without an adapter", async () => {
+    await expect(chatOutputExecutor(undefined)(input({ config: { channel: "web-chat", text: "hi" } }))).rejects.toThrow(/adapter not configured/i);
   });
 
   it("chat_output sends via adapter", async () => {
@@ -222,9 +219,8 @@ describe("waitForInboundExecutor", () => {
 });
 
 describe("mediaExecutor", () => {
-  it("falls back gracefully without an adapter", async () => {
-    const out = await mediaExecutor(undefined)(input({ config: { operation: "put" } }));
-    expect(out.fallback).toBe(true);
+  it("fails loudly without an adapter", async () => {
+    await expect(mediaExecutor(undefined)(input({ config: { operation: "put" } }))).rejects.toThrow(/adapter not configured/i);
   });
 
   it("puts bytes and returns a storage url/key", async () => {

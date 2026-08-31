@@ -50,3 +50,32 @@ export async function listJournalsService(
   const rows = (await res.json()) as JournalRow[];
   return rows.slice(offset, offset + limit);
 }
+
+/**
+ * Live execution stream: proxies the engine's SSE tail over the ENGINE binding
+ * (token-gated). The engine's journals are its own D1, so the browser never
+ * talks to the engine directly — the API relays the event stream.
+ */
+export async function streamJournalsService(
+  env: Env,
+  instanceId: string,
+  afterId = 0,
+): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (env.INTERNAL_TOKEN) headers["x-flenq-internal-token"] = env.INTERNAL_TOKEN;
+  const url = `https://engine/internal/journals/stream?instance_id=${encodeURIComponent(instanceId)}&after_id=${afterId}`;
+  const upstream = await env.ENGINE.fetch(url, { headers });
+  if (!upstream.ok) {
+    const text = await upstream.text().catch(() => "");
+    throw new HttpError(502, `Engine stream failed: ${upstream.status} ${text}`);
+  }
+  // Relay the SSE body verbatim to the browser.
+  return new Response(upstream.body as BodyInit, {
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    },
+  });
+}

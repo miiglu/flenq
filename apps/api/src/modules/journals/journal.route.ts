@@ -1,5 +1,7 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { eq } from "drizzle-orm";
 import { createApiDb } from "../../db/client";
+import { instances } from "../../db/schema";
 import type { Env } from "../../env";
 import type { AuthUser } from "../../middleware/auth";
 import { hasPermission } from "../../rbac/roles";
@@ -50,4 +52,27 @@ journalsRoute.openapi(listRoute, async (c) => {
   const db = createApiDb(c.env.DB);
   const rows = await service.listJournalsService(db, c.env, user, instance_id, limit, offset);
   return c.json(rows as never, 200);
+});
+
+// Live execution stream (SSE). Authz mirrors the list route: owner or read:all.
+// Relays the engine's journal tail; browser closes the stream to stop polling.
+journalsRoute.get("/stream", async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  const db = createApiDb(c.env.DB);
+  const instanceId = c.req.query("instance_id") ?? "";
+  if (!instanceId) return c.json({ error: "instance_id required" } as never, 400);
+  const ownerRow = await db
+    .select({ ownerId: instances.ownerId })
+    .from(instances)
+    .where(eq(instances.id, instanceId))
+    .limit(1);
+  const ownerId = ownerRow[0]?.ownerId ?? null;
+  if (!ownerId) return c.json({ error: "Instance not found" } as never, 404);
+  const isOwner = ownerId === user.id;
+  const canAll = hasPermission(user.role, "journals:read:all");
+  const canOwn = hasPermission(user.role, "journals:read:own") && isOwner;
+  if (!canAll && !canOwn) return c.json({ error: "Forbidden" } as never, 403);
+  const afterId = Math.max(0, Number(c.req.query("after_id")) || 0);
+  return service.streamJournalsService(c.env, instanceId, afterId);
 });

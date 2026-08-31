@@ -19,6 +19,14 @@ export const journals = sqliteTable(
     success: integer("success").notNull().default(0),
     error: text("error"),
     outputJson: text("output_json").notNull().default("{}"),
+    /** "running" (node started) | "success" | "error" (node completed). */
+    status: text("status").notNull().default("success"),
+    /** When the node began executing (distinct from createdAt = completion). */
+    startedAt: text("started_at"),
+    /** Edge (source→target) that carried execution into this node; null for entry nodes. */
+    fromEdge: text("from_edge"),
+    /** Turn number: 0 = initial run, 1..n = each event resume. */
+    turn: integer("turn").notNull().default(0),
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   },
   (t) => [index("idx_journals_instance").on(t.instanceId, t.createdAt)],

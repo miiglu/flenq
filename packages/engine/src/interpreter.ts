@@ -13,6 +13,7 @@ import type {
   ExecutorRegistry,
   Journal,
   NodeResult,
+  NodeStartInfo,
   RunContext,
   Step,
 } from "./types";
@@ -27,6 +28,10 @@ export interface InterpreterOptions {
   maxSteps?: number;
   signal?: AbortSignal;
   onNode?: (result: NodeResult) => void;
+  /** Fired just before a node starts (live execution tracing). */
+  onNodeStart?: (info: NodeStartInfo) => void;
+  /** 0-based turn counter (0 = initial run, 1..n = event resumes). */
+  turn?: number;
   log?: (msg: string) => void;
   /** Resolves a saved sub-flow by id for `callFlow`. */
   resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
@@ -54,6 +59,8 @@ export class Interpreter {
   private maxSteps: number;
   private signal: AbortSignal;
   private onNode?: (r: NodeResult) => void;
+  private onNodeStart?: (info: NodeStartInfo) => void;
+  private turn: number;
   private log: (msg: string) => void;
   private resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
   private callStack: string[];
@@ -66,6 +73,8 @@ export class Interpreter {
     const fallback = new AbortController();
     this.signal = options.signal ?? fallback.signal;
     this.onNode = options.onNode;
+    this.onNodeStart = options.onNodeStart;
+    this.turn = options.turn ?? 0;
     this.log = options.log ?? (() => {});
     this.resolveFlow = options.resolveFlow;
     this.callStack = options.callStack ?? [];
@@ -116,9 +125,9 @@ export class Interpreter {
       );
 
     // Entry nodes = those the trigger reaches, i.e. no incoming edge.
-    const queue: string[] = graph.nodes
+    const queue: Array<{ nodeId: string; fromEdge?: string }> = graph.nodes
       .filter((n) => (incoming.get(n.id)?.length ?? 0) === 0)
-      .map((n) => n.id);
+      .map((n) => ({ nodeId: n.id }));
 
     const visited = new Set<string>();
     let steps = 0;
@@ -132,7 +141,7 @@ export class Interpreter {
         this.log("Run aborted");
         break;
       }
-      const nodeId = queue.shift()!;
+      const { nodeId, fromEdge } = queue.shift()!;
       if (visited.has(nodeId)) continue;
       visited.add(nodeId);
       steps += 1;
@@ -140,9 +149,11 @@ export class Interpreter {
       const node = graph.nodes.find((n) => n.id === nodeId);
       if (!node) continue;
 
+      this.onNodeStart?.({ nodeId, nodeType: node.type, fromEdge, turn: this.turn });
+
       const executor = this.registry[node.type];
       if (!executor) {
-        const result: NodeResult = { nodeId, success: false, output: {}, error: `No executor for block type "${node.type}"` };
+        const result: NodeResult = { nodeId, success: false, output: {}, error: `No executor for block type "${node.type}"`, fromEdge, turn: this.turn };
         journal.push(result);
         this.onNode?.(result);
         continue;
@@ -187,11 +198,11 @@ export class Interpreter {
           input: context.input,
         });
         outputs[nodeId] = output;
-        result = { nodeId, success: true, output, durationMs: Date.now() - start };
+        result = { nodeId, success: true, output, durationMs: Date.now() - start, fromEdge, turn: this.turn };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         this.log(`Node ${node.type} failed: ${message}`);
-        result = { nodeId, success: false, output: {}, error: message, durationMs: Date.now() - start };
+        result = { nodeId, success: false, output: {}, error: message, durationMs: Date.now() - start, fromEdge, turn: this.turn };
       }
       journal.push(result);
       this.onNode?.(result);
@@ -209,7 +220,7 @@ export class Interpreter {
           : isSwitch
             ? takesNamedHandle(edge.sourceHandle, result)
             : true; // non-conditional nodes fan out to every successor
-        if (take) queue.push(edge.target);
+        if (take) queue.push({ nodeId: edge.target, fromEdge: edge.id });
       }
     }
 

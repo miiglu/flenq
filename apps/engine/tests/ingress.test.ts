@@ -401,3 +401,140 @@ describe("queue() consumer", () => {
     expect(resumes).toHaveLength(0);
   });
 });
+
+describe("POST /instances resume-or-create + instance control", () => {
+  const body = {
+    agentId: "agent-1",
+    instanceId: "flow:agent-1",
+    ownerId: "owner-1",
+    graph: { nodes: [], edges: [] },
+  };
+
+  it("resumes an existing waiting instance without creating a duplicate", async () => {
+    const statusFn = vi.fn(async () => ({ status: "waiting" }));
+    const sendEventFn = vi.fn(async () => undefined);
+    const createFn = vi.fn(async () => undefined);
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: () => ({ status: statusFn, sendEvent: sendEventFn }),
+      },
+    });
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({ ...body, mode: "resume_or_create", initialInput: { hello: 1 } }),
+      }),
+      env.env,
+    );
+    expect(res.status).toBe(200);
+    expect(createFn).not.toHaveBeenCalled();
+    expect(statusFn).toHaveBeenCalled();
+    expect(sendEventFn).toHaveBeenCalled();
+  });
+
+  it("creates when resume_or_create finds no existing instance", async () => {
+    const createFn = vi.fn(async () => undefined);
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: () => ({ status: vi.fn(async () => { throw new Error("not found"); }) }),
+      },
+    });
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({ ...body, mode: "resume_or_create" }),
+      }),
+      env.env,
+    );
+    expect(res.status).toBe(201);
+    expect(createFn).toHaveBeenCalled();
+  });
+
+  it("create mode always creates (editor Run semantics)", async () => {
+    const createFn = vi.fn(async () => undefined);
+    const statusFn = vi.fn(async () => ({ status: "waiting" }));
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: () => ({ status: statusFn }),
+      },
+    });
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({ ...body, mode: "create" }),
+      }),
+      env.env,
+    );
+    expect(res.status).toBe(201);
+    expect(createFn).toHaveBeenCalled();
+  });
+
+  it("PATCH /instances/:id pause calls the workflow pause()", async () => {
+    const pauseFn = vi.fn(async () => undefined);
+    const statusFn = vi.fn(async () => ({ status: "paused" }));
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        get: () => ({ pause: pauseFn, status: statusFn }),
+      },
+    });
+    const res = await handleFetch(
+      new Request("http://engine/instances/flow:agent-1", {
+        method: "PATCH",
+        body: JSON.stringify({ action: "pause" }),
+      }),
+      env.env,
+    );
+    expect(res.status).toBe(200);
+    expect(pauseFn).toHaveBeenCalled();
+  });
+
+  it("PATCH /instances/:id terminate calls the workflow terminate()", async () => {
+    const terminateFn = vi.fn(async () => undefined);
+    const statusFn = vi.fn(async () => ({ status: "terminated" }));
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        get: () => ({ terminate: terminateFn, status: statusFn }),
+      },
+    });
+    const res = await handleFetch(
+      new Request("http://engine/instances/flow:agent-1", {
+        method: "PATCH",
+        body: JSON.stringify({ action: "terminate" }),
+      }),
+      env.env,
+    );
+    expect(res.status).toBe(200);
+    expect(terminateFn).toHaveBeenCalled();
+  });
+
+  it("PATCH rejects an unknown action", async () => {
+    const env = makeEnv({});
+    const res = await handleFetch(
+      new Request("http://engine/instances/flow:agent-1", {
+        method: "PATCH",
+        body: JSON.stringify({ action: "explode" }),
+      }),
+      env.env,
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("PATCH returns 404 for a missing instance", async () => {
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        get: () => { throw new Error("not found"); },
+      },
+    });
+    const res = await handleFetch(
+      new Request("http://engine/instances/nope", {
+        method: "PATCH",
+        body: JSON.stringify({ action: "pause" }),
+      }),
+      env.env,
+    );
+    expect(res.status).toBe(404);
+  });
+});

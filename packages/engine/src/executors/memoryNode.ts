@@ -30,7 +30,7 @@ export const memoryExecutor = (store: MemoryStore | undefined): Executor => {
         const key = scope ? `mem:${scope}` : "";
 
       if (!store) {
-        return { history: [], count: 0, tokenEstimate: 0, fallback: true };
+        throw new Error("Memory store not configured — bind the memory backend before using the memory block");
       }
 
       if (rememberText && store.remember) {

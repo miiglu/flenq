@@ -38,7 +38,7 @@ export const dataExecutor = (adapter: DataAdapter | undefined): Executor => {
       const sessionId = field<string | undefined>(config, "sessionId", undefined);
 
       if (!adapter) {
-        return { operation, ok: false, fallback: true };
+        throw new Error(`Data adapter not configured — bind DATA_STORE / D1 before using "${operation}"`);
       }
 
       if (operation === "query") {

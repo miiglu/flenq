@@ -31,11 +31,11 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
       const maxSeconds = field<number>(config, "maxSeconds", 10);
 
       if (!adapter) {
-        return { action, url, ok: false, fallback: true };
+        throw new Error(`Browser adapter not configured — bind the Browser (Stagehand) resource before using ${action}`);
       }
       const out = await step<{ data?: unknown; ok?: boolean; url?: string; key?: string }>(`browser:${action}`, () => {
         if (action === "screenshot") {
-          if (!adapter.screenshot) return Promise.resolve({ ok: false, fallback: true });
+          if (!adapter.screenshot) throw new Error("Browser adapter has no screenshot support");
           return adapter.screenshot({ url, selector, maxSeconds, signal: input.signal, saveToStorage, fileName });
         }
         if (action === "goto" || action === "click" || action === "fill") {

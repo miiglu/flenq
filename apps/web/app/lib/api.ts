@@ -93,6 +93,8 @@ export interface CreateInstanceInput {
   config?: Record<string, unknown>;
   channel?: string | null;
   flowGraph?: unknown;
+  mode?: "create" | "resume_or_create";
+  sessionId?: string | null;
 }
 
 export interface InstanceRecord {

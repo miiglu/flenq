@@ -163,6 +163,27 @@ describe("Interpreter", () => {
     expect(seen).toEqual(["a"]);
   });
 
+  it("fires onNodeStart before execution and carries fromEdge + turn", async () => {
+    const starts: Array<{ nodeId: string; fromEdge?: string; turn?: number }> = [];
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "b", type: "trigger_http_webhook", config: {} },
+      ],
+      [{ id: "e1", source: "a", target: "b" }],
+    );
+    const journal = await run(g, {
+      turn: 3,
+      onNodeStart: (info) => starts.push({ nodeId: info.nodeId, fromEdge: info.fromEdge, turn: info.turn }),
+    });
+    // Entry node has no fromEdge; the successor carries the edge id.
+    expect(starts[0]).toMatchObject({ nodeId: "a", fromEdge: undefined, turn: 3 });
+    expect(starts[1]).toMatchObject({ nodeId: "b", fromEdge: "e1", turn: 3 });
+    // Completed results also carry fromEdge + turn.
+    expect(journal[0]).toMatchObject({ nodeId: "a", fromEdge: undefined, turn: 3 });
+    expect(journal[1]).toMatchObject({ nodeId: "b", fromEdge: "e1", turn: 3 });
+  });
+
   it("visual on fabric of true/false: numeric equals routes true", async () => {
     const g = graph(
       [

@@ -63,10 +63,9 @@ describe("agentExecutor", () => {
     expect(out.text).toBe("just a plain reply");
   });
 
-  it("returns a fallback result when no adapter is supplied", async () => {
+  it("fails loudly when no adapter is supplied", async () => {
     const exec = agentExecutor(undefined);
-    const out = await exec(input({ config: { prompt: "?", tools: [] } }));
-    expect(out.fallback).toBe(true);
+    await expect(exec(input({ config: { prompt: "?", tools: [] } }))).rejects.toThrow(/adapter not configured/i);
   });
 
   it("stores under memoryKey (resolved session key)", async () => {
@@ -200,10 +199,8 @@ describe("memoryExecutor", () => {
     expect(typeof out.tokenEstimate).toBe("number");
   });
 
-  it("returns empty history when no store is supplied", async () => {
+  it("fails loudly when no store is supplied", async () => {
     const exec = memoryExecutor(undefined);
-    const out = await exec(input({ config: { sessionKey: "x" } }));
-    expect(out.count).toBe(0);
-    expect(out.fallback).toBe(true);
+    await expect(exec(input({ config: { sessionKey: "x" } }))).rejects.toThrow(/memory store not configured/i);
   });
 });

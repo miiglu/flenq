@@ -12,7 +12,7 @@
  *                  agent's Workflow instance via sendEvent (at-least-once).
  */
 import { InboundEvent, createLogger, errorFields } from "@flenq/shared";
-import { eq, desc } from "drizzle-orm";
+import { and, asc, desc, eq, gt } from "drizzle-orm";
 import { createEngineDb } from "./db/client";
 import { journals } from "./db/schema";
 import { INBOUND_EVENT_TYPE } from "./inbound";
@@ -76,39 +76,130 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === "POST" && url.pathname === "/instances") {
-    const body = (await request.json()) as Partial<AgentParams>;
+    const body = (await request.json()) as Partial<AgentParams> & {
+      mode?: "create" | "resume_or_create";
+      sessionId?: string;
+    };
     if (!body.agentId || !body.graph || !body.instanceId) {
       return new Response(JSON.stringify({ error: "agentId, graph, instanceId required" }), { status: 400 });
     }
-    await env.AGENT_WORKFLOW.create({
-      id: body.instanceId,
-      params: {
-        agentId: body.agentId,
-        instanceId: body.instanceId,
-        graph: body.graph,
-        ownerId: body.ownerId,
-        initialInput: body.initialInput,
-      },
-    });
-    // Trigger → instance wiring: provision PollTrigger DOs + platform data
-    // watches + SchedulerTrigger DOs declared by trigger blocks in the graph
-    // (docs/events-and-wait-v1.md §7/§8). Webhook routes are registered on the
-    // API's public surface from the same scan helper. Wiring is skipped without
-    // an owner — BYOD/poll scoping and platform watch placement are owner-bound.
-    if (body.ownerId) {
-      await provisionTriggers(body.graph, env, {
-        instanceId: body.instanceId,
-        agentId: body.agentId,
-        ownerId: body.ownerId,
-      });
+    // Resume-or-create (deploy semantics): if the instance already exists and is
+    // alive (waiting/running/paused), reuse it — re-provision triggers idempotently
+    // and deliver the initial input as an event instead of spawning a duplicate.
+    // Editor Run passes `mode: "create"` for a fresh testing instance.
+    const mode = body.mode ?? "create";
+    let resumed = false;
+    if (mode === "resume_or_create") {
+      let existing: Awaited<ReturnType<Env["AGENT_WORKFLOW"]["get"]>> | null = null;
+      try {
+        existing = await env.AGENT_WORKFLOW.get(body.instanceId);
+      } catch {
+        existing = null;
+      }
+      let status: { status: string } | null = null;
+      if (existing) {
+        try {
+          status = await existing.status();
+        } catch {
+          status = null;
+        }
+      }
+      if (existing && status && !["complete", "terminated", "errored"].includes(status.status)) {
+        resumed = true;
+        if (body.ownerId) {
+          await provisionTriggers(body.graph, env, {
+            instanceId: body.instanceId,
+            agentId: body.agentId,
+            ownerId: body.ownerId,
+          });
+        }
+        // Deliver the initial input as an inbound event so a resumed instance
+        // wakes and runs the new input through the graph.
+        if (body.initialInput && status.status === "waiting") {
+          await existing.sendEvent({
+            type: INBOUND_EVENT_TYPE,
+            payload: { event_id: crypto.randomUUID(), channel: "resume", payload: body.initialInput, timestamp: new Date().toISOString() },
+          });
+        }
+      }
     }
-    log.info("instance.created", undefined, {
+    if (!resumed) {
+      try {
+        await env.AGENT_WORKFLOW.create({
+          id: body.instanceId,
+          params: {
+            agentId: body.agentId,
+            instanceId: body.instanceId,
+            graph: body.graph,
+            ownerId: body.ownerId,
+            initialInput: body.initialInput,
+          },
+        });
+      } catch (err) {
+        // Concurrent create raced us — the instance exists now; treat as resumed.
+        if (err instanceof Error && err.message.includes("already_exists")) {
+          resumed = true;
+        } else {
+          throw err;
+        }
+      }
+      // Trigger → instance wiring: provision PollTrigger DOs + platform data
+      // watches + SchedulerTrigger DOs declared by trigger blocks in the graph
+      // (docs/events-and-wait-v1.md §7/§8). Webhook routes are registered on the
+      // API's public surface from the same scan helper. Wiring is skipped without
+      // an owner — BYOD/poll scoping and platform watch placement are owner-bound.
+      if (body.ownerId) {
+        await provisionTriggers(body.graph, env, {
+          instanceId: body.instanceId,
+          agentId: body.agentId,
+          ownerId: body.ownerId,
+        });
+      }
+    }
+    log.info(resumed ? "instance.resumed" : "instance.created", undefined, {
       trace: body.instanceId,
       instanceId: body.instanceId,
       agentId: body.agentId,
       ownerId: body.ownerId,
+      sessionId: body.sessionId,
+      resumed,
     });
-    return new Response(JSON.stringify({ ok: true, instanceId: body.instanceId }), { status: 201 });
+    return new Response(JSON.stringify({ ok: true, instanceId: body.instanceId, resumed }), { status: resumed ? 200 : 201 });
+  }
+
+  // Instance control (workflow lifecycle API): pause / resume / terminate a live
+  // instance. Called by the API control plane over the ENGINE service binding.
+  // Maps 1:1 to the Workflow binding methods.
+  const instanceMatch = url.pathname.match(/^\/instances\/([^/]+)$/);
+  if (request.method === "PATCH" && instanceMatch) {
+    const instanceId = decodeURIComponent(instanceMatch[1]);
+    const body = (await request.json()) as { action?: "pause" | "resume" | "terminate" | "restart" };
+    const action = body.action;
+    if (!action || !["pause", "resume", "terminate", "restart"].includes(action)) {
+      return new Response(JSON.stringify({ error: "action must be pause|resume|terminate|restart" }), { status: 400 });
+    }
+    let handle: Awaited<ReturnType<Env["AGENT_WORKFLOW"]["get"]>> | null = null;
+    try {
+      handle = await env.AGENT_WORKFLOW.get(instanceId);
+    } catch {
+      handle = null;
+    }
+    if (!handle) {
+      return new Response(JSON.stringify({ error: "Instance not found" }), { status: 404 });
+    }
+    try {
+      if (action === "pause") await handle.pause();
+      else if (action === "resume") await handle.resume();
+      else if (action === "terminate") await handle.terminate();
+      else await handle.restart();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn("instance.control.failed", undefined, { instanceId, action, error: msg });
+      return new Response(JSON.stringify({ error: `Instance ${action} failed: ${msg}` }), { status: 409 });
+    }
+    const status = await handle.status().catch(() => null);
+    log.info("instance.control", undefined, { instanceId, action, status: status?.status });
+    return new Response(JSON.stringify({ ok: true, instanceId, action, status: status?.status }), { status: 200 });
   }
 
   // Local/dev event inlet — enqueues an InboundEvent onto INBOUND_QUEUE so the
@@ -215,9 +306,100 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
       success: r.success,
       error: r.error,
       outputJson: r.outputJson,
+      status: r.status,
+      startedAt: r.startedAt,
+      fromEdge: r.fromEdge,
+      turn: r.turn,
       createdAt: r.createdAt,
     }));
     return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
+  }
+
+  // Live execution stream — SSE tail over the journals table. The API proxies
+  // this over the ENGINE binding (token-gated) to the browser. Emits:
+  //   event: journal  → one row per node start/completion + run lifecycle rows
+  //   event: end      → the stream is closing (instance idle / no new activity)
+  if (request.method === "GET" && url.pathname === "/internal/journals/stream") {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const instanceId = url.searchParams.get("instance_id");
+    if (!instanceId) return new Response(JSON.stringify({ error: "instance_id required" }), { status: 400, headers: { "content-type": "application/json" } });
+    const db = createEngineDb(env.DB);
+
+    // Own the tail inside a DO-free context: a long-running Worker subrequest
+    // can poll D1. Streaming Response body is the SSE channel.
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (event: string, data: unknown) => {
+          try {
+            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+          } catch {
+            /* client gone */
+          }
+        };
+        // Initial burst: rows after `after_id` (0 = all recent).
+        const afterId = Math.max(0, Number(url.searchParams.get("after_id")) || 0);
+        let lastId = afterId;
+        let idle = 0;
+        const IDLE_LIMIT = 20; // ~16s of no new rows → end the stream
+        try {
+          while (idle < IDLE_LIMIT) {
+            const rows = await db
+              .select()
+              .from(journals)
+              .where(and(eq(journals.instanceId, instanceId), gt(journals.id, lastId)))
+              .orderBy(asc(journals.id))
+              .limit(100);
+            if (rows.length > 0) {
+              for (const r of rows) {
+                send("journal", {
+                  id: r.id,
+                  instanceId: r.instanceId,
+                  nodeId: r.nodeId,
+                  success: r.success,
+                  error: r.error,
+                  outputJson: r.outputJson,
+                  status: r.status,
+                  startedAt: r.startedAt,
+                  fromEdge: r.fromEdge,
+                  turn: r.turn,
+                  createdAt: r.createdAt,
+                });
+              }
+              lastId = rows[rows.length - 1].id;
+              idle = 0;
+            } else {
+              idle += 1;
+            }
+            await new Promise((r) => setTimeout(r, 800));
+          }
+        } catch {
+          /* client disconnected / DB error — close */
+        }
+        try {
+          send("end", { reason: "idle" });
+        } catch {}
+        try {
+          controller.close();
+        } catch {}
+      },
+      cancel() {
+        // Client disconnected — stop the poll loop.
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      },
+    });
   }
 
   return new Response("Not Found", { status: 404 });

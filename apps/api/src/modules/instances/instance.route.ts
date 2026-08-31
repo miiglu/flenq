@@ -1,5 +1,5 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { createInstanceSchema } from "./instance.validator";
+import { createInstanceSchema, controlInstanceSchema } from "./instance.validator";
 import * as service from "./instance.service";
 import { createApiDb } from "../../db/client";
 import type { Env } from "../../env";
@@ -91,4 +91,31 @@ instancesRoute.openapi(createRouteDef, async (c) => {
   const body = c.req.valid("json");
   const row = await service.createInstanceService(db, c.env, user, body as never);
   return c.json(row as never, 201);
+});
+
+const controlRouteDef = createRoute({
+  method: "patch",
+  path: "/{id}",
+  tags: ["instances"],
+  summary: "Control instance (pause/resume/terminate/restart/deactivate/activate)",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: { content: { "application/json": { schema: controlInstanceSchema } } },
+  },
+  responses: {
+    200: { description: "Controlled", content: { "application/json": { schema: z.unknown() } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+instancesRoute.openapi(controlRouteDef, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  const db = createApiDb(c.env.DB);
+  const { id } = c.req.valid("param");
+  const { action } = c.req.valid("json");
+  const result = await service.controlInstanceService(db, c.env, user, id, action);
+  return c.json(result as never, 200);
 });

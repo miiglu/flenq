@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { FlowGraph, collectTriggerWiring, createLogger, errorFields } from "@flenq/shared";
+import { FlowGraph, collectTriggerWiring, createLogger, errorFields, deployInstanceId } from "@flenq/shared";
 import { agents } from "../../db/schema";
 import type { ApiDb } from "../../db/client";
 import * as repo from "./instance.repo";
@@ -15,15 +15,50 @@ export async function createInstanceService(
   db: ApiDb,
   env: Env,
   user: AuthUser,
-  input: { agentId: string; config?: Record<string, unknown>; channel?: string | null; flowGraph?: unknown },
+  input: { agentId: string; config?: Record<string, unknown>; channel?: string | null; flowGraph?: unknown; mode?: "create" | "resume_or_create"; sessionId?: string },
 ) {
   // lookup agent to get graph snapshot
   const agentRows = await db.select().from(agents).where(eq(agents.id, input.agentId)).limit(1);
   const agent = agentRows[0];
   if (!agent) throw new HttpError(404, "Agent not found");
 
-  const instanceId = crypto.randomUUID();
   const graph = (input.flowGraph ?? agent.flowGraph) as unknown;
+
+  // Instance identity: editor Run (`mode: "create"`, default) always gets a
+  // fresh id for clean test isolation. Deploy (`mode: "resume_or_create"`) uses
+  // a deterministic id — per flow (`flow:<agentId>`) or per chat session
+  // (`flow:<agentId>:<sessionId>`) — so the same instance is reused across
+  // events and multiple users get isolated conversations.
+  const mode = input.mode ?? "create";
+  let instanceId: string;
+  if (mode === "resume_or_create") {
+    instanceId = deployInstanceId(input.agentId, input.sessionId);
+  } else {
+    instanceId = crypto.randomUUID();
+  }
+
+  // Resume path: an existing active instance for this identity is reused — the
+  // engine re-provisions triggers idempotently and delivers the input as an
+  // event; no new row, no duplicate workflow.
+  const existing = await repo.getInstance(db, instanceId);
+  if (existing && existing.active) {
+    try {
+      const req = new Request("http://engine/instances", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create" }),
+      }) as unknown as never;
+      const res = (await env.ENGINE.fetch(req as never)) as Response;
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new HttpError(502, `Engine failed to resume instance: ${text}`);
+      }
+      return { ...existing, resumed: true } as never;
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(502, `Engine unreachable: ${String(e)}`);
+    }
+  }
 
   // create DB row first (atomic with next step; if engine fails we still have row but inactive)
   const row = await repo.createInstance(db, {
@@ -42,7 +77,7 @@ export async function createInstanceService(
     const req = new Request("http://engine/instances", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {} }),
+      body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create" }),
     }) as unknown as never;
     const res = (await env.ENGINE.fetch(req as never)) as Response;
     if (!res.ok) {
@@ -104,4 +139,45 @@ export async function getInstanceService(db: ApiDb, user: AuthUser, id: string) 
   const isOwner = inst.ownerId === user.id;
   if (!isOwner && !hasPermission(user.role, "instances:read:all")) throw new HttpError(403, "Forbidden");
   return inst;
+}
+
+/**
+ * Instance control-plane actions:
+ *  - pause / resume / terminate / restart → the engine's Workflow binding
+ *    (instance-level execution control, 1:1 with the Workflow API).
+ *  - deactivate / activate → flow-level "inactive" flag (the instance row stays,
+ *    but event ingestion gates on `active`; deploy/trigger wiring is skipped).
+ */
+export async function controlInstanceService(
+  db: ApiDb,
+  env: Env,
+  user: AuthUser,
+  id: string,
+  action: "pause" | "resume" | "terminate" | "restart" | "deactivate" | "activate",
+) {
+  const inst = await repo.getInstance(db, id);
+  if (!inst) throw new HttpError(404, "Instance not found");
+  const isOwner = inst.ownerId === user.id;
+  const canManage = hasPermission(user.role, "instances:manage:own") && isOwner;
+  const canAll = hasPermission(user.role, "instances:read:all");
+  if (!canManage && !canAll) throw new HttpError(403, "Forbidden");
+
+  if (action === "deactivate") {
+    return repo.updateInstance(db, id, { active: false });
+  }
+  if (action === "activate") {
+    return repo.updateInstance(db, id, { active: true });
+  }
+
+  const req = new Request(`http://engine/instances/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action }),
+  }) as unknown as never;
+  const res = (await env.ENGINE.fetch(req as never)) as Response;
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new HttpError(502, `Engine instance ${action} failed: ${res.status} ${text}`);
+  }
+  return res.json();
 }

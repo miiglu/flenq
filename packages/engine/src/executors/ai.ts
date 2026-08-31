@@ -27,7 +27,7 @@ export const aiExecutor = (adapter: AiAdapter | undefined): Executor => {
       const temperature = field<number>(config, "temperature", 0.7);
 
       if (!adapter) {
-        return { operation, provider, model, text: "", fallback: true };
+        throw new Error(`AI adapter not configured — bind the AI resource (or gateway) before using the ${operation} operation`);
       }
       const out = await step(`ai:${operation}`, () =>
         adapter.generate({ provider, model, prompt, temperature, signal: input.signal }),

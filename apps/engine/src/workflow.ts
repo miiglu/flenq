@@ -6,6 +6,7 @@
  *   turn 1   run(graph, input=initial) → journal → waitForEvent("flenq_inbound")
  *   resumed  run(graph, input=message) → journal → waitForEvent(...)  …
  */
+import { and, desc, eq } from "drizzle-orm";
 import { buildRegistry, Interpreter } from "@flenq/engine";
 import type { DataAdapter, NodeResult, Step } from "@flenq/engine";
 import type { FlowGraph } from "@flenq/shared";
@@ -53,6 +54,13 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     const instanceId = event.payload.instanceId;
 
     let pending: Record<string, unknown> | undefined = initialInput;
+    let turn = 0;
+
+    // Terminal-state semantics: a graph that contains NO `wait_for_inbound` node
+    // has no parking point — the instance completes after its turn instead of
+    // sleeping forever. Graphs WITH a wait node park at wait-for-inbound between
+    // turns (always-on / chat / multi-event flows).
+    const hasWaitNode = (graph?.nodes as Array<{ type?: string }> | undefined)?.some((n) => n.type === "wait_for_inbound") ?? false;
 
     while (true) {
       const resumed = (await (step.do as unknown as (name: string, cb: () => Promise<unknown>) => Promise<unknown>)(
@@ -66,8 +74,14 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
       const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
       await step.do("run-turn", async () => {
-        await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId, event.payload.agentId);
+        await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId, event.payload.agentId, turn);
       });
+      turn += 1;
+
+      if (!hasWaitNode) {
+        // No parking point — the flow is finished; the instance completes.
+        return;
+      }
 
       const next = (await step.waitForEvent("wait-for-inbound", {
         type: INBOUND_EVENT_TYPE,
@@ -87,36 +101,132 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     instanceId: string,
     ownerId?: string,
     agentId?: string,
+    turn = 0,
   ): Promise<void> {
     const interpreter = new Interpreter({
       registry,
       step,
       resolveFlow: apiFlowResolver(this.env, ownerId),
+      turn,
+      onNodeStart: (info) => void this.journalStart(info, db, instanceId, turn),
       onNode: (r) => void this.journal(r, db, instanceId),
     });
-    await interpreter.run({
-      graph: graph as unknown as FlowGraph,
-      input,
-      globals: {
-        agent_id: this.env.FLENQ_ENV,
-        agentId,
-        instanceId,
-        sessionId: instanceId,
-        ts: Date.now(),
-      },
-    });
+    await this.journalLifecycle(db, instanceId, turn, "run.started");
+    try {
+      await interpreter.run({
+        graph: graph as unknown as FlowGraph,
+        input,
+        globals: {
+          agent_id: this.env.FLENQ_ENV,
+          agentId,
+          instanceId,
+          sessionId: instanceId,
+          ts: Date.now(),
+        },
+      });
+      await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true });
+    } catch (err) {
+      await this.journalLifecycle(db, instanceId, turn, "run.finished", {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+  }
+
+  /** Journal a node-start (running) row so the UI can show live pulses. */
+  private async journalStart(
+    info: { nodeId: string; fromEdge?: string },
+    db: EngineDb,
+    instanceId: string,
+    turn: number,
+  ): Promise<void> {
+    try {
+      await db
+        .insert(journals)
+        .values({
+          instanceId,
+          nodeId: info.nodeId,
+          success: 0,
+          status: "running",
+          fromEdge: info.fromEdge ?? null,
+          turn,
+          outputJson: "{}",
+          startedAt: new Date().toISOString(),
+        })
+        .run();
+    } catch {
+      // Journaling must never break the run.
+    }
+  }
+
+  /** Journal run lifecycle rows (run.started / run.finished) as pseudo-nodes. */
+  private async journalLifecycle(
+    db: EngineDb,
+    instanceId: string,
+    turn: number,
+    phase: "run.started" | "run.finished",
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    try {
+      await db
+        .insert(journals)
+        .values({
+          instanceId,
+          nodeId: phase,
+          success: phase === "run.finished" && extra.ok === false ? 0 : 1,
+          status: phase === "run.started" ? "running" : "success",
+          turn,
+          outputJson: JSON.stringify(extra),
+        })
+        .run();
+    } catch {
+      // Journaling must never break the run.
+    }
   }
 
   private async journal(result: NodeResult, db: EngineDb, instanceId: string): Promise<void> {
     try {
+      // Complete the pending "running" row (inserted by journalStart) rather
+      // than appending a second row, so one row per node execution carries the
+      // full start→finish lifecycle.
+      const pending = await db
+        .select({ id: journals.id })
+        .from(journals)
+        .where(
+          and(
+            eq(journals.instanceId, instanceId),
+            eq(journals.nodeId, result.nodeId),
+            eq(journals.status, "running"),
+          ),
+        )
+        .orderBy(desc(journals.id))
+        .limit(1);
+      if (pending.length > 0) {
+        await db
+          .update(journals)
+          .set({
+            success: result.success ? 1 : 0,
+            status: result.success ? "success" : "error",
+            error: result.error ?? null,
+            outputJson: JSON.stringify(result.output),
+          })
+          .where(eq(journals.id, pending[0].id))
+          .run();
+        return;
+      }
+      // No pending running row (e.g. legacy/manual insert) — append as completed.
       await db
         .insert(journals)
         .values({
           instanceId,
           nodeId: result.nodeId,
           success: result.success ? 1 : 0,
+          status: result.success ? "success" : "error",
           error: result.error ?? null,
           outputJson: JSON.stringify(result.output),
+          fromEdge: result.fromEdge ?? null,
+          turn: result.turn ?? 0,
         })
         .run();
     } catch {

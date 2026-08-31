@@ -1,10 +1,15 @@
 import { eq } from "drizzle-orm";
 import type { ApiDb } from "../../db/client";
-import { webhookRoutes } from "../../db/schema";
+import { webhookRoutes, instances } from "../../db/schema";
 
 export async function getRouteByPath(db: ApiDb, path: string) {
   const rows = await db.select().from(webhookRoutes).where(eq(webhookRoutes.path, path)).limit(1);
-  return rows[0] ?? null;
+  const route = rows[0];
+  if (!route) return null;
+  // Deactivated flows stop serving their webhook paths (flow-level "inactive").
+  const inst = await db.select({ active: instances.active }).from(instances).where(eq(instances.id, route.instanceId)).limit(1);
+  if (inst[0] && !inst[0].active) return null;
+  return route;
 }
 
 export async function upsertRoute(

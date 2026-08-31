@@ -122,7 +122,7 @@ export const agentExecutor = (
       const toolMap = resolveToolMap(config);
 
       if (!adapter) {
-        return { text: "", fallback: true };
+        throw new Error("AI adapter not configured — the agent block needs the AI resource before it can reason");
       }
 
       const key = memoryKey ? `mem:${memoryKey}` : "";

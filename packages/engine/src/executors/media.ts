@@ -47,7 +47,7 @@ export const mediaExecutor = (adapter: MediaAdapter | undefined): Executor => {
       const { instanceId, sessionId } = contextOf(input);
 
       if (!adapter) {
-        return { operation, key: key ?? fileName ?? null, ok: false, fallback: true };
+        throw new Error(`Media adapter not configured — bind R2 (ROOT_STORAGE) before using "${operation}"`);
       }
       if (operation === "put") {
         return step<Record<string, unknown>>("media:put", async () => {

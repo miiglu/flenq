@@ -36,7 +36,7 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined): Executor =
       const sessionId = field<string | undefined>(config, "sessionId", undefined);
       const media = resolveMedia(config);
       if (!adapter) {
-        return { channel, sent: false, fallback: true, media: media ?? [] };
+        throw new Error(`Chat adapter not configured — no chat transport for channel "${channel}"`);
       }
       const out = await step<{ messageId?: string }>(`chat:${channel}`, () =>
         adapter.send({ channel, sessionId, text, media }),
