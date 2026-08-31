@@ -3,18 +3,46 @@ import { runExecutor, field } from "./util";
 import type { AiAdapter } from "./ai";
 import type { MemoryStore, MemoryTurn } from "../memory";
 import { resolveMemoryScope } from "../memory";
+import type { FunctionToolParam } from "@flenq/shared";
 
 interface ToolDef {
   kind: "block" | "callable";
   subFlow?: string;
+  /** Original display name if the tool key (`name`) was slugified at attach. */
+  label?: string;
+  /** Declared parameters for a callable (name/type/description). */
+  schema?: FunctionToolParam[];
+}
+
+const SAFE_KEY_RE = /^[a-zA-Z0-9_-]+$/;
+
+function parseSchema(raw: unknown): FunctionToolParam[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FunctionToolParam[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    if (typeof o.name !== "string" || !o.name.trim()) continue;
+    out.push({
+      name: o.name,
+      type: (o.type as FunctionToolParam["type"]) ?? "any",
+      ...(typeof o.description === "string" && o.description ? { description: o.description } : {}),
+    });
+  }
+  return out;
 }
 
 /**
  * Normalizes the tools collection into a name → definition map. A tool is either
  * a built-in block type (string or `{blockType/type/value}`) or a user **callable
- * function** (`{name, subFlow|ref}`) that runs a saved sub-flow via `callFlow`.
+ * function** (`{name, subFlow}`) that runs a saved sub-flow via `callFlow`.
  * Callables are distinct from the `custom` block: the model invokes them by name
  * (ReAct `TOOL:`), whereas a custom block is wired onto the canvas.
+ *
+ * The stored `name` for a callable is a slug from the editor (`[a-zA-Z0-9_-]+`,
+ * matching `TOOL_RE`); the original display name rides along as `label`. Legacy
+ * entries may carry a display name as `name` — we fall back to `label`, then to
+ * the sub-flow id, so the tool stays addressable.
  */
 function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef> {
   const raw = config.tools;
@@ -28,12 +56,46 @@ function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef
     if (item && typeof item === "object") {
       const o = item as Record<string, unknown>;
       const subFlow = (o.subFlow ?? o.ref) as string | undefined;
-      const name = (o.name ?? o.blockType ?? o.type ?? o.value) as string | undefined;
+      const label = typeof o.label === "string" && o.label ? o.label : undefined;
+      const claimed = (o.name ?? o.blockType ?? o.type ?? o.value) as string | undefined;
+      if (!claimed) continue;
+      let name: string | undefined =
+        typeof claimed === "string" && SAFE_KEY_RE.test(claimed) ? claimed : undefined;
+      if (!name && label && SAFE_KEY_RE.test(label)) name = label;
+      if (!name && subFlow && SAFE_KEY_RE.test(subFlow)) name = subFlow;
       if (!name) continue;
-      map[name] = subFlow ? { kind: "callable", subFlow } : { kind: "block" };
+      map[name] = {
+        kind: subFlow ? "callable" : "block",
+        ...(subFlow ? { subFlow } : {}),
+        ...(label && label !== name ? { label } : {}),
+        schema: parseSchema(o.schema),
+      };
     }
   }
   return map;
+}
+
+/**
+ * Renders the "Available tools:" block for the agent's system prompt, including
+ * each callable's declared parameters so the model passes well-formed `TOOL:`
+ * JSON arguments.
+ */
+export function describeTools(map: Record<string, ToolDef>): string {
+  const names = Object.keys(map);
+  if (!names.length) return "No tools available. Reply with the answer directly.";
+  const lines = names.map((n) => {
+    const d = map[n];
+    const label = d.label ? ` (${d.label})` : "";
+    const params = d.schema?.length
+      ? ` — parameters: ${d.schema.map((p) => `${p.name}(${p.type})${p.description ? `: ${p.description}` : ""}`).join(", ")}`
+      : "";
+    return `- ${n}${label}${params}`;
+  });
+  return (
+    `Available tools:\n${lines.join("\n")}\n` +
+    "To use one, reply exactly:\nTOOL: <name>\n<json args>\n" +
+    "For each tool, use exactly the listed parameter names and types."
+  );
 }
 
 const TOOL_RE = /^TOOL:\s*([a-zA-Z0-9_-]+)\s*\n?([\s\S]*)$/i;
@@ -58,7 +120,6 @@ export const agentExecutor = (
       const memoryKey = resolveMemoryScope(field<string>(config, "memoryKey", "session"), input.globals);
       const maxSteps = Math.max(1, Math.min(10, field<number>(config, "maxSteps", 5)));
       const toolMap = resolveToolMap(config);
-      const tools = Object.keys(toolMap);
 
       if (!adapter) {
         return { text: "", fallback: true };
@@ -78,9 +139,7 @@ export const agentExecutor = (
         }
       }
 
-      const toolLines = tools.length
-        ? `Available tools:\n${tools.map((t) => `- ${t}`).join("\n")}\nTo use one, reply exactly:\nTOOL: <name>\n<json args>`
-        : "No tools available. Reply with the answer directly.";
+      const toolLines = describeTools(toolMap);
       const systemParts = [
         systemPrompt ? `You are an assistant. ${systemPrompt}` : "You are a helpful assistant.",
         toolLines,

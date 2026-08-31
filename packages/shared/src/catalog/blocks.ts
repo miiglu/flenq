@@ -46,6 +46,67 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     ],
     executor: "trigger_scheduler",
   },
+  wait_for_inbound: {
+    type: "wait_for_inbound",
+    displayName: "Wait / Listen",
+    group: CATALOG_GROUP.Triggers,
+    inputs: ["main"],
+    outputs: ["main"],
+    properties: [
+      {
+        type: "notice",
+        name: "notice",
+        displayName: "Wait / Listen",
+        noticeText: "Events wake the flow one at a time — a chat message, a webhook, an approval. This block shows the event that just came in: its text, extra data, channel, and when it arrived. The blocks connected after it can use those values.",
+      },
+    ],
+    executor: "wait_for_inbound",
+  },
+  trigger_data_change: {
+    type: "trigger_data_change",
+    displayName: "Data change",
+    group: CATALOG_GROUP.Triggers,
+    inputs: [],
+    outputs: ["main"],
+    properties: [
+      { type: "notice", name: "notice", displayName: "Data change", noticeText: "Fires whenever selected data changes — a row added, edited, or removed in a connected table. The changed data arrives as this block's output, so the blocks after it can use it." },
+      {
+        type: "options",
+        name: "connection",
+        displayName: "Connection",
+        loadOptionsMethod: "connections",
+        description: "Database whose table to watch.",
+      },
+      { type: "string", name: "table", displayName: "Table", placeholder: "users", description: "Table to watch for changes." },
+      {
+        type: "options",
+        name: "watchMode",
+        displayName: "Watch mode",
+        options: [
+          { name: "Platform (managed)", value: "platform" },
+          { name: "Poll on an interval", value: "poll" },
+          { name: "Webhook (push)", value: "webhook" },
+        ],
+        defaultValue: "platform",
+        description: "How to detect changes: Platform — events fired as writes happen; Poll — check the table on a schedule; Webhook — an external source lets you know on change.",
+      },
+      {
+        type: "options",
+        name: "changeType",
+        displayName: "Row change",
+        options: [
+          { name: "Any change", value: "any" },
+          { name: "Added rows (insert)", value: "insert" },
+          { name: "Changed rows (update)", value: "update" },
+          { name: "Removed rows (delete)", value: "delete" },
+        ],
+        defaultValue: "any",
+        description: "Which kind of change to watch. Any = all of them; Added = new rows; Changed = existing rows edited; Removed = rows deleted (needs Webhook or Platform watching — polling can't see deleted rows).",
+      },
+      { type: "number", name: "pollInterval", displayName: "Check every (seconds)", min: 10, defaultValue: 60, description: "How often to check the table for changes. (Poll mode only)" },
+    ],
+    executor: "trigger_data_change",
+  },
 
   // ── Logic ───────────────────────────────────────────────────────────────
   condition: {

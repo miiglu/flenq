@@ -3,7 +3,7 @@
  * agent. Each canvas node maps to a durable `step.do`; the instance parks in
  * `step.waitForEvent` and is resumed by the queue consumer via `sendEvent`.
  *
- *   turn 1   run(graph, input=initial) → journal → waitForEvent("flenq.inbound")
+ *   turn 1   run(graph, input=initial) → journal → waitForEvent("flenq_inbound")
  *   resumed  run(graph, input=message) → journal → waitForEvent(...)  …
  */
 import { buildRegistry, Interpreter } from "@flenq/engine";
@@ -23,7 +23,10 @@ import { journals } from "./db/schema";
 import type { AgentParams } from "./params";
 import type { Env } from "./env";
 
-export const INBOUND_EVENT_TYPE = "flenq.inbound";
+// Event type that resumes an installed agent. Cloudflare validates waitForEvent
+// types against /^[a-zA-Z0-9_][a-zA-Z0-9-_]*$/ (no dots), hence the underscore.
+import { INBOUND_EVENT_TYPE } from "./inbound";
+export { INBOUND_EVENT_TYPE };
 const WAIT_TIMEOUT = "24 hours";
 
 /** Message payload sent by the queue consumer to resume an instance. */

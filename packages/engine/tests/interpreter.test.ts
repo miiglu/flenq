@@ -258,3 +258,54 @@ describe("Interpreter (switch routing)", () => {
     expect(await store.load("mem:sessXYZ")).toHaveLength(0);
   });
 });
+
+describe("Interpreter (wait_for_inbound)", () => {
+  it("threads run input so the wait node exposes the inbound event", async () => {
+    const g = graph(
+      [{ id: "wait", type: "wait_for_inbound", config: {} }],
+      [],
+    );
+    const journal = await new Interpreter({ registry }).run({
+      graph: g,
+      input: { event_id: "e1", channel: "web-chat", message: "approve order 7", payload: { approved: true }, timestamp: 1700000000000 },
+    });
+    expect(journal[0]!.success).toBe(true);
+    expect(journal[0]!.output).toMatchObject({
+      event_id: "e1",
+      channel: "web-chat",
+      message: "approve order 7",
+      timestamp: 1700000000000,
+    });
+    expect((journal[0]!.output.payload as Record<string, unknown>).approved).toBe(true);
+  });
+
+  it("lets downstream bindings use the wait node's message in a condition", async () => {
+    const g = graph(
+      [
+        { id: "wait", type: "wait_for_inbound", config: {} },
+        { id: "cond", type: "condition", config: { conditions: { combinator: "and", conditions: [{ operator: { type: "string", operation: "equals" }, leftValue: "{{ step.wait.message }}", rightValue: "approve" }] } } },
+      ],
+      [{ id: "e1", source: "wait", target: "cond" }],
+    );
+    const journal = await new Interpreter({ registry }).run({
+      graph: g,
+      input: { channel: "web-chat", message: "approve" },
+    });
+    const cond = journal.find((j) => j.nodeId === "cond")!;
+    expect(cond.success).toBe(true);
+    expect(cond.output.result).toBe(true);
+  });
+});
+
+describe("Interpreter (trigger_data_change)", () => {
+  it("passes the data-change payload through the trigger node as run input", async () => {
+    const g = graph([{ id: "dc", type: "trigger_data_change", config: {} }], []);
+    const journal = await new Interpreter({ registry }).run({
+      graph: g,
+      input: { table: "orders", kind: "insert", row: { id: 9, status: "paid" }, rows: [{ id: 9, status: "paid" }] },
+    });
+    expect(journal[0]!.success).toBe(true);
+    expect(journal[0]!.output).toMatchObject({ table: "orders", kind: "insert" });
+    expect((journal[0]!.output.rows as Array<Record<string, unknown>>)[0].status).toBe("paid");
+  });
+});

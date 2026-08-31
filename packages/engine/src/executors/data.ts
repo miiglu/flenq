@@ -19,6 +19,8 @@ export interface DataAdapter {
     where?: string;
     limit?: number;
     sql?: string;
+    /** Bound parameters for a raw `sql` query (used by the PollTrigger DO). */
+    values?: unknown[];
     sessionId?: string;
     ownerId?: string;
   }): Promise<{ rows: unknown[] }>;

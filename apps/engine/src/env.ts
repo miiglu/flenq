@@ -14,6 +14,7 @@
  */
 import type { Fetcher, DurableObjectId } from "@cloudflare/workers-types";
 import type { AgentParams } from "./params";
+import type { PollConfig } from "./poll/poll-core";
 import type { StoreReq as DataStoreStoreReq, QueryReq as DataStoreQueryReq } from "./adapters/platform-store";
 
 /**
@@ -70,6 +71,16 @@ export interface DataStoreBinding {
   get(id: DurableObjectId): DataStoreStub;
 }
 
+/** Per-trigger poll Durable Object (docs/events-and-wait-v1.md §7). */
+export interface PollTriggerStub {
+  provision(cfg: PollConfig): Promise<{ ok: true }>;
+  dispose(): Promise<{ ok: true }>;
+}
+export interface PollTriggerBinding {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): PollTriggerStub;
+}
+
 export interface Env {
   AGENT_WORKFLOW: Workflow<AgentParams>;
   INBOUND_QUEUE: Queue<unknown>;
@@ -88,6 +99,8 @@ export interface Env {
   API?: Fetcher;
   /** Per-owner platform data store Durable Object (managed `data_store` records). */
   DATA_STORE?: DataStoreBinding;
+  /** Per-trigger poll Durable Object (data_change poll watching). */
+  POLL_TRIGGER?: PollTriggerBinding;
   /** Deployment target: development | staging | production. */
   FLENQ_ENV: string;
   /** Optional AI Gateway id (dashboard-provisioned). Omit to call Workers AI directly. */

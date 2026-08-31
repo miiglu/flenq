@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { agentExecutor } from "../src/executors/agent";
+import { agentExecutor, describeTools } from "../src/executors/agent";
 import { memoryExecutor } from "../src/executors/memoryNode";
 import { InMemoryStore, type MemoryTurn } from "../src/memory";
 import type { AiAdapter } from "../src/executors/ai";
@@ -52,20 +52,20 @@ describe("agentExecutor", () => {
   it("answers directly when no tools are needed", async () => {
     const adapter = scriptedAdapter(["ANSWER: hi there"]);
     const exec = agentExecutor(adapter);
-    const out = await exec(input({ config: { prompt: "say hi" }, tools: [] }));
+    const out = await exec(input({ config: { prompt: "say hi", tools: [] } }));
     expect(out.text).toBe("hi there");
   });
 
   it("falls back to the raw text when no ANSWER: marker is present", async () => {
     const adapter = scriptedAdapter(["just a plain reply"]);
     const exec = agentExecutor(adapter);
-    const out = await exec(input({ config: { prompt: "?" }, tools: [] }));
+    const out = await exec(input({ config: { prompt: "?", tools: [] } }));
     expect(out.text).toBe("just a plain reply");
   });
 
   it("returns a fallback result when no adapter is supplied", async () => {
     const exec = agentExecutor(undefined);
-    const out = await exec(input({ config: { prompt: "?" }, tools: [] }));
+    const out = await exec(input({ config: { prompt: "?", tools: [] } }));
     expect(out.fallback).toBe(true);
   });
 
@@ -74,8 +74,7 @@ describe("agentExecutor", () => {
     const exec = agentExecutor(scriptedAdapter(["ANSWER: hi"]), store);
     await exec(input({
       nodeId: "agent_01",
-      config: { prompt: "x", memoryKey: "convX" },
-      tools: [],
+      config: { prompt: "x", memoryKey: "convX", tools: [] },
     }));
     expect((await store.load("mem:convX")).length).toBeGreaterThanOrEqual(2);
   });
@@ -85,13 +84,99 @@ describe("agentExecutor", () => {
     const adapter = scriptedAdapter(["ANSWER: hello", "ANSWER: again"]);
     const exec = agentExecutor(adapter, store);
 
-    await exec(input({ config: { prompt: "first", memoryKey: "mem_01" }, tools: [] }));
+    await exec(input({ config: { prompt: "first", memoryKey: "mem_01", tools: [] } }));
     const mid: MemoryTurn[] = await store.load("mem:mem_01");
     expect(mid.length).toBeGreaterThanOrEqual(2);
 
-    await exec(input({ config: { prompt: "second", memoryKey: "mem_01" }, tools: [] }));
+    await exec(input({ config: { prompt: "second", memoryKey: "mem_01", tools: [] } }));
     const after: MemoryTurn[] = await store.load("mem:mem_01");
     expect(after.length).toBeGreaterThan(mid.length);
+  });
+
+  it("invokes a callable with an embedded schema and passes model args through", async () => {
+    const adapter = scriptedAdapter([
+      'TOOL: calculate_shipping\n{"city":"Lagos","weightKg":2.5}',
+      "ANSWER: shipped",
+    ]);
+    const calls: Array<{ id?: string; inputs?: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      nodeId: "agent_01",
+      config: {
+        prompt: "ship it",
+        tools: [{
+          name: "calculate_shipping",
+          subFlow: "sub_x",
+          label: "Calculate Shipping",
+          schema: [
+            { name: "city", type: "string", description: "The destination city" },
+            { name: "weightKg", type: "number" },
+          ],
+        }],
+      },
+      callFlow: async (req) => {
+        calls.push({ id: req.id, inputs: req.inputs });
+        return { outputs: {}, all: { result: "ok" }, journal: [] };
+      },
+      toolRunner: async () => ({}),
+    }));
+    expect(calls).toEqual([{ id: "sub_x", inputs: { city: "Lagos", weightKg: 2.5 } }]);
+    expect(out.text).toBe("shipped");
+  });
+
+  it("falls back to label/id for legacy tool names that do not match the TOOL: charset", async () => {
+    // Old stores wrote display names directly as `name`; the map must still
+    // produce an addressable key (slug regex only accepts [a-zA-Z0-9_-]).
+    const adapter = scriptedAdapter([
+      'TOOL: sub_x\n{"q":1}',
+      "ANSWER: ok",
+    ]);
+    const calls: Array<{ id?: string; inputs?: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      nodeId: "agent_01",
+      config: {
+        prompt: "go",
+        tools: [{ name: "Calculate Shipping", subFlow: "sub_x" }],
+      },
+      callFlow: async (req) => {
+        calls.push({ id: req.id, inputs: req.inputs });
+        return { outputs: {}, all: {}, journal: [] };
+      },
+      toolRunner: async () => ({}),
+    }));
+    expect(calls).toEqual([{ id: "sub_x", inputs: { q: 1 } }]);
+    expect(out.text).toBe("ok");
+  });
+});
+
+describe("describeTools", () => {
+  it("renders callable labels and declared parameters into the prompt", async () => {
+    const text = describeTools({
+      calculate_shipping: {
+        kind: "callable",
+        subFlow: "sub_x",
+        label: "Calculate Shipping",
+        schema: [
+          { name: "city", type: "string", description: "The destination city" },
+          { name: "weightKg", type: "number" },
+        ],
+      },
+      http_request: { kind: "block" },
+    });
+    expect(text).toContain("- calculate_shipping (Calculate Shipping) — parameters: city(string): The destination city, weightKg(number)");
+    expect(text).toContain("- http_request");
+    expect(text).toContain("TOOL: <name>");
+  });
+
+  it("renders a plain name when no schema or label is present", () => {
+    const text = describeTools({ noop: { kind: "callable", subFlow: "z" } });
+    expect(text).toContain("- noop");
+    expect(text).not.toContain("parameters:");
+  });
+
+  it("instructs the model when no tools are available", () => {
+    expect(describeTools({})).toBe("No tools available. Reply with the answer directly.");
   });
 });
 

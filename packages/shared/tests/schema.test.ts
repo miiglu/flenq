@@ -61,6 +61,17 @@ describe("InboundEvent", () => {
     expect(evt.type).toBe("message");
   });
 
+  it("parses a data_change event (poll trigger)", () => {
+    const evt = InboundEvent.parse({
+      event_id: "1",
+      instance_id: "i1",
+      type: "data_change",
+      channel: "trigger",
+      payload: { table: "orders", rows: [{ id: 9 }] },
+    });
+    expect(evt.type).toBe("data_change");
+  });
+
   it("rejects unknown event type", () => {
     expect(() => InboundEvent.parse({ event_id: "1", instance_id: "i1", type: "bogus" })).toThrow();
   });

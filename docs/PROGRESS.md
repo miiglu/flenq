@@ -45,6 +45,46 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 - `condition` (If) with `ConditionBuilder`, `switch` (Router) with `SwitchBuilder`,
   `delay`, `datetime` renderer, options loader (`loadOptionsMethod`).
 
+### Wait / Listen ✅ (v1 — inbound-event block)
+- **`wait_for_inbound`** (Triggers) — surfaces the inbound event that woke the current
+  turn as a first-class output (`message`, `payload`, `channel`, `timestamp`, `event_id`)
+  so downstream blocks bind `{{step.<id>.message}}` / `{{step.<id>.payload.x}}`.
+- Palette icon (`Hearing`), inspector `notice` explainer; loops are untouched (still always
+  listen) — this is a *visible handle* on the engine's existing `step.waitForEvent` park,
+  not a new parking primitive.
+- Engine: run input is now **threaded to the interpreter** (`ExecutorInput.input`); the
+  `chat_input` block reads the run-input message/channel; condition + switch executors
+  resolve nested `{{step.*}}` bindings in left/right values (they previously only resolved
+  top-level keys).
+- Bugs fixed along the way: `INBOUND_EVENT_TYPE` renamed `flenq.inbound` → `flenq_inbound`
+  (Cloudflare rejects dots in `waitForEvent` types).
+- Out of v1: mid-flow park (checkpoint split), agent-invoked waits, configurable event
+  types / approve-reject racing, conditional listening.
+- Full design record: `docs/events-and-wait-v1.md` (model, CF research, buffering
+  semantics, queue/ingestion, v1 in/out scope, data-change trigger plan + state).
+
+### Event inlet + consumer ✅ (unlocks real execution testing)
+- **`POST /events`** engine route (`apps/engine/src/handlers.ts`) enqueues an `InboundEvent`
+  onto `INBOUND_QUEUE` — the seam the UI "Run/Test" button, web chat, and webhook trigger will
+  use. Plain chat-string shorthand (builds a `Message`) and full webhook/cron/data_change
+  payloads supported; defaults fill `event_id` (uuid), `type` (`message`), `timestamp`.
+- `handleFetch` / `queueMessages` extracted from `index.ts` into a module free of
+  `cloudflare:workers` value imports → directly unit-testable (`tests/ingress.test.ts`: 8 tests).
+- **`INBOUND_EVENT_TYPE` moved** to `apps/engine/src/inbound.ts` (re-exported from `workflow.ts`).
+- Enables the local loop **create → turn 1 → park → `POST /events` → consumer → resume → journals**.
+
+### Data change trigger 🟡 (surface + poll listener done, wiring still open)
+- **`trigger_data_change`** (Triggers) — fires when selected data changes; no input port.
+- Settings: **Connection** (BYOD), **Table**, **Watch mode** (`platform` managed /
+  `poll` interval / `webhook` push, default `platform`), **Check every** seconds shown only
+  in Poll mode (conditional field in the inspector). **Row change** selector (Any/Added/
+  Changed/Removed; `Removed` marked webhook/platform-only in the inspector).
+- Palette + canvas icon (`DataTable`, teal); jargon-free `notice` explainer.
+- **Poll listener built** — per-trigger `PollTrigger` DO (`apps/engine/src/durable/poll-trigger.ts`):
+  cursor + alarm co-located, `POST/DELETE /poll-triggers` control routes, pure testable core in
+  `poll-core.ts` (param-SQL watermark delta), enqueues `data_change` events onto the queue.
+  Still open: trigger→instance wiring, platform write-events, webhook ingestion (see §5).
+
 ---
 
 ## 2. Editor (canvas + inspectors)
@@ -175,8 +215,10 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   exists (`workflow.ts` + `packages/engine`).
 - ✅ **Chat adapter** — `chatAdapter(env)` + `ChatSession` Durable Object (WebSocket + history buffer)
   deliver `web-chat` replies per session; other channels are safe deferred connectors; wired into
-  `workflow.ts`. Frontend WS client + real channel connectors still deferred. 28 tests pass.
-  (Architecture §7.11, spec §3.9.)
+  `workflow.ts`. **Inbound now wired too**: `ChatSession` enqueues visitor messages (`ws.onmessage` +
+  `POST /message`) as `InboundEvent`s on `INBOUND_QUEUE` (fires the parked instance); engine proxy
+  route `POST|WS /chat/<sessionId>` → DO. Pure event builder (`chat-inbound.ts`) + proxy tests.
+  Frontend WS client still deferred. (Architecture §7.11, spec §3.9.)
 - 🔮 **IoT / device channels (envisioned)** — IoT is a connector+trigger extension, not a new runtime:
   Cloudflare **Pub/Sub (MQTT)** for device telemetry ingress, `DataStoreDO` per-device state, `device_command`
   as the actuation analog of `chat_output`, agent+vision+memory for intelligence. Documented in spec §3.10,
@@ -214,7 +256,13 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   `{ name, subFlow }` and runs the saved sub-flow via `callFlow`, feeding `r.all` back as the tool
   observation; built-in block tools still route through `toolRunner`. `toolRunner`/callable dispatch
   unified in `executors/agent.ts` (`resolveToolMap`). Distinct from the wired custom block.
-- ⬜ **`trigger_data_change` block** (webhook / poll+watermark / platform-native change events).
+- 🟡 **`trigger_data_change` block** — **surface done**: connection, table, **Watch mode**
+  (platform/poll/webhook), **Row change** (any/insert/update/delete), Poll-only interval;
+  `DataTable` icon. **Poll listener built**: per-trigger `PollTrigger` DO (cursor + alarm
+  co-located; `POST/DELETE /poll-triggers`; pure, testable core in `poll-core.ts`; param-SQL
+  watermark delta; enqueues `data_change` events). **Still open**: trigger→instance wiring
+  (who provisions a trigger's DO + flow instance), platform write-events, webhook ingestion.
+  (`docs/events-and-wait-v1.md` §7).
 - ⬜ **AI-assisted builder** (prompt → streamed flow onto canvas) — design agreed, not built.
 - ⬜ **Official Carbon theming migration** (currently `theme === "white" ? Moon : Sun`).
 

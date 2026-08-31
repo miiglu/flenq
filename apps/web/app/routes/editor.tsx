@@ -8,7 +8,7 @@ import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
 import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction } from "~/lib/api";
 import type { AgentRecord } from "~/lib/api";
-import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, type FunctionInputsSchema } from "@flenq/shared";
+import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, toCallableTool, AGENT_TOOL_BLOCK_KEYS, type FunctionInputsSchema } from "@flenq/shared";
 import { FunctionSchemaEditor } from "~/components/editor/FunctionSchemaEditor";
 import { useFunctionsList } from "~/components/editor/hooks/useFunctions";
 import type { Node, Edge } from "@xyflow/react";
@@ -606,13 +606,41 @@ export default function Editor() {
     setRfNodesRaw((prev) => {
       let changed = false;
       const next = prev.map((n) => {
-        if (n.type !== "custom") return n;
-        const subFlowId = (n.data?.config as Record<string, unknown> | undefined)?.subFlow as string | undefined;
-        if (!subFlowId) return n;
-        const kind = customFunctions.find((f) => f.id === subFlowId)?.kind;
-        if (!kind || n.data?.fnKind === kind) return n;
-        changed = true;
-        return { ...n, data: { ...n.data, fnKind: kind } };
+        if (n.type === "custom") {
+          const subFlowId = (n.data?.config as Record<string, unknown> | undefined)?.subFlow as string | undefined;
+          if (subFlowId) {
+            const kind = customFunctions.find((f) => f.id === subFlowId)?.kind;
+            if (kind && n.data?.fnKind !== kind) {
+              changed = true;
+              return { ...n, data: { ...n.data, fnKind: kind } };
+            }
+          }
+          return n;
+        }
+        if (n.type === "agent") {
+          const config = (n.data?.config ?? {}) as Record<string, unknown>;
+          const tools = config.tools as unknown[] | undefined;
+          if (!Array.isArray(tools) || !tools.length) return n;
+          const taken = new Set<string>([...AGENT_TOOL_BLOCK_KEYS]);
+          let tChanged = false;
+          const nextTools = tools.map((t) => {
+            if (!t || typeof t !== "object") return t;
+            const o = t as Record<string, unknown>;
+            const subFlowId = (o.subFlow ?? o.ref) as string | undefined;
+            if (typeof subFlowId !== "string") return t;
+            const fn = customFunctions.find((f) => f.id === subFlowId);
+            if (!fn) return t;
+            const spec = toCallableTool(fn, taken);
+            const sameSchema = JSON.stringify(o.schema ?? []) === JSON.stringify(spec.schema);
+            if (o.name === spec.name && (o.label ?? "") === spec.label && sameSchema) return t;
+            tChanged = true;
+            return { ...spec };
+          });
+          if (!tChanged) return n;
+          changed = true;
+          return { ...n, data: { ...n.data, config: { ...config, tools: nextTools } } };
+        }
+        return n;
       });
       if (!changed) return prev;
       skipDirtyRef.current = true;

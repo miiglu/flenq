@@ -1,6 +1,15 @@
-import { evaluateConditions, type SwitchSchema } from "@flenq/shared";
+import { evaluateConditions, resolveBinding, type SwitchSchema } from "@flenq/shared";
 import type { Executor, ExecutorInput } from "../types";
 import { runExecutor, field } from "./util";
+
+/**
+ * Resolves nested `{{step.<id>.<field>}}` / `{{globals.<path>}}` bindings inside a
+ * condition's left/right values against prior node outputs. The interpreter only
+ * resolves top-level config keys; condition values live one level deeper.
+ */
+function conditionResolver(input: ExecutorInput) {
+  return (v: unknown) => resolveBinding(v, { outputs: input.outputs, globals: input.globals });
+}
 
 /**
  * Condition executor — evaluates the node's condition schema (bindings already
@@ -13,7 +22,7 @@ export const conditionExecutor: Executor = async (input: ExecutorInput): Promise
     if (!schema || !Array.isArray(schema.conditions) || schema.conditions.length === 0) {
       return { result: true, conditions: [] };
     }
-    const result = evaluateConditions(schema, (v) => v);
+    const result = evaluateConditions(schema, conditionResolver(input));
     return { result, conditions: schema };
   });
 };
@@ -32,7 +41,7 @@ export const switchExecutor: Executor = async (input: ExecutorInput): Promise<Re
     const cases = Array.isArray(schema.cases) ? schema.cases : [];
     for (const c of cases) {
       if (!c.condition || !Array.isArray(c.condition.conditions) || c.condition.conditions.length === 0) continue;
-      if (evaluateConditions(c.condition, (v) => v)) {
+      if (evaluateConditions(c.condition, conditionResolver(input))) {
         return { match: c.name ?? schema.default, cases: cases.length };
       }
     }
@@ -52,4 +61,15 @@ export const delayExecutor: Executor = async (input: ExecutorInput): Promise<Rec
     const waitedMs = (amount || 0) * (UNIT_MS[unit] ?? 1_000);
     return { waitedMs };
   });
+};
+
+/**
+ * Wait / Listen executor — surfaces the inbound event that woke the current
+ * turn (message, payload, channel, timestamp) as the node's output, so
+ * downstream blocks can bind e.g. `{{step.<id>.message}}`. The durable wait
+ * itself is owned by the runtime loop (`step.waitForEvent` between turns);
+ * this node only exposes the event at its position in the flow.
+ */
+export const waitForInboundExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
+  return runExecutor(input, async () => ({ ...(input.input ?? {}) }));
 };

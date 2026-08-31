@@ -47,6 +47,11 @@ const OUTPUT_TREES: Record<string, BindNode[]> = {
     field("path", "path"),
   ],
   trigger_scheduler: [field("timestamp", "timestamp"), field("payload", "payload")],
+  trigger_data_change: [
+    obj("row", "row", [["row.id", "id"], ["row.name", "name"], ["row.value", "value"]]),
+    field("table", "table"),
+    field("kind", "kind"),
+  ],
   data_store: [
     arr("rows[0]", "rows[]", [
       field("rows[0].id", "id"),

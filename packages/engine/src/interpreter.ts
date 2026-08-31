@@ -184,6 +184,7 @@ export class Interpreter {
           toolRunner: (blockType, cfg) => this.runTool(blockType, cfg, outputs),
           callFlow,
           globals: context.globals,
+          input: context.input,
         });
         outputs[nodeId] = output;
         result = { nodeId, success: true, output, durationMs: Date.now() - start };

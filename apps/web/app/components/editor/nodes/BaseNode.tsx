@@ -20,6 +20,8 @@ import {
   Chip,
   FunctionMath,
   Flow,
+  Hearing,
+  DataTable,
   OverflowMenuVertical,
 } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
@@ -28,6 +30,8 @@ import { NodeMenuContext } from "../nodeMenu";
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
   trigger_scheduler: Calendar,
+  wait_for_inbound: Hearing,
+  trigger_data_change: DataTable,
   condition: Branch,
   switch: Split,
   delay: Time,
@@ -46,6 +50,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
 const groupColor: Record<string, string> = {
   trigger_http_webhook: "#14b8a6",
   trigger_scheduler: "#14b8a6",
+  wait_for_inbound: "#14b8a6",
+  trigger_data_change: "#14b8a6",
   condition: "#f59e0b",
   switch: "#f59e0b",
   delay: "#f59e0b",

@@ -1,5 +1,5 @@
 import { MultiSelect, FormLabel } from "@carbon/react";
-import type { Property } from "@flenq/shared";
+import { toCallableTool, AGENT_TOOL_BLOCK_KEYS, type Property } from "@flenq/shared";
 import { useFunctionsList } from "../hooks/useFunctions";
 
 /** Block types the agent can invoke as tools (standalone executors). */
@@ -62,13 +62,17 @@ export function ToolsRenderer({
         itemToString={(i) => (i ? i.label : "")}
         selectedItems={selectedItems}
         onChange={({ selectedItems }) => {
-          const result = selectedItems.map((i) => {
+          const chosen = selectedItems ?? [];
+          const taken = new Set<string>([...AGENT_TOOL_BLOCK_KEYS]);
+          const result = chosen.map((i) => {
             const builtin = TOOL_BLOCKS.find((b) => b.value === i.value);
             if (builtin) return builtin.value;
-            // Callable
+            // Callable: embed the slug tool key + the function's declared inputs
+            // (name/type/description) so the agent passes well-formed args.
             const fnId = i.value.replace("fn:", "");
             const fn = callables.find((f) => f.id === fnId);
-            return { name: fn?.name ?? fnId, subFlow: fnId };
+            if (!fn) return { name: fnId, subFlow: fnId, label: fnId, schema: [] };
+            return toCallableTool(fn, taken);
           });
           onChange(result);
         }}

@@ -22,8 +22,8 @@ export interface ChatAdapter {
  */
 export const chatInputExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
   return runExecutor(input, async (config) => {
-    const channel = field<string>(config, "channel", "web-chat");
-    const message = (input as unknown as { message?: unknown }).message ?? input.config.message;
+    const channel = (input.input?.channel as string | undefined) ?? field<string>(config, "channel", "web-chat");
+    const message = input.input?.message ?? input.config.message;
     return { channel, message, sender: "User" };
   });
 };

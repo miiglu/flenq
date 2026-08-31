@@ -117,6 +117,8 @@ export interface ExecutorInput {
   callFlow?: CallFlowFn;
   /** Run-level globals (agent id, instance/session id, etc.) — read-only context. */
   globals?: Record<string, unknown>;
+  /** The run's inbound payload (e.g. chat message / webhook body this turn). */
+  input?: Record<string, unknown>;
 }
 
 export interface Executor {

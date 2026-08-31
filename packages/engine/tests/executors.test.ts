@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { conditionExecutor, delayExecutor, switchExecutor } from "../src/executors/logic";
+import { conditionExecutor, delayExecutor, switchExecutor, waitForInboundExecutor } from "../src/executors/logic";
 import { httpExecutor } from "../src/executors/http";
 import { aiExecutor } from "../src/executors/ai";
 import { browserExecutor } from "../src/executors/browser";
@@ -172,6 +172,14 @@ describe("chat executors", () => {
     expect(out).toMatchObject({ channel: "web-chat", message: "hello", sender: "User" });
   });
 
+  it("chat_input prefers the run-input message over config", async () => {
+    const out = await chatInputExecutor(input({
+      config: { channel: "web-chat", message: "fallback" },
+      input: { channel: "whatsapp", message: "inbound message" },
+    }));
+    expect(out).toMatchObject({ channel: "whatsapp", message: "inbound message" });
+  });
+
   it("chat_output falls back without an adapter", async () => {
     const out = await chatOutputExecutor(undefined)(input({ config: { channel: "web-chat", text: "hi" } }));
     expect(out.fallback).toBe(true);
@@ -196,6 +204,20 @@ describe("chat executors", () => {
       media: [{ url: "/media/media/i1/s1/shot.png", contentType: "image/png" }],
     });
     expect(out.media).toHaveLength(1);
+  });
+});
+
+describe("waitForInboundExecutor", () => {
+  it("surfaces the inbound event's fields as output", async () => {
+    const out = await waitForInboundExecutor(input({
+      input: { event_id: "e1", channel: "web-chat", message: "cancel order 1042", payload: { approved: true }, timestamp: 1700000000000 },
+    }));
+    expect(out).toMatchObject({ event_id: "e1", channel: "web-chat", message: "cancel order 1042", timestamp: 1700000000000 });
+    expect(out.payload).toEqual({ approved: true });
+  });
+
+  it("returns an empty object when no inbound event is present", async () => {
+    expect(await waitForInboundExecutor(input({}))).toEqual({});
   });
 });
 

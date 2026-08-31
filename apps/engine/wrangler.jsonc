@@ -67,12 +67,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "CHAT_SESSION", "class_name": "ChatSession" },
-      { "name": "DATA_STORE", "class_name": "DataStore" }
+      { "name": "DATA_STORE", "class_name": "DataStore" },
+      { "name": "POLL_TRIGGER", "class_name": "PollTrigger" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_classes": ["ChatSession"] },
-    { "tag": "v2", "new_classes": ["DataStore"] }
+    { "tag": "v2", "new_classes": ["DataStore"] },
+    { "tag": "v3", "new_classes": ["PollTrigger"] }
   ],
 
   "vars": {

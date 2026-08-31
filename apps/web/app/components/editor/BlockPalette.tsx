@@ -21,12 +21,16 @@ import {
   Chip,
   FunctionMath,
   Flow,
+  Hearing,
+  DataTable,
 } from "@carbon/icons-react";
 import { useFunctionsList } from "./hooks/useFunctions";
 
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
   trigger_scheduler: Calendar,
+  wait_for_inbound: Hearing,
+  trigger_data_change: DataTable,
   condition: Branch,
   switch: Split,
   delay: Time,

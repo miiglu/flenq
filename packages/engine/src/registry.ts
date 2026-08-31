@@ -1,5 +1,5 @@
 import type { ExecutorRegistry, Executor } from "./types";
-import { conditionExecutor, delayExecutor, switchExecutor } from "./executors/logic";
+import { conditionExecutor, delayExecutor, switchExecutor, waitForInboundExecutor } from "./executors/logic";
 import { httpExecutor } from "./executors/http";
 import { aiExecutor, type AiAdapter } from "./executors/ai";
 import { browserExecutor, type BrowserAdapter } from "./executors/browser";
@@ -28,6 +28,7 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     condition: conditionExecutor,
     delay: delayExecutor,
     switch: switchExecutor,
+    wait_for_inbound: waitForInboundExecutor,
     http_request: httpExecutor,
 
     ai: aiExecutor(adapters.ai),
@@ -46,13 +47,12 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
   // trigger node simply carries the run input into the graph.
   registry.trigger_http_webhook = passthroughTrigger;
   registry.trigger_scheduler = passthroughTrigger;
+  registry.trigger_data_change = passthroughTrigger;
 
   return registry;
 }
 
-const passthroughTrigger: Executor = async (input) => {
-  const inbound = (input as unknown as { inbound?: Record<string, unknown> }).inbound ?? {};
-  return { ...inbound };
-};
+/** Trigger nodes are pass-through: the run input IS the trigger payload. */
+const passthroughTrigger: Executor = async (input) => ({ ...(input.input ?? {}) });
 
 export type { Executor };

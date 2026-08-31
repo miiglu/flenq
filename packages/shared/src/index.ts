@@ -16,6 +16,7 @@ export * from "./message/message";
 export * from "./flow/graph";
 export * from "./flow/bindings";
 export * from "./flow/functionInputs";
+export * from "./flow/toolAttach";
 
 // Core enums (channels, AI providers, groups)
 export * from "./enums";

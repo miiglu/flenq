@@ -71,6 +71,11 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
       return false;
     }
   }
+  if (node.type === "trigger_data_change") {
+    const watchMode = (cfg.watchMode as string) ?? "platform";
+    // Interval only matters in Poll mode; platform/webhook fire on their own.
+    if (watchMode !== "poll" && propName === "pollInterval") return false;
+  }
   return true;
 }
 
