@@ -83,7 +83,7 @@ usersRoute.openapi(createRouteDef, async (c) => {
   const db = createApiDb(c.env.DB);
   const body = c.req.valid("json");
   const id = body.id ?? crypto.randomUUID();
-  const row = await repo.createUser(db, { id, email: body.email, name: body.name ?? null, role: (body.role as never) ?? "user", niche: body.niche ?? null } as never);
+  const row = await repo.upsertUserByEmail(db, { id, email: body.email, name: body.name ?? null, role: (body.role as never) ?? "user", niche: body.niche ?? null } as never);
   return c.json(row as never, 201);
 });
 

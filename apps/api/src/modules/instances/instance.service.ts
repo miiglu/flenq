@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { FlowGraph, collectTriggerWiring } from "@flenq/shared";
+import { FlowGraph, collectTriggerWiring, createLogger, errorFields } from "@flenq/shared";
 import { agents } from "../../db/schema";
 import type { ApiDb } from "../../db/client";
 import * as repo from "./instance.repo";
@@ -8,6 +8,8 @@ import { HttpError } from "../../lib/errors";
 import type { AuthUser } from "../../middleware/auth";
 import { hasPermission } from "../../rbac/roles";
 import type { Env } from "../../env";
+
+const log = createLogger({ service: "api" });
 
 export async function createInstanceService(
   db: ApiDb,
@@ -70,6 +72,22 @@ export async function createInstanceService(
         tableName: route.table ?? null,
       });
     }
+    log.info("instance.registered", undefined, {
+      trace: instanceId,
+      instanceId,
+      agentId: input.agentId,
+      ownerId: user.id,
+      webhooks: wiring.webhooks.length,
+      polls: wiring.polls.length,
+      schedules: wiring.schedules.length,
+      platformWatches: wiring.platformWatches.length,
+    });
+  } else {
+    log.warn("instance.wiring.invalid", "flow graph failed validation; webhook routes skipped", {
+      trace: instanceId,
+      instanceId,
+      ...errorFields(parsed.error),
+    });
   }
 
   return row;

@@ -19,6 +19,24 @@ async function apiFetch<T = unknown>(path: string, init: RequestInit = {}): Prom
   return (await res.json()) as T;
 }
 
+export interface UserRecord {
+  id: string;
+  email: string;
+  name?: string | null;
+  role: string;
+  niche?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function createUser(payload: { email: string; name?: string | null; role?: "user" | "developer" | "admin" }) {
+  return apiFetch<UserRecord>(`/users`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function getCurrentUser(id: string) {
+  return apiFetch<UserRecord>(`/users/${id}`);
+}
+
 export interface AgentPayload {
   name: string;
   description?: string | null;
@@ -68,6 +86,49 @@ export interface ConnectionRecord {
 
 export function listConnections() {
   return apiFetch<ConnectionRecord[]>(`/connections`);
+}
+
+export interface CreateInstanceInput {
+  agentId: string;
+  config?: Record<string, unknown>;
+  channel?: string | null;
+  flowGraph?: unknown;
+}
+
+export interface InstanceRecord {
+  id: string;
+  agentId: string;
+  ownerId: string;
+  status?: string;
+  config?: unknown;
+  flowGraph?: unknown;
+  active?: boolean;
+  workflowName?: string | null;
+  channel?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function createInstance(payload: CreateInstanceInput) {
+  return apiFetch<InstanceRecord>(`/instances`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function listInstances() {
+  return apiFetch<InstanceRecord[]>(`/instances`);
+}
+
+export interface JournalRecord {
+  id: number;
+  instanceId: string;
+  nodeId: string;
+  success: number;
+  error: string | null;
+  outputJson: string;
+  createdAt: string;
+}
+
+export function listJournals(instanceId: string, limit = 100) {
+  return apiFetch<JournalRecord[]>(`/journals?instance_id=${encodeURIComponent(instanceId)}&limit=${limit}`);
 }
 
 export interface UserFlow {

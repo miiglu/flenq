@@ -22,6 +22,9 @@ export * from "./flow/toolAttach";
 // Core enums (channels, AI providers, groups)
 export * from "./enums";
 
+// Structured JSON logging (workers + connectors)
+export * from "./observability/logger";
+
 // Built-in block catalog
 export * from "./catalog/blocks";
 

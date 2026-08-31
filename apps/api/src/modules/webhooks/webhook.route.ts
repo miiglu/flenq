@@ -1,7 +1,10 @@
 import { Hono } from "hono";
+import { createLogger } from "@flenq/shared";
 import type { Env } from "../../env";
 import { createApiDb } from "../../db/client";
 import { getRouteByPath } from "./webhook.repo";
+
+const log = createLogger({ service: "api" });
 
 /**
  * Public webhook ingestion (docs/events-and-wait-v1.md §7). The webhook trigger
@@ -31,7 +34,13 @@ webhookRoute.post("/:path", async (c) => {
   const path = decodeURIComponent(c.req.param("path"));
   const db = createApiDb(c.env.DB);
   const route = await getRouteByPath(db, path);
-  if (!route) return c.json({ error: "Not found" }, 404);
+  if (!route) {
+    log.info("webhook.miss", "no route for path", { path });
+    return c.json({ error: "Not found" }, 404);
+  }
+  const wlog = log
+    .child({ path, instanceId: route.instanceId, eventType: route.eventType })
+    .withTrace(`${route.instanceId}:${path}`);
 
   const contentType = c.req.header("content-type") ?? "";
   const raw = await c.req.text();
@@ -91,7 +100,9 @@ webhookRoute.post("/:path", async (c) => {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
+    wlog.warn("webhook.forward.failed", undefined, { eventId: event.event_id, status: res.status, body: text });
     return c.json({ error: `engine: ${res.status} ${text}` }, 502);
   }
+  wlog.info("webhook.received", undefined, { eventId: event.event_id, method: c.req.method });
   return c.json({ ok: true, event_id: event.event_id, instance_id: route.instanceId }, 202);
 });

@@ -10,7 +10,8 @@ const repo = vi.hoisted(() => ({
 vi.mock("../src/modules/journals/journal.repo", () => repo);
 
 const db = {} as ApiDb;
-const journal = { id: 1, instanceId: "i1", nodeId: "n1", success: 1, outputJson: "{}", createdAt: "" };
+const noEngineEnv = {} as never;
+const journal = { id: 1, instanceId: "i1", nodeId: "n1", success: 1, error: null, outputJson: "{}", createdAt: "" };
 
 describe("journal.service", () => {
   beforeEach(() => {
@@ -19,18 +20,18 @@ describe("journal.service", () => {
 
   it("throws 404 when instance does not exist", async () => {
     repo.getInstanceOwner.mockResolvedValue(null);
-    await expect(service.listJournalsService(db, { id: "u1", role: "user" }, "nx", 20, 0)).rejects.toMatchObject({ status: 404 });
+    await expect(service.listJournalsService(db, noEngineEnv, { id: "u1", role: "user" }, "nx", 20, 0)).rejects.toMatchObject({ status: 404 });
   });
 
   it("throws 403 for non-owner without journals:read:all", async () => {
     repo.getInstanceOwner.mockResolvedValue("someone-else");
-    await expect(service.listJournalsService(db, { id: "u1", role: "user" }, "i1", 20, 0)).rejects.toMatchObject({ status: 403 });
+    await expect(service.listJournalsService(db, noEngineEnv, { id: "u1", role: "user" }, "i1", 20, 0)).rejects.toMatchObject({ status: 403 });
   });
 
   it("returns journals for owner", async () => {
     repo.getInstanceOwner.mockResolvedValue("u1");
     repo.listJournals.mockResolvedValue([journal]);
-    const res = await service.listJournalsService(db, { id: "u1", role: "user" }, "i1", 20, 0);
+    const res = await service.listJournalsService(db, noEngineEnv, { id: "u1", role: "user" }, "i1", 20, 0);
     expect(res).toHaveLength(1);
     expect(repo.listJournals).toHaveBeenCalledWith(db, "i1", 20, 0);
   });
@@ -38,7 +39,7 @@ describe("journal.service", () => {
   it("returns journals for admin regardless of owner", async () => {
     repo.getInstanceOwner.mockResolvedValue("someone-else");
     repo.listJournals.mockResolvedValue([journal]);
-    const res = await service.listJournalsService(db, { id: "admin", role: "admin" }, "i1", 10, 5);
+    const res = await service.listJournalsService(db, noEngineEnv, { id: "admin", role: "admin" }, "i1", 10, 5);
     expect(res).toHaveLength(1);
     expect(repo.listJournals).toHaveBeenCalledWith(db, "i1", 10, 5);
   });

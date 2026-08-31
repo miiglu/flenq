@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { createLogger, errorFields } from "@flenq/shared";
 import type { Env } from "../env";
 import { nextScheduleFire, type SchedulerTriggerConfig } from "../schedule/schedule-core";
 
@@ -24,11 +25,17 @@ interface StoredConfig extends SchedulerTriggerConfig {
  * future match) is left dormant until re-provisioned — never hammered.
  */
 export class SchedulerTrigger extends DurableObject<Env> {
+  private log = createLogger({ service: "engine" });
+
   async provision(cfg: SchedulerTriggerConfig): Promise<{ ok: boolean; reason?: string }> {
+    this.log = this.log
+      .withTrace(cfg.triggerKey)
+      .child({ instanceId: cfg.instanceId, mode: cfg.mode, cron: cfg.cron ?? null, fireAt: cfg.fireAt ?? null });
     const next = nextScheduleFire(cfg, Date.now());
     if (next === null) {
       await this.ctx.storage.put("cfg", cfg);
       await this.ctx.storage.deleteAlarm();
+      this.log.warn("schedule.dormant", cfg.mode === "fireAt" ? "fireAt is in the past" : "invalid or never-matching cron expression");
       return {
         ok: false,
         reason: cfg.mode === "fireAt" ? "fireAt is in the past" : "invalid or never-matching cron expression",
@@ -36,10 +43,13 @@ export class SchedulerTrigger extends DurableObject<Env> {
     }
     await this.ctx.storage.put("cfg", { ...cfg, nextFire: next });
     await this.ctx.storage.setAlarm(next);
+    this.log.info("schedule.provisioned", undefined, { nextFire: new Date(next).toISOString() });
     return { ok: true };
   }
 
   async dispose(): Promise<{ ok: true }> {
+    const cfg = await this.ctx.storage.get<StoredConfig>("cfg");
+    this.log.info("schedule.disposed", undefined, { trace: cfg?.triggerKey, instanceId: cfg?.instanceId });
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.delete("cfg");
     return { ok: true };
@@ -47,14 +57,18 @@ export class SchedulerTrigger extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const cfg = await this.ctx.storage.get<StoredConfig>("cfg");
+    if (cfg) {
+      this.log = this.log.withTrace(cfg.triggerKey).child({ instanceId: cfg.instanceId, mode: cfg.mode });
+    }
     if (!cfg) return;
     const fireAt = cfg.nextFire;
 
     // A missed fire must not strand the schedule: if the queue write fails we
     // still advance to the next fire rather than losing the alarm chain.
+    const eventId = crypto.randomUUID();
     try {
       await this.env.INBOUND_QUEUE.send({
-        event_id: crypto.randomUUID(),
+        event_id: eventId,
         instance_id: cfg.instanceId,
         type: "cron",
         channel: "trigger",
@@ -66,8 +80,9 @@ export class SchedulerTrigger extends DurableObject<Env> {
         },
         timestamp: new Date(fireAt).toISOString(),
       });
+      this.log.info("schedule.fired", undefined, { eventId, fireAt: new Date(fireAt).toISOString() });
     } catch (err) {
-      console.error(`[SchedulerTrigger ${cfg.triggerKey}] queue write failed: ${err}`);
+      this.log.warn("schedule.queue.failed", "queue write failed, advancing anyway", { eventId, ...errorFields(err) });
     }
 
     if (cfg.mode === "fireAt") {
@@ -77,11 +92,12 @@ export class SchedulerTrigger extends DurableObject<Env> {
 
     const next = nextScheduleFire(cfg, fireAt);
     if (next === null) {
-      console.error(`[SchedulerTrigger ${cfg.triggerKey}] cron has no future match — stopping`);
+      this.log.warn("schedule.stopped", "cron has no future match");
       await this.ctx.storage.deleteAlarm();
       return;
     }
     await this.ctx.storage.put("cfg", { ...cfg, nextFire: next });
     await this.ctx.storage.setAlarm(next);
+    this.log.debug("schedule.rearmed", undefined, { nextFire: new Date(next).toISOString() });
   }
 }

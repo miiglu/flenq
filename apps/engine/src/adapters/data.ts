@@ -14,6 +14,7 @@
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { D1Database, Fetcher } from "@cloudflare/workers-types";
+import { createLogger } from "@flenq/shared";
 import type { DataAdapter } from "@flenq/engine";
 import type { DataStoreBinding } from "../env";
 import postgres from "postgres";
@@ -28,6 +29,21 @@ import * as schema from "../db/schema";
 import { dataRecords, dataQuota } from "../db/schema";
 
 const DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024;
+
+export const resolversLog = createLogger({ service: "engine" });
+
+/** Failure from the API secret bridge. Carries the HTTP status + body so callers
+ *  can distinguish permanent (4xx) from transient (5xx/network) failures. */
+export class ResolverError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+    readonly body?: string,
+  ) {
+    super(message);
+    this.name = "ResolverError";
+  }
+}
 
 export interface ConnectionSecret {
   type: string;
@@ -141,7 +157,7 @@ export function d1SecretsResolver(db: D1Database): SecretsResolver {
  * is present (e.g. local dev against a shared D1).
  */
 export function apiSecretsResolver(
-  env: { API?: Fetcher },
+  env: { API?: Fetcher; INTERNAL_TOKEN?: string },
   fallbackDb?: D1Database,
   defaultOwnerId?: string,
 ): SecretsResolver {
@@ -150,16 +166,37 @@ export function apiSecretsResolver(
     if (env.API) {
       const headers: Record<string, string> = {};
       if (scoped) headers["x-owner-id"] = scoped;
+      if (env.INTERNAL_TOKEN) headers["x-flenq-internal-token"] = env.INTERNAL_TOKEN;
       const res = await env.API.fetch(
         `https://internal/connections/${encodeURIComponent(connectionId)}`,
         { headers },
       );
       if (res.status === 404) return null;
-      if (!res.ok) throw new Error(`connection resolve failed: ${res.status}`);
+      if (!res.ok) {
+        const body = await safeText(res);
+        resolversLog.warn("connection.resolve.failed", undefined, {
+          connection: connectionId,
+          ownerId: scoped,
+          status: res.status,
+          hasToken: Boolean(env.INTERNAL_TOKEN),
+          body: body ?? null,
+        });
+        throw new ResolverError(`connection resolve failed: ${res.status}`, res.status, body);
+      }
+      resolversLog.debug("connection.resolve.ok", undefined, { connection: connectionId, status: res.status });
       return (await res.json()) as ConnectionSecret;
     }
+    resolversLog.debug("connection.resolve.local", undefined, { connection: connectionId });
     return fallbackDb ? d1SecretsResolver(fallbackDb)(connectionId, scoped) : null;
   };
+}
+
+async function safeText(res: { text(): Promise<string> }): Promise<string | undefined> {
+  try {
+    return await res.text();
+  } catch {
+    return undefined;
+  }
 }
 
 // --- platform (managed D1) -------------------------------------------------

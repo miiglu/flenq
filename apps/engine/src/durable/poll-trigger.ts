@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
+import { createLogger, errorFields } from "@flenq/shared";
 import type { Env } from "../env";
-import { apiSecretsResolver, dataAdapter } from "../adapters/data";
+import { apiSecretsResolver, dataAdapter, ResolverError } from "../adapters/data";
 import {
   DELTA_LIMIT,
   buildBaselineSql,
@@ -25,7 +26,16 @@ import {
  * inspector directs "Removed" users to Webhook/Platform watching.
  */
 export class PollTrigger extends DurableObject<Env> {
+  private log = createLogger({ service: "engine" });
+
   async provision(cfg: PollConfig): Promise<{ ok: true }> {
+    this.log.info("poll.provisioned", undefined, {
+      trace: cfg.id,
+      instanceId: cfg.instanceId,
+      connection: cfg.connection,
+      table: cfg.table,
+      intervalSeconds: cfg.intervalSeconds,
+    });
     await this.ctx.storage.put("cfg", cfg);
     await this.ctx.storage.delete("watermark");
     await this.ctx.storage.setAlarm(nextAlarmAt(Date.now(), cfg.intervalSeconds));
@@ -33,6 +43,8 @@ export class PollTrigger extends DurableObject<Env> {
   }
 
   async dispose(): Promise<{ ok: true }> {
+    const cfg = await this.ctx.storage.get<PollConfig>("cfg");
+    this.log.info("poll.disposed", undefined, { trace: cfg?.id, instanceId: cfg?.instanceId });
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.delete("cfg");
     await this.ctx.storage.delete("watermark");
@@ -41,11 +53,26 @@ export class PollTrigger extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const cfg = await this.ctx.storage.get<PollConfig>("cfg");
+    if (cfg) this.log = this.log.withTrace(cfg.id).child({ instanceId: cfg.instanceId, connection: cfg.connection, table: cfg.table });
     if (!cfg) return;
     const watermark = watermarkColumn(cfg);
 
     const resolver = apiSecretsResolver(this.env, this.env.DB, cfg.ownerId);
-    const secret = await resolver(cfg.connection, cfg.ownerId);
+    let secret;
+    try {
+      secret = await resolver(cfg.connection, cfg.ownerId);
+    } catch (err) {
+      const status = err instanceof ResolverError ? err.status : undefined;
+      const transient = status === undefined || status >= 500 || status === 429;
+      if (transient) {
+        this.log.warn("poll.resolve.transient", "connection resolve failed; alarm will retry with backoff", {
+          ...errorFields(err),
+          status: status ?? "network",
+        });
+        throw err;
+      }
+      return this.fail(`connection resolve failed for "${cfg.connection}" (HTTP ${status})`, errorFields(err), "error");
+    }
     if (!secret) return this.fail(`connection not found: ${cfg.connection}`);
     if (secret.type !== "postgres" && secret.type !== "mysql") {
       return this.fail(`poll unsupported for connection type "${secret.type}" — use Watching "Platform" or "Webhook" for this source`);
@@ -73,6 +100,7 @@ export class PollTrigger extends DurableObject<Env> {
     if (state && rows.length > 0) {
       await this.emit(cfg, rows as Array<Record<string, unknown>>, watermark, cursor);
     }
+    this.log.info("poll.alarm.passed", undefined, { stateRows: state ? rows.length : "baseline", cursor });
     await this.ctx.storage.setAlarm(nextAlarmAt(Date.now(), cfg.intervalSeconds));
   }
 
@@ -88,21 +116,22 @@ export class PollTrigger extends DurableObject<Env> {
       cursor,
       watermark,
     };
+    const eventId = crypto.randomUUID();
     await this.env.INBOUND_QUEUE.send({
-      event_id: crypto.randomUUID(),
+      event_id: eventId,
       instance_id: cfg.instanceId,
       type: "data_change",
       channel: "trigger",
       payload,
       timestamp: new Date().toISOString(),
     });
+    this.log.info("poll.fired", undefined, { eventId, count: rows.length, kind });
   }
 
-  private async fail(msg: string): Promise<void> {
+  private async fail(msg: string, fields: Record<string, unknown> = {}, level: "warn" | "error" = "warn"): Promise<void> {
     const cfg = await this.ctx.storage.get<PollConfig>("cfg");
-    // A poll that can never succeed must not hammer the alarm. Leave the DO
-    // dormant until it is re-provisioned (wrangler logs surface the reason).
-    console.error(`[PollTrigger ${cfg?.id ?? "?"}] ${msg}`);
+    if (level === "error") this.log.error("poll.dormant", msg, { trace: cfg?.id, ...fields });
+    else this.log.warn("poll.dormant", msg, { trace: cfg?.id, ...fields });
     await this.ctx.storage.deleteAlarm();
   }
 }

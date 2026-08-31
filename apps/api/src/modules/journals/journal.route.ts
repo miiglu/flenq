@@ -10,11 +10,12 @@ type Variables = { user?: AuthUser; rbac?: unknown; validated_json?: unknown };
 export const journalsRoute = new OpenAPIHono<{ Bindings: Env; Variables: Variables }>();
 
 const journalSchema = z.object({
-  id: z.string(),
+  id: z.number(),
   instanceId: z.string(),
-  ownerId: z.string(),
-  type: z.string(),
-  payload: z.unknown().optional(),
+  nodeId: z.string(),
+  success: z.number(),
+  error: z.string().nullable(),
+  outputJson: z.string(),
   createdAt: z.string(),
 });
 
@@ -47,6 +48,6 @@ journalsRoute.openapi(listRoute, async (c) => {
   const { instance_id, limit = 20, offset = 0 } = c.req.valid("query");
   if (!instance_id) return c.json({ error: "instance_id required" } as never, 400);
   const db = createApiDb(c.env.DB);
-  const rows = await service.listJournalsService(db, user, instance_id, limit, offset);
+  const rows = await service.listJournalsService(db, c.env, user, instance_id, limit, offset);
   return c.json(rows as never, 200);
 });

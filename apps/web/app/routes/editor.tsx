@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton } from "@carbon/react";
-import { Save, Play, Sun, Moon, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan } from "@carbon/icons-react";
+import { Save, Play, PlayFilled, Sun, Moon, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan } from "@carbon/icons-react";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { computeBindSources } from "~/components/editor/property-renderers/bindings";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
-import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction } from "~/lib/api";
+import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listJournals } from "~/lib/api";
+import { isAuthenticated } from "~/lib/auth";
 import type { AgentRecord } from "~/lib/api";
 import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, toCallableTool, AGENT_TOOL_BLOCK_KEYS, type FunctionInputsSchema } from "@flenq/shared";
 import { FunctionSchemaEditor } from "~/components/editor/FunctionSchemaEditor";
@@ -50,6 +52,8 @@ export default function Editor() {
   const [mainFlowSnapshot, setMainFlowSnapshot] = useState<{ nodes: Node[]; edges: Edge[] } | null>(null);
   const [functionsRefreshKey, setFunctionsRefreshKey] = useState(0);
   const [agentList, setAgentList] = useState<AgentRecord[]>([]);
+  const [runState, setRunState] = useState<{ running: boolean; ok: boolean; msg: string; instanceId?: string } | null>(null);
+  const [runInstanceId, setRunInstanceId] = useState<string | null>(null);
 
   const editing = editingFunctionId !== null;
 
@@ -467,6 +471,12 @@ export default function Editor() {
   }, [editing, isEditingDirty, handleBackToMain]);
 
   const [theme, setTheme] = useState<"white" | "g100">("white");
+  const navigate = useNavigate();
+
+  // Auth guard — redirect to login when no identity is stored.
+  useEffect(() => {
+    if (!isAuthenticated()) navigate("/login", { replace: true });
+  }, [navigate]);
 
   const handleSaveAsFunction = useCallback(async () => {
     if (!functionName.trim()) return;
@@ -566,7 +576,16 @@ export default function Editor() {
         if (fg.nodes) setRfNodes(toReactFlowNodes(fg.nodes as never));
         if (fg.edges) setRfEdges(toReactFlowEdges(fg.edges as never));
       })
-      .catch((e) => setSaveState({ ok: false, msg: `Load failed: ${e instanceof Error ? e.message : String(e)}` }));
+      .catch((e) => {
+        // Agent doesn't exist here (different db/user or deleted) — drop the stale id
+        // so Save/Run create a fresh flow instead of 404ing on it.
+        localStorage.removeItem("flenq-agent-id");
+        setAgentId(null);
+        const url = new URL(window.location.href);
+        url.searchParams.delete("agent");
+        window.history.replaceState({}, "", url);
+        setSaveState({ ok: false, msg: `Load failed: ${e instanceof Error ? e.message : String(e)}` });
+      });
     return () => {
       cancelled = true;
     };
@@ -713,6 +732,78 @@ export default function Editor() {
     setTimeout(() => setSaveState(null), 3000);
   }, [flowName, rfNodes, rfEdges]);
 
+  const handleRun = useCallback(async () => {
+    const res = validateGraph(fromReactFlow(rfNodes as never, rfEdges as never));
+    if (!res.ok) {
+      setValidation({ ok: false, error: res.error });
+      setTimeout(() => setValidation(null), 3000);
+      return;
+    }
+    if (!agentId) {
+      // Not saved yet — save first so the instance has a graph snapshot.
+      setFlowName("");
+      setShowSaveFlowModal(true);
+      return;
+    }
+    setRunState({ running: true, ok: true, msg: "Provisioning instance…" });
+    try {
+      const instance = await createInstance({ agentId, flowGraph: res.graph });
+      setRunInstanceId(instance.id);
+      setRunState({ running: false, ok: true, msg: "Instance running", instanceId: instance.id });
+    } catch (e) {
+      setRunState({ running: false, ok: false, msg: `Run failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
+    setTimeout(() => setRunState(null), 6000);
+  }, [agentId, rfNodes, rfEdges]);
+
+  // Execution tracing — poll the instance's journals and light up nodes as they
+  // run (n8n-style). Stops when the instance stops producing new journals.
+  useEffect(() => {
+    if (!runInstanceId) return;
+    let cancelled = false;
+    let lastCount = -1;
+    let stableRounds = 0;
+    const tick = async () => {
+      if (cancelled) return;
+      try {
+        const rows = await listJournals(runInstanceId, 100);
+        if (cancelled) return;
+        const state: Record<string, "running" | "success" | "error"> = {};
+        for (const r of rows) {
+          state[r.nodeId] = r.success ? "success" : "error";
+        }
+        setRfNodesRaw((prev) =>
+          prev.map((n) => {
+            const st = state[n.id];
+            const cur = (n.data?.execState as string | undefined) ?? null;
+            if (st && st !== cur) return { ...n, data: { ...n.data, execState: st } };
+            if (!st && cur) {
+              const { execState, ...rest } = n.data as Record<string, unknown>;
+              return { ...n, data: rest };
+            }
+            return n;
+          }),
+        );
+        if (rows.length === lastCount) stableRounds += 1;
+        else stableRounds = 0;
+        lastCount = rows.length;
+        if (rows.length === 0 || stableRounds >= 6) {
+          clearTimeout(timer);
+          return;
+        }
+      } catch {
+        clearTimeout(timer);
+        return;
+      }
+      timer = setTimeout(tick, 1500);
+    };
+    let timer = setTimeout(tick, 800);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [runInstanceId]);
+
   return (
     <Theme theme={theme}>
       <div className={styles.editor}>
@@ -815,6 +906,9 @@ export default function Editor() {
             <Button kind="ghost" size="sm" renderIcon={Redo} disabled={!canRedo} iconDescription="Redo (Ctrl+Shift+Z)" tooltipPosition="bottom" hasIconOnly onClick={redo} />
             <Button kind="ghost" size="sm" renderIcon={GroupObjects} disabled={!canGroup} iconDescription="Group into block" tooltipPosition="bottom" hasIconOnly onClick={() => setShowGroupModal(true)} />
             <Button kind="ghost" size="sm" renderIcon={theme === "white" ? Moon : Sun} iconDescription="Toggle theme" tooltipPosition="bottom" hasIconOnly onClick={toggleTheme} />
+            <Button kind="tertiary" size="sm" renderIcon={PlayFilled} onClick={handleRun} disabled={editing || rfNodes.length === 0}>
+              {runState?.running ? "Running…" : "Run"}
+            </Button>
             <Button kind="ghost" size="sm" renderIcon={Play} onClick={handleValidate}>
               Validate
             </Button>
@@ -855,6 +949,18 @@ export default function Editor() {
                 subtitle={saveState.msg}
                 timeout={3000}
                 onCloseButtonClick={() => setSaveState(null)}
+                lowContrast
+              />
+            </div>
+          )}
+          {runState && !runState.running && (
+            <div className={styles.toast}>
+              <ToastNotification
+                kind={runState.ok ? "success" : "error"}
+                title={runState.ok ? "Instance running" : "Run failed"}
+                subtitle={runState.ok && runState.instanceId ? `${runState.msg} (${runState.instanceId})` : runState.msg}
+                timeout={5000}
+                onCloseButtonClick={() => setRunState(null)}
                 lowContrast
               />
             </div>

@@ -21,18 +21,21 @@
   ],
 
   "vars": {
-    "FLENQ_ENV": "development"
+    "FLENQ_ENV": "development",
+    // Internal bridge auth (must match flenq-engine INTERNAL_TOKEN).
+    "INTERNAL_TOKEN": "dev-flenq-internal-token"
   },
 
   "env": {
     "staging": {
       "name": "flenq-api-staging",
+      "preview_urls": false,
       "vars": { "FLENQ_ENV": "staging" },
       "kv_namespaces": [
-        { "binding": "SESSION_STATE", "id": "placeholder-kv-staging" }
+        { "binding": "SESSION_STATE", "id": "7edce897944b4655815e27b29bda7f70" }
       ],
       "d1_databases": [
-        { "binding": "DB", "database_name": "flenq-api-staging", "database_id": "placeholder-api-staging" }
+        { "binding": "DB", "database_name": "flenq-api-staging", "database_id": "93ffb231-1bde-4cac-a3fc-c7c3e0918831" }
       ],
       "services": [
         { "binding": "ENGINE", "service": "flenq-engine-staging" }
@@ -40,12 +43,14 @@
     },
     "production": {
       "name": "flenq-api",
+      "workers_dev": false,
+      "preview_urls": false,
       "vars": { "FLENQ_ENV": "production" },
       "kv_namespaces": [
-        { "binding": "SESSION_STATE", "id": "placeholder-kv-production" }
+        { "binding": "SESSION_STATE", "id": "2a4f120ade6a41f9bb670abda500db03" }
       ],
       "d1_databases": [
-        { "binding": "DB", "database_name": "flenq-api", "database_id": "placeholder-api-production" }
+        { "binding": "DB", "database_name": "flenq-api", "database_id": "819c411e-832e-4775-94fb-9d29549affe5" }
       ],
       "services": [
         { "binding": "ENGINE", "service": "flenq-engine" }

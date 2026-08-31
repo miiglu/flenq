@@ -5,6 +5,7 @@ import { DatetimeRenderer } from "./DatetimeRenderer";
 import { ConditionBuilder } from "./ConditionBuilder";
 import { CodeRenderer } from "./CodeRenderer";
 import { SwitchBuilder } from "./SwitchBuilder";
+import { CronRenderer } from "./CronRenderer";
 import { ToolsRenderer } from "./ToolsRenderer";
 import { resolveOptions, type ResolvedOptions } from "./options";
 import { useConnections } from "../hooks/useConnections";
@@ -32,6 +33,7 @@ export function PropertyRenderer({
 
   switch (prop.type) {
     case "string":
+      if (prop.name === "cron") return <CronRenderer prop={prop} value={value} onChange={onChange} />;
       return (
         <TextInput
           id={id}

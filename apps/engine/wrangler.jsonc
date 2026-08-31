@@ -106,21 +106,25 @@
   ],
 
   "vars": {
-    "FLENQ_ENV": "development"
+    "FLENQ_ENV": "development",
+    // Internal bridge auth (must match apps/api INTERNAL_TOKEN). A stable plaintext
+    // dev token is fine locally; staging/production override via secrets below.
+    "INTERNAL_TOKEN": "dev-flenq-internal-token"
   },
 
   "env": {
     "staging": {
       "name": "flenq-engine-staging",
+      "preview_urls": false,
       "vars": { "FLENQ_ENV": "staging" },
       "kv_namespaces": [
-        { "binding": "SESSION_STATE", "id": "placeholder-kv-staging" }
+        { "binding": "SESSION_STATE", "id": "7edce897944b4655815e27b29bda7f70" }
       ],
       "services": [
         { "binding": "API", "service": "flenq-api-staging" }
       ],
       "d1_databases": [
-        { "binding": "DB", "database_name": "flenq-staging", "database_id": "placeholder-staging" }
+        { "binding": "DB", "database_name": "flenq-staging", "database_id": "24d43a8a-d71d-498d-a826-ab5f27e86376" }
       ],
       "r2_buckets": [
         { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media-staging" }
@@ -153,15 +157,17 @@
     },
     "production": {
       "name": "flenq-engine",
+      "workers_dev": false,
+      "preview_urls": false,
       "vars": { "FLENQ_ENV": "production" },
       "kv_namespaces": [
-        { "binding": "SESSION_STATE", "id": "placeholder-kv-production" }
+        { "binding": "SESSION_STATE", "id": "2a4f120ade6a41f9bb670abda500db03" }
       ],
       "services": [
         { "binding": "API", "service": "flenq-api" }
       ],
       "d1_databases": [
-        { "binding": "DB", "database_name": "flenq", "database_id": "placeholder-production" }
+        { "binding": "DB", "database_name": "flenq", "database_id": "e9583547-338e-4546-b469-14c96273d484" }
       ],
       "r2_buckets": [
         { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media" }

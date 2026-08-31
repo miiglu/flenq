@@ -11,12 +11,17 @@
  *                  the Queue, this handler parses them and resumes the matching
  *                  agent's Workflow instance via sendEvent (at-least-once).
  */
-import { InboundEvent } from "@flenq/shared";
+import { InboundEvent, createLogger, errorFields } from "@flenq/shared";
+import { eq, desc } from "drizzle-orm";
+import { createEngineDb } from "./db/client";
+import { journals } from "./db/schema";
 import { INBOUND_EVENT_TYPE } from "./inbound";
 import type { AgentParams } from "./params";
 import type { PollConfig } from "./poll/poll-core";
 import { provisionTriggers } from "./triggers";
 import type { Env } from "./env";
+
+const log = createLogger({ service: "engine" });
 
 const EVENT_TYPES: Array<InboundEvent["type"]> = ["message", "webhook", "cron", "approval", "data_change"];
 
@@ -49,6 +54,19 @@ function buildEvent(body: Record<string, unknown>): InboundEvent | { error: stri
 }
 
 export async function handleFetch(request: Request, env: Env): Promise<Response> {
+  const start = Date.now();
+  const path = new URL(request.url).pathname;
+  try {
+    const res = await handleFetchInner(request, env);
+    log.info("request", undefined, { method: request.method, path, status: res.status, ms: Date.now() - start });
+    return res;
+  } catch (err) {
+    log.error("request.uncaught", undefined, { method: request.method, path, ...errorFields(err), ms: Date.now() - start });
+    throw err;
+  }
+}
+
+async function handleFetchInner(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
 
   if (request.method === "GET" && url.pathname === "/") {
@@ -73,9 +91,9 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       },
     });
     // Trigger → instance wiring: provision PollTrigger DOs + platform data
-    // watches declared by trigger blocks in the graph (docs/events-and-wait-v1.md §7).
-    // Webhook routes are registered on the API's public surface from the same
-    // scan helper; cron ingestion is a documented gap. Wiring is skipped without
+    // watches + SchedulerTrigger DOs declared by trigger blocks in the graph
+    // (docs/events-and-wait-v1.md §7/§8). Webhook routes are registered on the
+    // API's public surface from the same scan helper. Wiring is skipped without
     // an owner — BYOD/poll scoping and platform watch placement are owner-bound.
     if (body.ownerId) {
       await provisionTriggers(body.graph, env, {
@@ -84,6 +102,12 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
         ownerId: body.ownerId,
       });
     }
+    log.info("instance.created", undefined, {
+      trace: body.instanceId,
+      instanceId: body.instanceId,
+      agentId: body.agentId,
+      ownerId: body.ownerId,
+    });
     return new Response(JSON.stringify({ ok: true, instanceId: body.instanceId }), { status: 201 });
   }
 
@@ -165,6 +189,37 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
     });
   }
 
+  // Internal journal read — the API proxies `GET /journals` here because the
+  // engine owns the `journals` table (its D1) and the API's D1 is a different
+  // database. Token-gated by INTERNAL_TOKEN, same as the API's /internal routes.
+  if (request.method === "GET" && url.pathname === "/internal/journals") {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const instanceId = url.searchParams.get("instance_id");
+    if (!instanceId) return new Response(JSON.stringify({ error: "instance_id required" }), { status: 400, headers: { "content-type": "application/json" } });
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 100, 1), 200);
+    const rows = await createEngineDb(env.DB)
+      .select()
+      .from(journals)
+      .where(eq(journals.instanceId, instanceId))
+      .orderBy(desc(journals.createdAt))
+      .limit(limit);
+    const out = rows.map((r) => ({
+      id: r.id,
+      instanceId: r.instanceId,
+      nodeId: r.nodeId,
+      success: r.success,
+      error: r.error,
+      outputJson: r.outputJson,
+      createdAt: r.createdAt,
+    }));
+    return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
+  }
+
   return new Response("Not Found", { status: 404 });
 }
 
@@ -172,15 +227,22 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
   for (const msg of batch.messages) {
     const parsed = InboundEvent.safeParse(msg.body);
     if (!parsed.success) {
+      log.warn("inbound.invalid", "retrying malformed inbound event", errorFields(parsed.error));
       msg.retry();
       continue;
     }
     const ev = parsed.data;
+    const elog = log
+      .withTrace(ev.event_id)
+      .child({ instanceId: ev.instance_id, type: ev.type, channel: ev.channel });
 
     // Dedup: at-least-once means the same event id may arrive more than once.
     const dedupKey = `dedup:${ev.instance_id}:${ev.event_id}`;
     const seen = await env.SESSION_STATE.get(dedupKey);
-    if (seen) continue;
+    if (seen) {
+      elog.debug("inbound.dedup", "already processed");
+      continue;
+    }
     await env.SESSION_STATE.put(dedupKey, "1", { expirationTtl: 60 * 60 * 24 });
 
     const instance = await env.AGENT_WORKFLOW.get(ev.instance_id);
@@ -194,5 +256,6 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
         timestamp: ev.timestamp,
       },
     });
+    elog.info("inbound.resumed", undefined, { eventId: ev.event_id, timestamp: ev.timestamp });
   }
 }

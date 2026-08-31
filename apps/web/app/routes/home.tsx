@@ -1,19 +1,24 @@
-import { env } from "cloudflare:workers";
+import { useEffect } from "react";
+import { useNavigate } from "react-router";
+import { Theme, Loading } from "@carbon/react";
+import { isAuthenticated } from "~/lib/auth";
 
-import type { Route } from "./+types/home";
-import { Welcome } from "../welcome/welcome";
-
-export function meta({}: Route.MetaArgs) {
-  return [
-    { title: "New React Router App" },
-    { name: "description", content: "Welcome to React Router!" },
-  ];
+export function meta() {
+  return [{ title: "Flenq" }];
 }
 
-export function loader() {
-  return { message: env.VALUE_FROM_CLOUDFLARE };
-}
+export default function Home() {
+  const navigate = useNavigate();
 
-export default function Home({ loaderData }: Route.ComponentProps) {
-  return <Welcome message={loaderData.message} />;
+  useEffect(() => {
+    navigate(isAuthenticated() ? "/editor" : "/login", { replace: true });
+  }, [navigate]);
+
+  return (
+    <Theme theme="white">
+      <div style={{ display: "flex", minHeight: "100vh", alignItems: "center", justifyContent: "center" }}>
+        <Loading description="Loading Flenq…" withOverlay={false} />
+      </div>
+    </Theme>
+  );
 }

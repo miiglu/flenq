@@ -1,8 +1,11 @@
 import { Hono } from "hono";
+import { createLogger } from "@flenq/shared";
 import type { Env } from "../../env";
 import { createApiDb } from "../../db/client";
 import { resolveConnectionSecret } from "../connections/connections.repo";
 import { resolveUserFlow } from "../userflows/userflows.repo";
+
+const log = createLogger({ service: "api" });
 
 export const internalRoute = new Hono<{ Bindings: Env }>();
 
@@ -11,19 +14,30 @@ export const internalRoute = new Hono<{ Bindings: Env }>();
  * resolve a BYOD connection's type + config + credentials at runtime
  * (engine DB ≠ api D1; the api owns the `connections`/`secrets` tables).
  *
- * Internal-only: requests that arrive through Cloudflare's public edge carry a
- * `CF-Connecting-IP` header; service-binding requests do not. We reject anything
- * that has it, so this endpoint is unreachable from the public internet even
- * though it lives on the same Worker.
+ * Auth: the engine attaches `x-flenq-internal-token` matching `INTERNAL_TOKEN`.
+ * This replaces the old CF-Connecting-IP guard which was unreliable for
+ * service-bound traffic in local dev and in Cloudflare's production inter-worker
+ * routing.
  */
 internalRoute.get("/connections/:id", async (c) => {
-  if (c.req.header("cf-connecting-ip")) {
+  const token = c.req.header("x-flenq-internal-token");
+  const expected = c.env.INTERNAL_TOKEN;
+  if (!expected) {
+    log.warn("internal.token.missing", "INTERNAL_TOKEN not configured on the API — rejecting until it is set", { connection: c.req.param("id") });
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  if (token !== expected) {
+    log.warn("internal.token.invalid", "x-flenq-internal-token mismatch", { connection: c.req.param("id") });
     return c.json({ error: "Forbidden" } as never, 403);
   }
   const id = c.req.param("id");
   const ownerId = c.req.header("x-owner-id") ?? undefined;
   const resolved = await resolveConnectionSecret(createApiDb(c.env.DB), id, ownerId);
-  if (!resolved) return c.json({ error: "Not found" } as never, 404);
+  if (!resolved) {
+    log.info("internal.connections.miss", "no secret for connection", { connection: id, ownerId });
+    return c.json({ error: "Not found" } as never, 404);
+  }
+  log.debug("internal.connections.ok", undefined, { connection: id, ownerId });
   return c.json(resolved as never);
 });
 
@@ -33,12 +47,18 @@ internalRoute.get("/connections/:id", async (c) => {
  * the `userFlows` table. Ownership is enforced when `x-owner-id` is supplied.
  */
 internalRoute.get("/flows/:id", async (c) => {
-  if (c.req.header("cf-connecting-ip")) {
+  const token = c.req.header("x-flenq-internal-token");
+  const expected = c.env.INTERNAL_TOKEN;
+  if (!expected || token !== expected) {
+    log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", { flow: c.req.param("id") });
     return c.json({ error: "Forbidden" } as never, 403);
   }
   const id = c.req.param("id");
   const ownerId = c.req.header("x-owner-id") ?? undefined;
   const resolved = await resolveUserFlow(createApiDb(c.env.DB), id, ownerId);
-  if (!resolved) return c.json({ error: "Not found" } as never, 404);
+  if (!resolved) {
+    log.info("internal.flows.miss", "no flow for id", { flow: id, ownerId });
+    return c.json({ error: "Not found" } as never, 404);
+  }
   return c.json(resolved as never);
 });

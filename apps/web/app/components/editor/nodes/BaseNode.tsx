@@ -70,7 +70,7 @@ const groupColor: Record<string, string> = {
 
 export const BaseNode = memo(function BaseNode(props: NodeProps) {
   const type = props.type ?? "unknown";
-  const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string; fnKind?: string };
+  const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string; fnKind?: string; execState?: "running" | "success" | "error" };
   // Function blocks reuse the palette logo: fx for a plain Function, Flow for a callable.
   const Icon =
     type === "custom"
@@ -81,9 +81,25 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
   const accent = groupColor[type] ?? "#525252";
   const label = (props.data as { label?: string })?.label ?? type;
   const selected = props.selected;
+  const execState = data.execState;
   const inputs: string[] =
     (BLOCK_TYPES[type]?.inputs as Array<string> | undefined) ?? ["main"];
   const menu = useContext(NodeMenuContext);
+
+  // Execution highlight (n8n-style): running = pulsing accent ring,
+  // success = green glow, error = red glow.
+  const execStyle: React.CSSProperties =
+    execState === "success"
+      ? { boxShadow: "0 0 0 2px #24a148, 0 0 12px rgba(36,161,72,0.45)", borderColor: "#24a148" }
+      : execState === "error"
+        ? { boxShadow: "0 0 0 2px #da1e28, 0 0 12px rgba(218,30,40,0.45)", borderColor: "#da1e28" }
+        : execState === "running"
+          ? {
+              boxShadow: `0 0 0 2px ${accent}, 0 0 14px ${accent}`,
+              borderColor: accent,
+              animation: "flenq-exec-pulse 1.2s ease-in-out infinite",
+            }
+          : undefined;
 
   // Output handles: switch -> one per case name + default; condition -> Match/Else;
   // everything else -> single main output.
@@ -101,7 +117,7 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         : [{ id: "main", label: "out" }];
 
   return (
-    <Tile
+<Tile
       style={{
         minWidth: 180,
         padding: "0.75rem",
@@ -109,6 +125,7 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         borderColor: selected ? "var(--cds-focus)" : undefined,
         boxShadow: selected ? "0 0 0 1px var(--cds-focus)" : "0 1px 3px rgba(0,0,0,0.08)",
         transition: "box-shadow 150ms ease, border-color 150ms ease",
+        ...execStyle,
       }}
     >
       {inputs.length > 0 && (
@@ -197,6 +214,12 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
           </div>
         ))}
       </div>
+      <style>{`
+        @keyframes flenq-exec-pulse {
+          0%, 100% { box-shadow: 0 0 0 2px ${accent}, 0 0 6px ${accent}; }
+          50% { box-shadow: 0 0 0 3px ${accent}, 0 0 18px ${accent}; }
+        }
+      `}</style>
     </Tile>
   );
 });

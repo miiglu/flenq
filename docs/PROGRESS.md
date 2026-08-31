@@ -292,6 +292,85 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 
 ---
 
+## 5. Execution visibility + instance lifecycle (agreed plan, 2026-09-01)
+
+> Note: this is a *planned* section (agreed 2026-09-01, not yet built). The existing
+> "Pending / not yet built" list remains above; when phases land they move down here as ✅.
+
+Goal: **production-grade, n8n-style execution visibility** — every block in the palette
+runs for real, users watch the flow execute node-by-node, and deployed flows behave as
+one living instance per flow (or per chat session). Decisions recorded in this session.
+
+### Design facts (current behavior)
+- **One agent = one Workflow instance.** `createInstanceService` generates a fresh UUID
+  per create; the engine `WORKFLOW.create`s it and it parks at `wait-for-inbound` (24h
+  timeout). Re-running the editor **Run** spawns a *new* instance every time (zombies) —
+  the old one stays parked until timeout.
+- **Every flow parks after every turn** (`while(true) { collect-inbound → run-turn →
+  waitForEvent }`). There is no "end of flow" concept: flows sleep indefinitely until the
+  24h timeout kills them, and nothing re-arms the park.
+- **Chat is NOT multi-user safe:** all sessions share the agent's single instance →
+  state (memory/journals) collides across users. `ChatSession` DO and the chat adapter are
+  already session-scoped, but the *instance* is not keyed by session.
+- **Journals are engine-owned, in the engine D1.** The API's D1 is a different database,
+  so `GET /journals` on the API used to read an empty table. Fixed 2026-09-01: engine
+  exposes `GET /internal/journals` (token-gated via `INTERNAL_TOKEN`, Drizzle read) and
+  the API proxies it over the `ENGINE` service binding.
+- **Journals are completion-only + polled.** Nodes are journaled *after* they finish
+  (`success`/`error`/`outputJson`); the UI polls at 1.5s. Fast flows therefore light all
+  nodes green at once — no running pulse, no sequence, no path.
+
+### Phase 1 — Instance lifecycle (foundation)
+- **Resume-or-create**: `POST /instances` (and the deploy path) reuses a parked instance
+  instead of always creating:
+  - keyed **per flow** (`agentId`) for webhook/cron/poll/data_change (singleton),
+  - keyed **per session** (`agentId + sessionId`) for chat (multi-user isolation),
+  - editor **Run** keeps creating fresh instances (testing ground, by design).
+- **Terminal state**: flows either re-arm their park (always-on: webhook/cron/deploy) or
+  end explicitly (graph completes without a wait → instance completes and frees itself).
+- **Run history records**: `instances` rows + status transitions (running/ended/errored)
+  power the Runs-history UI (Phase 4).
+
+### Phase 2 — Full telemetry (the "4 things" + streaming)
+- **Node-start events**: engine emits `node.running` before a node executes (extend the
+  interpreter's `onNode` hook → journal `status: "running"` rows), then `node.completed`
+  with success/error/output.
+- **Path + turn in journals**: record the edge taken (source→target) and the turn number,
+  so branch animation is factual (condition/switch true/false) across multi-turn flows.
+- **Run lifecycle**: `run.started` / `run.finished` with explicit end — UI stops cleanly.
+- **SSE stream** per instance (replaces 1.5s polling) for genuine real-time delivery.
+- **Fail-loudly**: executors return `{ ok: false, error }` when a required adapter/binding
+  is missing instead of silent `fallback: true` — a red node with a reason, never a green
+  lie. (ai/browser/chat/data/media/memory executors today fall back silently.)
+
+### Phase 3 — Execution visualization (UI)
+- **Sequential check badges**: per-node status overlay (✓ green / ✕ red / spinner ⏳),
+  revealed in execution order (journals by `createdAt`), paced ~300–500ms per node so
+  fast flows still narrate a sequence (n8n-style display replay; slow blocks are genuine).
+- **Animated edge activation**: an edge lights up + animates only when the token travels
+  source→target (based on Phase 2 path data), so branches show the real path taken.
+- **Output panel**: click a node → its `outputJson` (CodeSnippet) + error reason.
+- **Run console**: bottom drawer listing executed nodes chronologically with status tags,
+  durations, expandable outputs.
+
+### Phase 4 — Run history / version-control UI
+- **Runs list** (per agent): instance id, time, status, duration.
+- Each run renders its **graph snapshot as it was at that run** (`instances.flow_graph`),
+  with a "flow changed since this run" indicator when the current canvas differs.
+- Unrelated to editor undo/redo — undo/redo is the in-memory editing buffer (client-only,
+  resets on reload) and never interacts with persisted runs/versions.
+
+### Phase 5 — Block confidence (production readiness)
+- **Wire remaining adapters in staging**: browser (Stagehand credentials), web_search
+  (`SEARCH_ENDPOINT` var); verify AI/data/chat/memory/media already wired.
+- **Coverage matrix**: one engine test per executor proving real (non-fallback) execution
+  with a mock adapter — condition/switch/delay/wait/http/web_search/custom/ai/agent/data/
+  memory/chat/media/browser.
+- **Real E2E flows** in staging: webhook → AI → chat-output; cron echo; agent-with-tool;
+  data_store write → platform watch fire; multi-session chat bot.
+
+---
+
 ## 6. Notable environment notes
 - Node v22.18.0 triggers a React Router warning (wants >22.22.0); build/dev still run.
 - Shared package must be **rebuilt** (`pnpm build` in `packages/shared`) after editing

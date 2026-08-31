@@ -138,6 +138,10 @@ export interface Env {
   /** Service binding to the API Worker — runtime connection-resolver bridge
    *  (engine DB ≠ api D1). Used by `apiSecretsResolver` to fetch BYOD credentials. */
   API?: Fetcher;
+  /** Shared secret authenticating the engine → API internal bridge (must match the
+   *  API's `INTERNAL_TOKEN`). Sent as `x-flenq-internal-token`. Absent only in local
+   *  dev against a shared D1 (direct fallback reads, no HTTP bridge used). */
+  INTERNAL_TOKEN?: string;
   /** Per-owner platform data store Durable Object (managed `data_store` records). */
   DATA_STORE?: DataStoreBinding;
   /** Per-trigger poll Durable Object (data_change poll watching). */
