@@ -75,7 +75,7 @@
   "durable_objects": {
     "bindings": [
       { "name": "CHAT_SESSION", "class_name": "ChatSession" },
-      { "name": "DATA_STORE", "class_name": "DataStore" },
+      { "name": "DATA_STORE", "class_name": "DataStoreV2" },
       { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
       { "name": "SCHEDULER_TRIGGER", "class_name": "SchedulerTrigger" },
       { "name": "MEMORY_DO", "class_name": "MemoryDO" }
@@ -86,7 +86,8 @@
     { "tag": "v2", "new_classes": ["DataStore"] },
     { "tag": "v3", "new_classes": ["PollTrigger"] },
     { "tag": "v4", "new_sqlite_classes": ["MemoryDO"] },
-    { "tag": "v5", "new_classes": ["SchedulerTrigger"] }
+    { "tag": "v5", "new_classes": ["SchedulerTrigger"] },
+    { "tag": "v6", "new_sqlite_classes": ["DataStoreV2"] }
   ],
 
   // Durable semantic memory index (memory block + agent recall, architecture §7.10 /
@@ -148,7 +149,7 @@
       "durable_objects": {
         "bindings": [
           { "name": "CHAT_SESSION", "class_name": "ChatSession" },
-          { "name": "DATA_STORE", "class_name": "DataStore" },
+          { "name": "DATA_STORE", "class_name": "DataStoreV2" },
           { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
           { "name": "SCHEDULER_TRIGGER", "class_name": "SchedulerTrigger" },
           { "name": "MEMORY_DO", "class_name": "MemoryDO" }
@@ -191,7 +192,7 @@
       "durable_objects": {
         "bindings": [
           { "name": "CHAT_SESSION", "class_name": "ChatSession" },
-          { "name": "DATA_STORE", "class_name": "DataStore" },
+          { "name": "DATA_STORE", "class_name": "DataStoreV2" },
           { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
           { "name": "SCHEDULER_TRIGGER", "class_name": "SchedulerTrigger" },
           { "name": "MEMORY_DO", "class_name": "MemoryDO" }

@@ -29,6 +29,9 @@ export const aiExecutor = (adapter: AiAdapter | undefined): Executor => {
       if (!adapter) {
         throw new Error(`AI adapter not configured — bind the AI resource (or gateway) before using the ${operation} operation`);
       }
+      if (!model) {
+        throw new Error(`AI block requires a model — pick one in the inspector (e.g. @cf/meta/llama-3.2-3b-instruct)`);
+      }
       const out = await step(`ai:${operation}`, () =>
         adapter.generate({ provider, model, prompt, temperature, signal: input.signal }),
       );

@@ -137,6 +137,10 @@ export function getInstance(id: string) {
   return apiFetch<InstanceRecord>(`/instances/${encodeURIComponent(id)}`);
 }
 
+export function testNode(payload: { type: string; config?: Record<string, unknown>; nodeId?: string }) {
+  return apiFetch<{ ok: boolean; output?: unknown; error?: string }>(`/test-node`, { method: "POST", body: JSON.stringify(payload) });
+}
+
 export interface JournalRecord {
   id: number;
   instanceId: string;

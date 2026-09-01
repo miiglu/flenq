@@ -7,6 +7,7 @@ import { CodeRenderer } from "./CodeRenderer";
 import { SwitchBuilder } from "./SwitchBuilder";
 import { CronRenderer } from "./CronRenderer";
 import { ToolsRenderer } from "./ToolsRenderer";
+import { DeclaredOutputsRenderer } from "./DeclaredOutputsRenderer";
 import { resolveOptions, type ResolvedOptions } from "./options";
 import { useConnections } from "../hooks/useConnections";
 import { useFunctions } from "../hooks/useFunctions";
@@ -74,9 +75,10 @@ export function PropertyRenderer({
     case "options":
       return <OptionsField prop={prop} value={value} onChange={onChange} config={config} />;
     case "code":
+      if (prop.name === "declaredOutputs") return <DeclaredOutputsRenderer value={value} onChange={onChange} />;
       return <CodeRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;
     case "filter":
-      return <ConditionBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
+      return <ConditionBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;
     case "collection":
       if (prop.name === "tools") {
         return <ToolsRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} functionsRefreshKey={functionsRefreshKey} />;

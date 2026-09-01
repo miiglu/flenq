@@ -33,10 +33,12 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
       if (!adapter) {
         throw new Error(`Browser adapter not configured — bind the Browser (Stagehand) resource before using ${action}`);
       }
+      if (action === "screenshot" && !adapter.screenshot) {
+        throw new Error("Browser adapter has no screenshot support");
+      }
       const out = await step<{ data?: unknown; ok?: boolean; url?: string; key?: string }>(`browser:${action}`, () => {
         if (action === "screenshot") {
-          if (!adapter.screenshot) throw new Error("Browser adapter has no screenshot support");
-          return adapter.screenshot({ url, selector, maxSeconds, signal: input.signal, saveToStorage, fileName });
+          return adapter.screenshot!({ url, selector, maxSeconds, signal: input.signal, saveToStorage, fileName });
         }
         if (action === "goto" || action === "click" || action === "fill") {
           return adapter.navigate({ url, selector, maxSeconds, signal: input.signal });

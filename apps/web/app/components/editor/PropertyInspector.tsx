@@ -1,5 +1,5 @@
-import { Button, InlineNotification, Stack, Tile } from "@carbon/react";
-import { TrashCan, Close, Download as ExportIcon, ImportExport } from "@carbon/icons-react";
+import { Button, InlineNotification, Stack, Tile, CodeSnippet } from "@carbon/react";
+import { TrashCan, Close, Download as ExportIcon, ImportExport, Play } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { FlowNode } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
@@ -89,6 +89,8 @@ export function PropertyInspector({
   onDeleteFunction,
   bindSources,
   functionsRefreshKey,
+  onTest,
+  lastOutput,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
@@ -99,6 +101,8 @@ export function PropertyInspector({
   onDeleteFunction?: (fnId: string) => void;
   bindSources?: BindSource[];
   functionsRefreshKey?: number;
+  onTest?: (nodeId: string) => void;
+  lastOutput?: unknown;
 }) {
   if (!node) {
     return (
@@ -135,10 +139,36 @@ export function PropertyInspector({
             <Button kind="ghost" size="sm" renderIcon={ImportExport} iconDescription="Import node from JSON" tooltipPosition="bottom" hasIconOnly onClick={() => importNode(node, onImportNode)} />
           )}
           <Button kind="danger--ghost" size="sm" renderIcon={TrashCan} iconDescription="Delete node" tooltipPosition="bottom" hasIconOnly onClick={onDelete} />
+          {onTest && <Button kind="ghost" size="sm" renderIcon={Play} iconDescription="Test this block" tooltipPosition="bottom" hasIconOnly onClick={() => onTest(node.id)} />}
         </div>
       </div>
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "0.75rem" }}>
         <Stack gap={4}>
+          {lastOutput !== undefined && (
+            <div style={{ background: "var(--cds-layer-02)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, padding: "0.5rem" }}>
+              <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.25rem" }}>Last test output</div>
+              <CodeSnippet type="multi" feedback="Copied to clipboard" style={{ maxHeight: 160, overflowY: "auto" }}>
+                {(() => {
+                  try {
+                    return JSON.stringify(typeof lastOutput === "string" ? JSON.parse(lastOutput as string) : lastOutput, null, 2);
+                  } catch {
+                    return String(lastOutput);
+                  }
+                })()}
+              </CodeSnippet>
+            </div>
+          )}
+          <div>
+            <label style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--cds-text-secondary)", display: "block", marginBottom: "0.25rem" }}>Block name</label>
+            <input
+              type="text"
+              value={node.name ?? ""}
+              placeholder={def.displayName}
+              onChange={(e) => onChange({ name: (e.target as HTMLInputElement).value || undefined })}
+              style={{ width: "100%", fontSize: "0.875rem", padding: "6px 8px", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, background: "var(--cds-field-01)", color: "var(--cds-text-primary)", boxSizing: "border-box" }}
+            />
+            <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: "0.25rem 0 0" }}>Optional — shown on the canvas. Leave blank for default.</p>
+          </div>
           {node.type === "data_store" ? (
             <DataStoreRenderer node={node} onChange={onChange} bindSources={bindSources} functionsRefreshKey={functionsRefreshKey} />
           ) : node.type === "custom" ? (

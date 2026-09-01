@@ -62,16 +62,21 @@ function needsRightValue(operation: string, type: FilterOperatorType) {
   return true;
 }
 
+import { BindingPicker } from "./BindingPicker";
+import type { BindSource } from "./bindings";
+
 export function ConditionBuilder({
   prop,
   value,
   onChange,
   nodeId,
+  bindSources,
 }: {
   prop: FilterProperty;
   value: unknown;
   onChange: (v: unknown) => void;
   nodeId: string;
+  bindSources?: BindSource[];
 }) {
   const schema = useMemo(() => hydrate(value), [value]);
   const id = `${nodeId}-${prop.name}`;
@@ -193,10 +198,16 @@ export function ConditionBuilder({
                 size="sm"
               />
 
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <FormLabel style={{ margin: 0 }}>Value to check</FormLabel>
+                {bindSources && bindSources.length > 0 && (
+                  <BindingPicker sources={bindSources} onInsert={(snippet) => updateCondition(idx, { leftValue: snippet })} />
+                )}
+              </div>
               <TextInput
                 id={`${id}-${idx}-left`}
-                labelText="Value to check"
-                placeholder="e.g. Webhook → body → price"
+                labelText=""
+                placeholder="e.g. {{ step.n_nk7tjyd.status }}"
                 size="sm"
                 value={String(cond.leftValue ?? "")}
                 onChange={(e) => updateCondition(idx, { leftValue: (e.target as HTMLInputElement).value })}

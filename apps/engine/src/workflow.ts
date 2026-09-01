@@ -187,11 +187,10 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
   private async journal(result: NodeResult, db: EngineDb, instanceId: string): Promise<void> {
     try {
-      // Complete the pending "running" row (inserted by journalStart) rather
-      // than appending a second row, so one row per node execution carries the
-      // full start→finish lifecycle.
+      // Insert a completion row (new id) so the SSE tail (`id > lastId`) sees it.
+      // Keep the original `running` row for live pulse; completion carries same startedAt.
       const pending = await db
-        .select({ id: journals.id })
+        .select({ id: journals.id, startedAt: journals.startedAt })
         .from(journals)
         .where(
           and(
@@ -204,14 +203,18 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         .limit(1);
       if (pending.length > 0) {
         await db
-          .update(journals)
-          .set({
+          .insert(journals)
+          .values({
+            instanceId,
+            nodeId: result.nodeId,
             success: result.success ? 1 : 0,
             status: result.success ? "success" : "error",
             error: result.error ?? null,
             outputJson: JSON.stringify(result.output),
+            fromEdge: result.fromEdge ?? null,
+            turn: result.turn ?? 0,
+            startedAt: pending[0].startedAt,
           })
-          .where(eq(journals.id, pending[0].id))
           .run();
         return;
       }

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, HeaderGlobalBar, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton } from "@carbon/react";
-import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart } from "@carbon/icons-react";
+import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, HeaderGlobalBar, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet } from "@carbon/react";
+import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, MagicWand } from "@carbon/icons-react";
 import { ThemeToggle, ProfileMenu } from "~/components/AppHeader";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { computeBindSources } from "~/components/editor/property-renderers/bindings";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
-import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, streamJournals } from "~/lib/api";
+import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, streamJournals, testNode } from "~/lib/api";
 import type { JournalRecord } from "~/lib/api";
 import { isAuthenticated } from "~/lib/auth";
 import { useAppTheme } from "~/lib/theme";
@@ -57,6 +57,13 @@ export default function Editor() {
   const [agentList, setAgentList] = useState<AgentRecord[]>([]);
   const [runState, setRunState] = useState<{ running: boolean; ok: boolean; msg: string; instanceId?: string } | null>(null);
   const [runInstanceId, setRunInstanceId] = useState<string | null>(null);
+  const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
+  const [lastOutputs, setLastOutputs] = useState<Record<string, unknown>>({});
+  const [edgeExec, setEdgeExec] = useState<Record<string, "active" | "done">>({});
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const execQueue = useRef<JournalRecord[]>([]);
+  const execTimer = useRef<number | null>(null);
 
   const editing = editingFunctionId !== null;
 
@@ -82,6 +89,7 @@ export default function Editor() {
   const future = useRef<{ n: Node[]; e: Edge[] }[]>([]);
   const baseline = useRef<{ n: Node[]; e: Edge[] } | null>(null);
   const recTimer = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const syncFlags = useCallback(() => {
     setCanUndo(history.current.length > 0);
@@ -117,6 +125,7 @@ export default function Editor() {
     );
     setEdgeExec({});
     setExecConsole([]);
+    setLastOutputs({});
   }, []);
 
   const setRfNodes = useCallback((updater: Node[] | ((prev: Node[]) => Node[])) => {
@@ -530,8 +539,8 @@ export default function Editor() {
   }, [rfNodes, selectedId]);
 
   const bindSources = useMemo(
-    () => (selectedId ? computeBindSources(rfNodes as never, rfEdges as never, selectedId, customFunctions) : []),
-    [rfNodes, rfEdges, selectedId, customFunctions],
+    () => (selectedId ? computeBindSources(rfNodes as never, rfEdges as never, selectedId, customFunctions, lastOutputs) : []),
+    [rfNodes, rfEdges, selectedId, customFunctions, lastOutputs],
   );
 
   // Fetch agent list for flow switcher
@@ -760,15 +769,108 @@ export default function Editor() {
     setTimeout(() => setRunState(null), 6000);
   }, [agentId, rfNodes, rfEdges, resetExecution]);
 
+  const handleExport = useCallback(() => {
+    const graph = fromReactFlow(rfNodes as never, rfEdges as never);
+    const payload = { name: agentList.find((a) => a.id === agentId)?.name ?? "flow", flowGraph: graph, exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `flenq-flow-${(payload.name as string).replace(/\s+/g, "-")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [rfNodes, rfEdges, agentList, agentId]);
+
+  const handleImport = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(String(reader.result));
+        const graph = (data.flowGraph ?? data) as { nodes?: unknown[]; edges?: unknown[] };
+        if (graph?.nodes) setRfNodes(toReactFlowNodes(graph.nodes as never));
+        if (graph?.edges) setRfEdges(toReactFlowEdges(graph.edges as never));
+        setSaveState({ ok: true, msg: `Imported ${graph.nodes?.length ?? 0} blocks` });
+        setTimeout(() => setSaveState(null), 3000);
+      } catch (err) {
+        setSaveState({ ok: false, msg: `Import failed: ${err instanceof Error ? err.message : String(err)}` });
+        setTimeout(() => setSaveState(null), 3000);
+      }
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    };
+    reader.readAsText(file);
+  }, []);
+
+  const handleLoadTemplate = useCallback(() => {
+    const template = {
+      nodes: [
+        { id: "n_s1", type: "trigger_scheduler", position: { x: 0, y: 80 }, data: { label: "Scheduler", config: { mode: "cron", cron: "*/2 * * * *", timezone: "UTC" } } },
+        { id: "n_h1", type: "http_request", position: { x: 260, y: 80 }, data: { label: "HTTP", config: { method: "GET", url: "https://jsonplaceholder.typicode.com/posts/1", retryCount: 1 } } },
+        { id: "n_c1", type: "condition", position: { x: 520, y: 80 }, data: { label: "If 200", config: { conditions: { combinator: "and", conditions: [{ id: "c1", leftValue: "{{ step.n_h1.status }}", operator: { type: "number", operation: "equals" }, rightValue: 200 }], options: { caseSensitive: true, typeValidation: "strict", version: 1 } } } } },
+        { id: "n_a1", type: "ai", position: { x: 780, y: 40 }, data: { label: "AI Summary", config: { operation: "generate", provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", prompt: "Summarize this post title: {{ step.n_h1.body.title }}", temperature: 0.7, retryCount: 1 } } },
+        { id: "n_d1", type: "data_store", position: { x: 780, y: 160 }, data: { label: "Store", config: { operation: "insert", connection: "platform", table: "response", values: { status: "{{ step.n_h1.status }}", title: "{{ step.n_h1.body.title }}" }, retryCount: 1 } } },
+        { id: "n_chat", type: "chat_output", position: { x: 1040, y: 80 }, data: { label: "Chat Output", config: { channel: "web-chat", stream: true } } },
+      ],
+      edges: [
+        { id: "e1", source: "n_s1", target: "n_h1" },
+        { id: "e2", source: "n_h1", target: "n_c1" },
+        { id: "e3", source: "n_c1", sourceHandle: "true", target: "n_a1" },
+        { id: "e4", source: "n_c1", sourceHandle: "false", target: "n_d1" },
+        { id: "e5", source: "n_a1", target: "n_chat" },
+        { id: "e6", source: "n_d1", target: "n_chat" },
+      ],
+    };
+    setRfNodes(template.nodes as never);
+    setRfEdges(template.edges as never);
+    setSaveState({ ok: true, msg: "Loaded test template — all blocks wired with live bindings" });
+    setTimeout(() => setSaveState(null), 3000);
+  }, []);
+
+  const handleTestNode = useCallback(async (nodeId: string) => {
+    const node = rfNodes.find((n) => n.id === nodeId) as unknown as { id: string; type?: string; data?: { config?: Record<string, unknown> } } | undefined;
+    if (!node) return;
+    const type = (node as { type?: string }).type ?? "unknown";
+    const config = (node as { data?: { config?: Record<string, unknown> } }).data?.config ?? {};
+    // light up running
+    setRfNodesRaw((prev) => prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, execState: "running" } } : n)));
+    setConsoleOpen(true);
+    const started: JournalRecord = { id: Date.now(), instanceId: "test", nodeId, success: 0, error: null, outputJson: "{}", status: "running", startedAt: new Date().toISOString(), fromEdge: null, turn: 0, createdAt: new Date().toISOString() };
+    setExecConsole((prev) => [...prev, started]);
+    try {
+      const res = await testNode({ type, config, nodeId });
+      const success = res.ok;
+      const outputJson = JSON.stringify(res.output ?? res.error ?? {});
+      const journal: JournalRecord = { id: Date.now() + 1, instanceId: "test", nodeId, success: success ? 1 : 0, error: res.error ?? null, outputJson, status: success ? "success" : "error", startedAt: started.startedAt, fromEdge: null, turn: 0, createdAt: new Date().toISOString() };
+      setExecConsole((prev) => [...prev.filter((j) => j.id !== started.id), journal]);
+      setRfNodesRaw((prev) => prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, execState: success ? "success" : "error" } } : n)));
+      if (success && res.output && typeof res.output === "object") {
+        setLastOutputs((prev) => ({ ...prev, [nodeId]: res.output as Record<string, unknown> }));
+        // Auto-populate declared outputs so the picker shows live fields immediately
+        // for the next node — replaces curated, not merged.
+        const keys = Object.keys(res.output as Record<string, unknown>).slice(0, 20);
+        if (keys.length > 0) {
+          setRfNodesRaw((prev) =>
+            prev.map((n) => {
+              if (n.id !== nodeId) return n;
+              const cfg = (n.data?.config as Record<string, unknown>) ?? {};
+              return { ...n, data: { ...n.data, config: { ...cfg, declaredOutputs: keys } } };
+            }),
+          );
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const journal: JournalRecord = { id: Date.now() + 1, instanceId: "test", nodeId, success: 0, error: msg, outputJson: JSON.stringify({ error: msg }), status: "error", startedAt: started.startedAt, fromEdge: null, turn: 0, createdAt: new Date().toISOString() };
+      setExecConsole((prev) => [...prev.filter((j) => j.id !== started.id), journal]);
+      setRfNodesRaw((prev) => prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, execState: "error" } } : n)));
+    }
+  }, [rfNodes]);
+
   // Execution tracing — live SSE stream from the engine (via API proxy). Journal
-// events are applied one-by-one with pacing (~380ms) so fast flows still narrate
-// a sequence: node pulses → check, edge animates as the token travels along the
-// real path (fromEdge), run.started/run.finished bound the console.
-const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
-  const [edgeExec, setEdgeExec] = useState<Record<string, "active" | "done">>({});
-  const [consoleOpen, setConsoleOpen] = useState(false);
-  const execQueue = useRef<JournalRecord[]>([]);
-  const execTimer = useRef<number | null>(null);
+  // events are applied one-by-one with pacing (~380ms) so fast flows still narrate
+  // a sequence: node pulses → check, edge animates as the token travels along the
+  // real path (fromEdge), run.started/run.finished bound the console.
 
   const applyExecJournal = useCallback((j: JournalRecord) => {
     if (j.nodeId === "run.started") {
@@ -796,6 +898,12 @@ const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
     }
     if (j.nodeId !== "run.finished") {
       setExecConsole((prev) => [...prev, j]);
+    }
+    if (j.status === "success" && j.outputJson) {
+      try {
+        const out = JSON.parse(j.outputJson);
+        if (out && typeof out === "object") setLastOutputs((prev) => ({ ...prev, [j.nodeId]: out as Record<string, unknown> }));
+      } catch {}
     }
   }, []);
 
@@ -962,6 +1070,9 @@ const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
             {execConsole.length > 0 && (
               <Button kind="ghost" size="sm" renderIcon={Restart} iconDescription="Reset execution trace" tooltipPosition="bottom" hasIconOnly onClick={resetExecution} />
             )}
+            <Button kind="ghost" size="sm" renderIcon={Download} iconDescription="Export flow" tooltipPosition="bottom" hasIconOnly onClick={handleExport} disabled={rfNodes.length === 0} />
+            <Button kind="ghost" size="sm" renderIcon={Upload} iconDescription="Import flow" tooltipPosition="bottom" hasIconOnly onClick={() => fileInputRef.current?.click()} />
+            <Button kind="ghost" size="sm" renderIcon={MagicWand} iconDescription="Load test template" tooltipPosition="bottom" hasIconOnly onClick={handleLoadTemplate} disabled={editing} />
             <Button kind="ghost" size="sm" renderIcon={Play} onClick={handleValidate}>
               Validate
             </Button>
@@ -982,6 +1093,7 @@ const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
             <ProfileMenu />
           </HeaderGlobalBar>
         </Header>
+        <input ref={fileInputRef} type="file" accept=".json" style={{ display: "none" }} onChange={handleImport} />
 
         {/* Content wrapper offset by fixed header (3rem) — toast overlay */}
         <div className={styles.content}>
@@ -1034,12 +1146,15 @@ const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
               onEdgesChange={setRfEdges}
               onSelectionChange={setSelectedId}
               onAdd={handleAddBlock}
+              onTestNode={handleTestNode}
             />
 
             <PropertyInspector
               node={selectedNode}
               bindSources={bindSources}
               functionsRefreshKey={functionsRefreshKey}
+              onTest={handleTestNode}
+              lastOutput={selectedId ? lastOutputs[selectedId] : undefined}
               onEditFunction={handleEditFunction}
               onDeleteFunction={handleDeleteFunction}
               onChange={(patch) => {
@@ -1090,20 +1205,45 @@ const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
                 {execConsole.length === 0 && (
                   <div style={{ padding: "0.75rem 1rem", fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>Waiting for execution events…</div>
                 )}
-                {execConsole.map((j, i) => (
-                  <div key={`${j.id}-${i}`} style={{ display: "flex", gap: "0.5rem", alignItems: "flex-start", padding: "0.3rem 1rem", cursor: "pointer" }} onClick={() => setSelectedId(j.nodeId)}>
-                    <span style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)", width: 42, flexShrink: 0, paddingTop: "0.15rem" }}>
-                      {j.status === "running" ? "⏳" : j.status === "success" ? "✓" : "✕"}
-                    </span>
-                    <span style={{ fontSize: "0.75rem", fontFamily: "Geist", fontWeight: 600, minWidth: 110, flexShrink: 0 }}>{j.nodeId}</span>
-                    <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", minWidth: 46, flexShrink: 0 }}>T{j.turn}</span>
-                    {j.error ? (
-                      <span style={{ fontSize: "0.7rem", color: "var(--cds-support-error)" }}>{j.error}</span>
-                    ) : (
-                      <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{j.outputJson}</span>
-                    )}
-                  </div>
-                ))}
+                {execConsole.map((j, i) => {
+                  const isExpanded = expandedId === j.id;
+                  let pretty = j.outputJson;
+                  try {
+                    const parsed = JSON.parse(j.outputJson);
+                    pretty = JSON.stringify(parsed, null, 2);
+                  } catch {}
+                  return (
+                    <div key={`${j.id}-${i}`} style={{ borderBottom: "1px solid var(--cds-border-subtle-01)" }}>
+                      <div
+                        style={{ display: "flex", gap: "0.5rem", alignItems: "flex-start", padding: "0.3rem 1rem", cursor: "pointer" }}
+                        onClick={() => {
+                          setSelectedId(j.nodeId);
+                          setExpandedId(isExpanded ? null : j.id);
+                        }}
+                      >
+                        <span style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)", width: 42, flexShrink: 0, paddingTop: "0.15rem" }}>
+                          {j.status === "running" ? "⏳" : j.status === "success" ? "✓" : "✕"}
+                        </span>
+                        <span style={{ fontSize: "0.75rem", fontFamily: "Geist", fontWeight: 600, minWidth: 110, flexShrink: 0 }}>{j.nodeId}</span>
+                        <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", minWidth: 46, flexShrink: 0 }}>T{j.turn}</span>
+                        {j.error ? (
+                          <span style={{ fontSize: "0.7rem", color: "var(--cds-support-error)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{j.error}</span>
+                        ) : (
+                          <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{j.outputJson.slice(0, 80)}</span>
+                        )}
+                      </div>
+                      {isExpanded && (
+                        <div style={{ padding: "0 1rem 0.5rem 3.2rem" }}>
+                          {j.error ? (
+                            <CodeSnippet type="multi" feedback="Copied to clipboard">{j.error}</CodeSnippet>
+                          ) : (
+                            <CodeSnippet type="multi" feedback="Copied to clipboard">{pretty}</CodeSnippet>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

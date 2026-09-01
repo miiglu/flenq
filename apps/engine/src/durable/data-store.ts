@@ -25,6 +25,11 @@ import {
  * Watch firing is best-effort — a queue failure never breaks the store write.
  */
 export class DataStore extends DurableObject<Env> {
+  // Legacy non-SQLite class (v2) — kept for binding compatibility until v6 DataStoreV2 takes over.
+  // New deployments use DataStoreV2 (SQLite). Do not use DataStore for new bindings.
+}
+
+export class DataStoreV2 extends DurableObject<Env> {
   private get sql(): SqlLike {
     return this.ctx.storage.sql as unknown as SqlLike;
   }

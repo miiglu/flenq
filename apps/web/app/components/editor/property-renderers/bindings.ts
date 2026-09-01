@@ -64,8 +64,16 @@ const OUTPUT_TREES: Record<string, BindNode[]> = {
   ],
   http_request: [
     field("status", "status"),
-    obj("body", "body", [["body.id", "id"], ["body.name", "name"], ["body.email", "email"]]),
-    field("headers", "headers"),
+    field("ok", "ok"),
+    obj("headers", "headers", [
+      ["headers.content-type", "content-type"],
+      ["headers.content-length", "content-length"],
+      ["headers.cf-ray", "cf-ray"],
+      ["headers.cache-control", "cache-control"],
+      ["headers.content-encoding", "content-encoding"],
+    ]),
+    field("body", "body"),
+    obj("body", "body (json)", [["body.id", "id"], ["body.name", "name"], ["body.email", "email"]]),
   ],
   ai: [field("text", "text"), field("usage", "usage")],
   agent: [field("text", "text"), field("usage", "usage")],
@@ -156,12 +164,41 @@ export function buildFunctionTree(graph: unknown): BindNode[] {
   return out;
 }
 
+function inferNodes(value: unknown, basePath: string, label: string, depth = 0): BindNode | null {
+  if (depth > 3) return field(basePath, label);
+  if (value === null || value === undefined) return field(basePath, label);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return arr(`${basePath}[0]`, `${label}[]`);
+    const child = inferNodes(value[0], `${basePath}[0]`, "item", depth + 1);
+    return arr(`${basePath}[0]`, `${label}[]`, child ? [child] : []);
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).slice(0, 20);
+    if (entries.length === 0) return field(basePath, label);
+    return obj(basePath, label, entries.map(([k, v]) => {
+      const p = `${basePath}.${k}`;
+      const n = inferNodes(v, p, k, depth + 1);
+      return n ? [p, n.label] as [string, string] : [p, k] as [string, string];
+    }));
+  }
+  return field(basePath, label);
+}
+
+function liveTreeFor(nodeId: string, lastOutputs: Record<string, unknown>): BindNode[] | null {
+  const out = lastOutputs[nodeId];
+  if (out === undefined || out === null) return null;
+  if (typeof out !== "object") return [field("value", "value")];
+  const entries = Object.entries(out as Record<string, unknown>).slice(0, 30);
+  return entries.map(([k, v]) => inferNodes(v, k, k) ?? field(k, k));
+}
+
 /** All nodes that feed (transitively) into `currentId`, in flow order. */
 export function computeBindSources(
   nodes: NodeLike[],
   edges: EdgeLike[],
   currentId: string,
   subFlows?: SubFlowLike[],
+  lastOutputs?: Record<string, unknown>,
 ): BindSource[] {
   const adj: Record<string, string[]> = {};
   for (const e of edges) (adj[e.target] ??= []).push(e.source);
@@ -193,10 +230,34 @@ export function computeBindSources(
       };
     }
 
+    const curated = OUTPUT_TREES[type] ?? [];
+    const cfg = nodeConfig(node);
+    const declared = cfg.declaredOutputs as unknown;
+    let extra: BindNode[] = [];
+    if (Array.isArray(declared)) {
+      extra = (declared as Array<string | { path: string; label?: string }>)
+        .map((d) => {
+          if (typeof d === "string" && d.trim()) return field(d.trim(), d.trim().split(".").pop()!);
+          if (d && typeof d === "object" && typeof (d as { path?: unknown }).path === "string" && (d as { path: string }).path.trim()) {
+            const p = (d as { path: string }).path.trim();
+            return field(p, (d as { label?: string }).label?.trim() || p.split(".").pop()!);
+          }
+          return null;
+        })
+        .filter(Boolean) as BindNode[];
+    }
+    const live = lastOutputs ? liveTreeFor(id, lastOutputs) : null;
+    // Live replaces curated when available — no duplicate status/body, no confusion.
+    let tree: BindNode[];
+    if (live && live.length > 0) {
+      tree = [...live, ...extra.filter((e) => !live.some((l) => l.path === e.path))];
+    } else {
+      tree = extra.length ? [...curated, ...extra] : [...curated];
+    }
     return {
       id,
       label: def?.displayName ?? type,
-      tree: OUTPUT_TREES[type] ?? [],
+      tree,
     };
   });
 }

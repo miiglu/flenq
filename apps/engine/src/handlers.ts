@@ -315,6 +315,36 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
   }
 
+  // Single-node test — executes one block in isolation for the binding picker.
+  // Used by the editor's per-node "Test" button to populate real output shapes.
+  if (request.method === "POST" && url.pathname === "/test-node") {
+    const body = (await request.json().catch(() => ({}))) as { type?: string; config?: Record<string, unknown>; nodeId?: string };
+    if (!body.type) return new Response(JSON.stringify({ error: "type required" }), { status: 400 });
+    const { buildRegistry } = await import("@flenq/engine");
+    const { dataAdapter, apiSecretsResolver } = await import("./adapters/data");
+    const { workersAiAdapter } = await import("./adapters/ai");
+    const registry = buildRegistry({
+      ai: env.AI ? workersAiAdapter(env.AI, env.FLENQ_AI_GATEWAY) : undefined,
+      data: dataAdapter({ db: env.DB, dataStore: env.DATA_STORE, secretsResolver: apiSecretsResolver(env, env.DB) }),
+    } as never);
+    const exec = (registry as Record<string, unknown>)[body.type] as ((i: unknown) => Promise<unknown>) | undefined;
+    if (!exec) return new Response(JSON.stringify({ error: `No executor for ${body.type}` }), { status: 404 });
+    try {
+      const output = await exec({
+        nodeId: body.nodeId ?? "test",
+        nodeType: body.type,
+        config: body.config ?? {},
+        outputs: {},
+        step: async (_id: string, fn: () => Promise<unknown>) => fn(),
+        log: () => {},
+        signal: request.signal,
+      } as never);
+      return new Response(JSON.stringify({ ok: true, output }), { status: 200, headers: { "content-type": "application/json" } });
+    } catch (err) {
+      return new Response(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+  }
+
   // Live execution stream — SSE tail over the journals table. The API proxies
   // this over the ENGINE binding (token-gated) to the browser. Emits:
   //   event: journal  → one row per node start/completion + run lifecycle rows

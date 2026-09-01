@@ -181,29 +181,42 @@ export class Interpreter {
         }
       }
 
+      const retryCount = Math.max(0, Math.min(5, Number((resolved as Record<string, unknown>).retryCount ?? 0) || 0));
+      const retryBackoff = (resolved as Record<string, unknown>).retryBackoff === "exponential" ? "exponential" : "fixed";
       const start = Date.now();
-      let result: NodeResult;
-      try {
-        const output = await executor({
-          nodeId,
-          nodeType: node.type,
-          config: resolved,
-          outputs,
-          step: this.step,
-          log: this.log,
-          signal: this.signal,
-          toolRunner: (blockType, cfg) => this.runTool(blockType, cfg, outputs),
-          callFlow,
-          globals: context.globals,
-          input: context.input,
-        });
-        outputs[nodeId] = output;
-        result = { nodeId, success: true, output, durationMs: Date.now() - start, fromEdge, turn: this.turn };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        this.log(`Node ${node.type} failed: ${message}`);
-        result = { nodeId, success: false, output: {}, error: message, durationMs: Date.now() - start, fromEdge, turn: this.turn };
+      let result: NodeResult | null = null;
+      for (let attempt = 0; attempt <= retryCount; attempt++) {
+        try {
+          const output = await executor({
+            nodeId,
+            nodeType: node.type,
+            config: resolved,
+            outputs,
+            step: this.step,
+            log: this.log,
+            signal: this.signal,
+            toolRunner: (blockType, cfg) => this.runTool(blockType, cfg, outputs),
+            callFlow,
+            globals: context.globals,
+            input: context.input,
+          });
+          outputs[nodeId] = output;
+          result = { nodeId, success: true, output, durationMs: Date.now() - start, fromEdge, turn: this.turn };
+          break;
+        } catch (err) {
+          if (attempt < retryCount) {
+            const delayMs = retryBackoff === "exponential" ? 1000 * Math.pow(2, attempt) : 1000;
+            this.log(`Node ${node.type} attempt ${attempt + 1}/${retryCount + 1} failed, retrying in ${delayMs}ms: ${err instanceof Error ? err.message : String(err)}`);
+            await new Promise((r) => setTimeout(r, delayMs));
+            continue;
+          }
+          const message = err instanceof Error ? err.message : String(err);
+          this.log(`Node ${node.type} failed after ${retryCount + 1} attempts: ${message}`);
+          result = { nodeId, success: false, output: {}, error: message, durationMs: Date.now() - start, fromEdge, turn: this.turn };
+        }
       }
+      // result is always set after loop
+      result = result!;
       journal.push(result);
       this.onNode?.(result);
 

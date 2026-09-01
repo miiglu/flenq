@@ -42,7 +42,7 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
       },
       { type: "string", name: "cron", displayName: "Cron expression", placeholder: "0 9 * * *" },
       { type: "datetime", name: "fireAt", displayName: "Fire at", includeTime: true, format: "epochms" },
-      { type: "string", name: "timezone", displayName: "Timezone", defaultValue: "UTC" },
+      { type: "options", name: "timezone", displayName: "Timezone", defaultValue: "UTC", loadOptionsMethod: "timezones", description: "IANA timezone for cron evaluation." },
     ],
     executor: "trigger_scheduler",
   },
@@ -385,6 +385,33 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     executor: "chat_output",
   },
 };
+
+/** Per-node retry — inspector-configurable, defaults per block (0 for pure logic, 1 for I/O). */
+const RETRY_PROPS = [
+  { type: "number" as const, name: "retryCount", displayName: "Retries on failure", defaultValue: 0, min: 0, max: 5, description: "How many times to retry this block if it fails before marking it as error." },
+  { type: "options" as const, name: "retryBackoff", displayName: "Retry backoff", options: [{ name: "Fixed (1s)", value: "fixed" }, { name: "Exponential", value: "exponential" }], defaultValue: "fixed" as const, description: "Delay strategy between retries." },
+];
+const RETRY_IO_DEFAULT = 1;
+for (const t of ["http_request", "data_store", "ai", "agent", "browser", "web_search", "media", "memory"] as const) {
+  const b = (BLOCK_TYPES as Record<string, BlockType>)[t];
+  if (b) {
+    // Clone props to avoid mutating shared array reference, then set IO default.
+    b.properties = [...b.properties, ...RETRY_PROPS.map(p => p.name === "retryCount" ? { ...p, defaultValue: RETRY_IO_DEFAULT } : p)];
+  }
+}
+
+const DECLARED_PROP = {
+  type: "code" as const,
+  name: "declaredOutputs",
+  displayName: "Declared outputs (for bindings)",
+  language: "json" as const,
+  placeholder: '["customField"] or [{"path":"headers.x-custom","label":"X-Custom"}]',
+  description: "Declare extra output fields so downstream bindings can pick them before any test run. Live outputs appear automatically after Test/Run.",
+};
+for (const key of Object.keys(BLOCK_TYPES)) {
+  const b = (BLOCK_TYPES as Record<string, BlockType>)[key];
+  if (b) b.properties = [...b.properties, DECLARED_PROP];
+}
 
 /** Enumerate all catalog entries (stable order for the palette). */
 export function listBlockTypes(): BlockType[] {

@@ -9,10 +9,14 @@ export type ResolvedOptions = Array<{ name: string; value: string }>;
 
 const MODELS: Record<string, ResolvedOptions> = {
   [AiProvider.WorkersAi]: [
-    { name: "@cf/meta/llama-3.1-8b-instruct", value: "@cf/meta/llama-3.1-8b-instruct" },
-    { name: "@cf/meta/llama-3.3-70b-instruct", value: "@cf/meta/llama-3.3-70b-instruct" },
-    { name: "@cf/mistral/mistral-7b-instruct-v0.3", value: "@cf/mistral/mistral-7b-instruct-v0.3" },
+    { name: "@cf/meta/llama-3.2-3b-instruct", value: "@cf/meta/llama-3.2-3b-instruct" },
     { name: "@cf/meta/llama-3.2-1b-instruct", value: "@cf/meta/llama-3.2-1b-instruct" },
+    { name: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+    { name: "@cf/google/gemma-4-26b-a4b-it", value: "@cf/google/gemma-4-26b-a4b-it" },
+    { name: "@cf/mistral/mistral-small-3.1-24b-instruct", value: "@cf/mistral/mistral-small-3.1-24b-instruct" },
+    { name: "@cf/qwen/qwen3-30b-a3b-fp8", value: "@cf/qwen/qwen3-30b-a3b-fp8" },
+    { name: "@cf/deepseek/deepseek-r1-distill-qwen-32b", value: "@cf/deepseek/deepseek-r1-distill-qwen-32b" },
+    { name: "@cf/openai/gpt-oss-20b", value: "@cf/openai/gpt-oss-20b" },
   ],
   [AiProvider.Claude]: [
     { name: "claude-sonnet-4-5", value: "claude-sonnet-4-5" },
@@ -67,6 +71,27 @@ function prettyChannel(v: string): string {
   return map[v] ?? v;
 }
 
+const TIMEZONES: ResolvedOptions = [
+  { name: "UTC", value: "UTC" },
+  { name: "Africa/Lagos (WAT)", value: "Africa/Lagos" },
+  { name: "Africa/Cairo (EET)", value: "Africa/Cairo" },
+  { name: "Africa/Johannesburg (SAST)", value: "Africa/Johannesburg" },
+  { name: "Africa/Nairobi (EAT)", value: "Africa/Nairobi" },
+  { name: "Africa/Casablanca (WEST)", value: "Africa/Casablanca" },
+  { name: "America/New_York (Eastern)", value: "America/New_York" },
+  { name: "America/Chicago (Central)", value: "America/Chicago" },
+  { name: "America/Denver (Mountain)", value: "America/Denver" },
+  { name: "America/Los_Angeles (Pacific)", value: "America/Los_Angeles" },
+  { name: "Europe/London", value: "Europe/London" },
+  { name: "Europe/Berlin", value: "Europe/Berlin" },
+  { name: "Europe/Paris", value: "Europe/Paris" },
+  { name: "Asia/Tokyo", value: "Asia/Tokyo" },
+  { name: "Asia/Dubai", value: "Asia/Dubai" },
+  { name: "Asia/Shanghai", value: "Asia/Shanghai" },
+  { name: "Australia/Sydney", value: "Australia/Sydney" },
+  { name: "Pacific/Auckland", value: "Pacific/Auckland" },
+];
+
 export function resolveOptions(method: string | undefined, config: Record<string, unknown> | undefined): ResolvedOptions {
   switch (method) {
     case "aiProviders":
@@ -75,6 +100,8 @@ export function resolveOptions(method: string | undefined, config: Record<string
       return CHANNELS;
     case "connections":
       return CONNECTIONS;
+    case "timezones":
+      return TIMEZONES;
     case "aiModels": {
       const provider = (config?.provider as string) ?? AiProvider.WorkersAi;
       return MODELS[provider] ?? [];

@@ -19,6 +19,7 @@ import { secretsRoute } from "./modules/secrets/secrets.route";
 import { userFlowsRoute } from "./modules/userflows/userflows.route";
 import { internalRoute } from "./modules/internal/internal.route";
 import { webhookRoute } from "./modules/webhooks/webhook.route";
+import { testRoute } from "./modules/test/test.route";
 
 type Variables = { user?: import("./middleware/auth").AuthUser; rbac?: unknown; validated_json?: unknown };
 
@@ -61,6 +62,7 @@ app.route("/functions", userFlowsRoute);
 // fall through to the catch-all. Auth middleware is stateless, so no user header
 // is required — the route itself validates the path.
 app.route("/webhooks", webhookRoute);
+app.route("/", testRoute);
 
 // Internal-only resolver bridge for the engine (service binding). Mounted before
 // notFound; guarded by CF-Connecting-IP absence inside the route.

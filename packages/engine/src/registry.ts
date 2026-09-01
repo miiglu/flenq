@@ -52,7 +52,17 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
   return registry;
 }
 
-/** Trigger nodes are pass-through: the run input IS the trigger payload. */
-const passthroughTrigger: Executor = async (input) => ({ ...(input.input ?? {}) });
+/** Trigger nodes are pass-through: the run input IS the trigger payload, enriched with status/ok. */
+const passthroughTrigger: Executor = async (input) => {
+  const base = (input.input ?? {}) as Record<string, unknown>;
+  // All triggers report real status/ok so downstream condition can pick {{ step.<id>.status }}
+  const status =
+    input.nodeType === "trigger_scheduler"
+      ? "fired"
+      : input.nodeType === "trigger_data_change"
+        ? "changed"
+        : "received";
+  return { status, ok: true, timestamp: (input.globals as Record<string, unknown>)?.ts ?? Date.now(), ...base };
+};
 
 export type { Executor };

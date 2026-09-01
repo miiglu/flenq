@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import type { ApiDb } from "../../db/client";
+import { instances, webhookRoutes } from "../../db/schema";
 import * as repo from "./agent.repo";
 import { HttpError } from "../../lib/errors";
 import type { AuthUser } from "../../middleware/auth";
@@ -43,5 +45,9 @@ export async function deleteAgentService(db: ApiDb, user: AuthUser, id: string) 
   const canManageAll = hasPermission(user.role, "agents:manage:all");
   const canManageOwn = hasPermission(user.role, "agents:manage:own") && isOwner;
   if (!canManageAll && !canManageOwn) throw new HttpError(403, "Forbidden");
+  // FK: instances.agent_id -> agents.id. Delete child rows first so the
+  // agent delete doesn't fail with `Failed query: delete from "agents"...`.
+  await db.delete(webhookRoutes).where(eq(webhookRoutes.agentId, id));
+  await db.delete(instances).where(eq(instances.agentId, id));
   await repo.deleteAgent(db, id);
 }

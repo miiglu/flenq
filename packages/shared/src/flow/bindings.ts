@@ -69,13 +69,39 @@ export function resolveBinding(value: unknown, opts: ResolveOptions): unknown {
   return value;
 }
 
-/** Resolve every value in a node config against the outputs map. */
+const EMBEDDED_STEP_RE = /\{\{\s*step\.([\w-]+)(?:\.([\[\]\w.-]+))?\s*\}\}/g;
+const EMBEDDED_GLOBALS_RE = /\{\{\s*globals\.([\[\]\w.-]+)\s*\}\}/g;
+
+/** Resolve every value in a node config against the outputs map. Handles both exact `{{ }}` and embedded `hello {{ step... }}` bindings. */
 export function resolveNodeConfig(
   config: Record<string, unknown>,
   opts: ResolveOptions,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
+    if (typeof value === "string" && value.includes("{{")) {
+      // Exact binding -> return typed value (number/boolean/object) for condition leftValue
+      const exact = resolveBinding(value, opts);
+      if (exact !== value) {
+        out[key] = exact;
+        continue;
+      }
+      // Embedded bindings -> string interpolation
+      let str = value;
+      str = str.replace(EMBEDDED_STEP_RE, (_m, nodeId: string, field: string | undefined) => {
+        const nodeOutputs = opts.outputs[nodeId];
+        if (!nodeOutputs) return _m;
+        const v = field === undefined ? nodeOutputs : deepGet(nodeOutputs, field);
+        return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+      });
+      str = str.replace(EMBEDDED_GLOBALS_RE, (_m, path: string) => {
+        if (!opts.globals) return _m;
+        const v = deepGet(opts.globals, path);
+        return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+      });
+      out[key] = str;
+      continue;
+    }
     out[key] = resolveBinding(value, opts);
   }
   return out;

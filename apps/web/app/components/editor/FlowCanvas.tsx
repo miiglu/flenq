@@ -58,6 +58,7 @@ export function FlowCanvas({
   onSelectionChange,
   onAdd,
   edgeExec,
+  onTestNode,
 }: {
   nodes: Node[];
   edges: Edge[];
@@ -67,6 +68,7 @@ export function FlowCanvas({
   onAdd?: (type: string, initialConfig?: Record<string, unknown>) => void;
   /** Per-edge execution state: "active" = token traveling, "done" = traveled. */
   edgeExec?: Record<string, "active" | "done">;
+  onTestNode?: (nodeId: string) => void;
 }) {
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => onNodesChange?.(applyNodeChanges(changes, nodes)),
@@ -245,6 +247,17 @@ export function FlowCanvas({
           <button style={menuItemStyle} onClick={() => handleDuplicate(menu.nodeId)}>
             Duplicate
           </button>
+          {onTestNode && (
+            <button
+              style={menuItemStyle}
+              onClick={() => {
+                onTestNode(menu.nodeId);
+                closeMenu();
+              }}
+            >
+              Test
+            </button>
+          )}
           <button
             style={{ ...menuItemStyle, color: "var(--cds-support-error)" }}
             onClick={() => handleDelete(menu.nodeId)}
