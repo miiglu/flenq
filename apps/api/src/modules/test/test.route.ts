@@ -13,7 +13,7 @@ testRoute.post("/test-node", async (c) => {
   if (!body.type) return c.json({ error: "type required" }, 400);
   const res = await c.env.ENGINE.fetch("https://engine/test-node", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-owner-id": user.id },
     body: JSON.stringify(body),
   });
   const text = await res.text();

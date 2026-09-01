@@ -75,7 +75,6 @@ export function PropertyRenderer({
     case "options":
       return <OptionsField prop={prop} value={value} onChange={onChange} config={config} />;
     case "code":
-      if (prop.name === "declaredOutputs") return <DeclaredOutputsRenderer value={value} onChange={onChange} />;
       return <CodeRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;
     case "filter":
       return <ConditionBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;

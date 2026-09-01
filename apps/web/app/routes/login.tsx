@@ -50,7 +50,7 @@ export default function Login() {
   return (
     <Theme theme="white">
       <Header aria-label="Flenq">
-        <HeaderName href="/" prefix="Miiglu">
+        <HeaderName href="/" prefix="">
           Flenq
         </HeaderName>
       </Header>

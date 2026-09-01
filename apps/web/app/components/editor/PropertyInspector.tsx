@@ -5,6 +5,7 @@ import type { FlowNode } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
 import { DataStoreRenderer } from "./property-renderers/DataStoreRenderer";
 import { FunctionBlockRenderer } from "./property-renderers/FunctionBlockRenderer";
+import { DeclaredOutputsRenderer } from "./property-renderers/DeclaredOutputsRenderer";
 import type { BindSource } from "./property-renderers/bindings";
 
 function exportNode(node: FlowNode) {
@@ -106,7 +107,7 @@ export function PropertyInspector({
 }) {
   if (!node) {
     return (
-      <div style={{ width: 320, borderLeft: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)", padding: "0.75rem", flexShrink: 0, overflow: "hidden" }}>
+      <div style={{ width: "100%", background: "var(--cds-layer-01)", padding: "0.75rem", flex: 1, minHeight: 0, overflow: "auto" }}>
         <Tile style={{ padding: "0.75rem" }}>
           <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)" }}>Select a node to edit its properties.</p>
         </Tile>
@@ -117,14 +118,14 @@ export function PropertyInspector({
   const def = BLOCK_TYPES[node.type];
   if (!def) {
     return (
-      <div style={{ width: 320, borderLeft: "1px solid var(--cds-border-subtle-01)", padding: "0.75rem", flexShrink: 0 }}>
+      <div style={{ width: "100%", padding: "0.75rem", flex: 1, minHeight: 0, overflow: "auto" }}>
         <InlineNotification kind="error" title="Unknown block type" subtitle={node.type} hideCloseButton />
       </div>
     );
   }
 
   return (
-    <div style={{ width: 320, display: "flex", flexDirection: "column", borderLeft: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)", flexShrink: 0, overflow: "hidden" }}>
+    <div style={{ width: "100%", display: "flex", flexDirection: "column", background: "var(--cds-layer-01)", flex: 1, minHeight: 0, overflow: "hidden" }}>
       <div style={{ padding: "0.75rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-01)", display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
         <div style={{ overflow: "hidden" }}>
           <h4 style={{ fontFamily: "Geist", fontWeight: 600, fontSize: "0.875rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{def.displayName}</h4>
@@ -184,18 +185,30 @@ export function PropertyInspector({
             <>
               {def.properties
                 .filter((prop) => isPropertyVisible(node, prop.name))
-                .map((prop) => (
-                  <PropertyRenderer
-                    key={prop.name}
-                    prop={prop}
-                    value={node.config[prop.name]}
-                    onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
-                    nodeId={node.id}
-                    config={node.config}
-                    bindSources={bindSources}
-                    functionsRefreshKey={functionsRefreshKey}
-                  />
-                ))}
+                .map((prop) => {
+                  if (prop.name === "declaredOutputs") {
+                    return (
+                      <DeclaredOutputsRenderer
+                        key={prop.name}
+                        value={node.config[prop.name]}
+                        onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
+                        lastOutput={lastOutput}
+                      />
+                    );
+                  }
+                  return (
+                    <PropertyRenderer
+                      key={prop.name}
+                      prop={prop}
+                      value={node.config[prop.name]}
+                      onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
+                      nodeId={node.id}
+                      config={node.config}
+                      bindSources={bindSources}
+                      functionsRefreshKey={functionsRefreshKey}
+                    />
+                  );
+                })}
               {def.properties.filter((prop) => isPropertyVisible(node, prop.name)).length === 0 && (
                 <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)" }}>No configurable properties.</p>
               )}

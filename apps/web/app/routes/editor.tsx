@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderMenuButton, HeaderGlobalBar, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet } from "@carbon/react";
-import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, MagicWand } from "@carbon/icons-react";
+import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderGlobalBar, HeaderGlobalAction, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet } from "@carbon/react";
+import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, MagicWand, Apps, Close } from "@carbon/icons-react";
+import { InspectorShell } from "~/components/editor/InspectorShell";
 import { ThemeToggle, ProfileMenu } from "~/components/AppHeader";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
@@ -35,6 +36,7 @@ export default function Editor() {
   const [functionName, setFunctionName] = useState("");
   const [createFunctionInputs, setCreateFunctionInputs] = useState<FunctionInputsSchema>({ inputSource: "passthrough" });
   const [createFunctionKind, setCreateFunctionKind] = useState<"custom_block" | "callable">("custom_block");
+  const [createFunctionOutputs, setCreateFunctionOutputs] = useState<{ mode: "all" | "manual"; values: string[] }>({ mode: "all", values: [] });
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [groupName, setGroupName] = useState("");
   const [showSaveFlowModal, setShowSaveFlowModal] = useState(false);
@@ -50,7 +52,7 @@ export default function Editor() {
   const [showFunctionInputsEditor, setShowFunctionInputsEditor] = useState(false);
   const [isEditingDirty, setIsEditingDirty] = useState(false);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
-  const [pendingNavigation, setPendingNavigation] = useState<"new" | "load" | "back" | null>(null);
+  const [pendingNavigation, setPendingNavigation] = useState<"new" | "load" | "back" | "template" | null>(null);
   const [pendingLoadId, setPendingLoadId] = useState<string | null>(null);
   const [mainFlowSnapshot, setMainFlowSnapshot] = useState<{ nodes: Node[]; edges: Edge[] } | null>(null);
   const [functionsRefreshKey, setFunctionsRefreshKey] = useState(0);
@@ -68,6 +70,31 @@ export default function Editor() {
   const editing = editingFunctionId !== null;
 
   const customFunctions = useFunctionsList(undefined, functionsRefreshKey);
+  const [isFlowDirty, setIsFlowDirty] = useState(false);
+  const savedFlowRef = useRef<{ nodes: Node[]; edges: Edge[] } | null>(null);
+
+  // Track main flow dirty state
+  useEffect(() => {
+    if (!savedFlowRef.current) {
+      setIsFlowDirty(rfNodes.length > 0 || rfEdges.length > 0);
+      return;
+    }
+    const saved = JSON.stringify(savedFlowRef.current);
+    const current = JSON.stringify({ nodes: rfNodes, edges: rfEdges });
+    setIsFlowDirty(saved !== current);
+  }, [rfNodes, rfEdges]);
+
+  // Warn on route change / reload when dirty
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (isFlowDirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [isFlowDirty]);
 
   // Track dirty state when editing a function
   const loadedRef = useRef(false);
@@ -310,6 +337,9 @@ export default function Editor() {
 
   const handleDiscardConfirm = useCallback(async () => {
     setShowDiscardModal(false);
+    if (isFlowDirty) {
+      setIsFlowDirty(false);
+    }
     if (editing) {
       // Discard function edits and restore main flow
       setRfNodes(mainFlowSnapshot!.nodes);
@@ -345,6 +375,30 @@ export default function Editor() {
         const url = new URL(window.location.href);
         url.searchParams.delete("agent");
         window.history.replaceState({}, "", url);
+      } else if (pendingNavigation === "template") {
+        const template = {
+          nodes: [
+            { id: "n_s1", type: "trigger_scheduler", position: { x: 0, y: 80 }, data: { label: "Scheduler", config: { mode: "cron", cron: "*/2 * * * *", timezone: "UTC" } } },
+            { id: "n_h1", type: "http_request", position: { x: 260, y: 80 }, data: { label: "HTTP", config: { method: "GET", url: "https://jsonplaceholder.typicode.com/posts/1", retryCount: 1 } } },
+            { id: "n_c1", type: "condition", position: { x: 520, y: 80 }, data: { label: "If 200", config: { conditions: { combinator: "and", conditions: [{ id: "c1", leftValue: "{{ step.n_h1.status }}", operator: { type: "number", operation: "equals" }, rightValue: 200 }], options: { caseSensitive: true, typeValidation: "strict", version: 1 } } } } },
+            { id: "n_a1", type: "ai", position: { x: 780, y: 40 }, data: { label: "AI Summary", config: { operation: "generate", provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", prompt: "Summarize this post title: {{ step.n_h1.body.title }}", temperature: 0.7, retryCount: 1 } } },
+            { id: "n_d1", type: "data_store", position: { x: 780, y: 160 }, data: { label: "Store", config: { operation: "insert", connection: "platform", table: "response", values: { status: "{{ step.n_h1.status }}", title: "{{ step.n_h1.body.title }}" }, retryCount: 1 } } },
+            { id: "n_chat", type: "chat_output", position: { x: 1040, y: 80 }, data: { label: "Chat Output", config: { channel: "web-chat", stream: true } } },
+          ],
+          edges: [
+            { id: "e1", source: "n_s1", target: "n_h1" },
+            { id: "e2", source: "n_h1", target: "n_c1" },
+            { id: "e3", source: "n_c1", sourceHandle: "true", target: "n_a1" },
+            { id: "e4", source: "n_c1", sourceHandle: "false", target: "n_d1" },
+            { id: "e5", source: "n_a1", target: "n_chat" },
+            { id: "e6", source: "n_d1", target: "n_chat" },
+          ],
+        };
+        setRfNodes(template.nodes as never);
+        setRfEdges(template.edges as never);
+        setSaveState({ ok: true, msg: "Loaded test template — all blocks wired with live bindings" });
+        setTimeout(() => setSaveState(null), 3000);
+        setIsFlowDirty(true);
       } else if (pendingNavigation === "load" && pendingLoadId) {
         getAgent(pendingLoadId).then((row) => {
           if (row.flowGraph) {
@@ -367,6 +421,10 @@ export default function Editor() {
 
   const handleDiscardSaveConfirm = useCallback(async () => {
     setShowDiscardModal(false);
+    if (isFlowDirty) {
+      await handleSave();
+      setIsFlowDirty(false);
+    }
     if (editing) {
       await handleSaveFunction();
       // Then execute pending navigation
@@ -443,6 +501,11 @@ export default function Editor() {
   }, [renameTarget, renameName]);
 
   const handleNewFlow = useCallback(() => {
+    if (isFlowDirty) {
+      setPendingNavigation("new");
+      setShowDiscardModal(true);
+      return;
+    }
     if (editing) {
       if (isEditingDirty) {
         setPendingNavigation("new");
@@ -458,6 +521,8 @@ export default function Editor() {
           const url = new URL(window.location.href);
           url.searchParams.delete("agent");
           window.history.replaceState({}, "", url);
+          savedFlowRef.current = { nodes: [], edges: [] };
+          setIsFlowDirty(false);
         }, 50);
       }
       return;
@@ -470,9 +535,17 @@ export default function Editor() {
     const url = new URL(window.location.href);
     url.searchParams.delete("agent");
     window.history.replaceState({}, "", url);
-  }, [editing, isEditingDirty, handleBackToMain]);
+    savedFlowRef.current = { nodes: [], edges: [] };
+    setIsFlowDirty(false);
+  }, [editing, isEditingDirty, handleBackToMain, isFlowDirty]);
 
   const handleLoadFlow = useCallback(async (id: string) => {
+    if (isFlowDirty) {
+      setPendingNavigation("load");
+      setPendingLoadId(id);
+      setShowDiscardModal(true);
+      return;
+    }
     if (editing && isEditingDirty) {
       setPendingNavigation("load");
       setPendingLoadId(id);
@@ -510,8 +583,9 @@ export default function Editor() {
   const handleSaveAsFunction = useCallback(async () => {
     if (!functionName.trim()) return;
     const graph = fromReactFlow(rfNodes as never, rfEdges as never);
+    const outputs = createFunctionOutputs.mode === "all" ? [] : createFunctionOutputs.values.filter(Boolean);
     try {
-      await createFunction({ name: functionName.trim(), kind: createFunctionKind, graph, inputs: createFunctionInputs as never });
+      await createFunction({ name: functionName.trim(), kind: createFunctionKind, graph, inputs: createFunctionInputs as never, outputs });
       setSaveState({ ok: true, msg: `Saved "${functionName.trim()}" as ${createFunctionKind === "callable" ? "Agent tool" : "Function"}` });
     } catch (e) {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
@@ -520,11 +594,14 @@ export default function Editor() {
     setFunctionName("");
     setCreateFunctionKind("custom_block");
     setCreateFunctionInputs({ inputSource: "passthrough" });
+    setCreateFunctionOutputs({ mode: "all", values: [] });
     setFunctionsRefreshKey((k) => k + 1);
     setTimeout(() => setSaveState(null), 3000);
-  }, [rfNodes, rfEdges, functionName, createFunctionInputs, createFunctionKind]);
+  }, [rfNodes, rfEdges, functionName, createFunctionInputs, createFunctionKind, createFunctionOutputs]);
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<"props" | "functions">("props");
 
   const selectedNode = useMemo(() => {
     const n = rfNodes.find((n) => n.id === selectedId);
@@ -542,6 +619,11 @@ export default function Editor() {
     () => (selectedId ? computeBindSources(rfNodes as never, rfEdges as never, selectedId, customFunctions, lastOutputs) : []),
     [rfNodes, rfEdges, selectedId, customFunctions, lastOutputs],
   );
+
+  // Auto-show inspector when a block is selected (initially closed on page load)
+  useEffect(() => {
+    if (selectedId) setInspectorCollapsed(false);
+  }, [selectedId]);
 
   // Fetch agent list for flow switcher
   useEffect(() => {
@@ -803,6 +885,11 @@ export default function Editor() {
   }, []);
 
   const handleLoadTemplate = useCallback(() => {
+    if (isFlowDirty) {
+      setPendingNavigation("template");
+      setShowDiscardModal(true);
+      return;
+    }
     const template = {
       nodes: [
         { id: "n_s1", type: "trigger_scheduler", position: { x: 0, y: 80 }, data: { label: "Scheduler", config: { mode: "cron", cron: "*/2 * * * *", timezone: "UTC" } } },
@@ -825,7 +912,7 @@ export default function Editor() {
     setRfEdges(template.edges as never);
     setSaveState({ ok: true, msg: "Loaded test template — all blocks wired with live bindings" });
     setTimeout(() => setSaveState(null), 3000);
-  }, []);
+  }, [isFlowDirty]);
 
   const handleTestNode = useCallback(async (nodeId: string) => {
     const node = rfNodes.find((n) => n.id === nodeId) as unknown as { id: string; type?: string; data?: { config?: Record<string, unknown> } } | undefined;
@@ -965,8 +1052,19 @@ export default function Editor() {
       <div className={styles.editor}>
         <Header aria-label="Flenq">
           <SkipToContent />
-          <HeaderMenuButton aria-label={paletteCollapsed ? "Expand palette" : "Collapse palette"} onClick={() => setPaletteCollapsed((v) => !v)} isActive={!paletteCollapsed} isCollapsible />
-          <HeaderName href="/dashboard" prefix="Miiglu">
+          <HeaderGlobalAction
+            aria-label={paletteCollapsed ? "Expand palette" : "Collapse palette"}
+            tooltipAlignment="end"
+            onClick={() => setPaletteCollapsed((v) => !v)}
+            style={
+              paletteCollapsed
+                ? undefined
+                : { background: "var(--cds-layer-01)", color: "var(--cds-text-primary)", borderRight: "1px solid var(--cds-border-subtle-01)" }
+            }
+          >
+            {paletteCollapsed ? <Apps size={20} /> : <Close size={20} />}
+          </HeaderGlobalAction>
+          <HeaderName href="/dashboard" prefix="">
             Flenq
           </HeaderName>
           <HeaderNavigation aria-label="Main">
@@ -1149,12 +1247,17 @@ export default function Editor() {
               onTestNode={handleTestNode}
             />
 
-            <PropertyInspector
+            <InspectorShell
+              collapsed={inspectorCollapsed}
+              tab={inspectorTab}
               node={selectedNode}
               bindSources={bindSources}
               functionsRefreshKey={functionsRefreshKey}
-              onTest={handleTestNode}
               lastOutput={selectedId ? lastOutputs[selectedId] : undefined}
+              onCollapse={() => setInspectorCollapsed(true)}
+              onExpand={() => setInspectorCollapsed(false)}
+              onTabChange={setInspectorTab}
+              onTest={handleTestNode}
               onEditFunction={handleEditFunction}
               onDeleteFunction={handleDeleteFunction}
               onChange={(patch) => {
@@ -1259,7 +1362,7 @@ export default function Editor() {
       <Modal
         open={showSaveModal}
         size="sm"
-        onRequestClose={() => { setShowSaveModal(false); setFunctionName(""); setCreateFunctionKind("custom_block"); setCreateFunctionInputs({ inputSource: "passthrough" }); }}
+        onRequestClose={() => { setShowSaveModal(false); setFunctionName(""); setCreateFunctionKind("custom_block"); setCreateFunctionInputs({ inputSource: "passthrough" }); setCreateFunctionOutputs({ mode: "all", values: [] }); }}
         onRequestSubmit={handleSaveAsFunction}
         modalHeading="Create Function"
         primaryButtonText="Save"
@@ -1370,6 +1473,51 @@ export default function Editor() {
             </>
           )}
           {createFunctionInputs.inputSource === "passthrough" && <InlineNotification kind="info" title="Accept all data" subtitle="Whatever flows into the Function block is passed through automatically. No fields to map — add a schema for auto-populated, selective inputs." hideCloseButton lowContrast />}
+          <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", paddingTop: "0.75rem" }}>
+            <Dropdown
+              id="create-fn-output-mode"
+              titleText="Outputs"
+              label={createFunctionOutputs.mode === "all" ? "All nodes (auto-fill after Test)" : "Manual (declare nodes)"}
+              items={[{ id: "all", text: "All nodes (auto-fill after Test)" }, { id: "manual", text: "Manual (declare nodes)" }]}
+              itemToString={(i) => (i ? i.text : "")}
+              selectedItem={createFunctionOutputs.mode === "all" ? { id: "all", text: "All nodes (auto-fill after Test)" } : { id: "manual", text: "Manual (declare nodes)" }}
+              onChange={({ selectedItem }) => {
+                if (!selectedItem) return;
+                if (selectedItem.id === "all") setCreateFunctionOutputs({ mode: "all", values: [] });
+                else setCreateFunctionOutputs({ mode: "manual", values: createFunctionOutputs.values.length ? createFunctionOutputs.values : [] });
+              }}
+              size="sm"
+            />
+            {createFunctionOutputs.mode === "all" ? (
+              <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: "0.35rem 0 0" }}>Every node output is available downstream under the Function block id. After Test/Run open the inspector to see live fields and pick them declaratively.</p>
+            ) : (
+              <div style={{ marginTop: "0.5rem", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>Declare node ids whose outputs to expose. <strong>Test</strong> auto-fills from live run; inspector shows each with → value preview.</p>
+                {createFunctionOutputs.values.length === 0 && <p style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>No outputs declared — add one or auto-fill.</p>}
+                {createFunctionOutputs.values.map((v, i) => (
+                  <div key={i} style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+                    <TextInput id={`create-fn-output-${i}`} labelText="" placeholder="node id e.g. n_http" value={v} onChange={(e) => {
+                      const next = [...createFunctionOutputs.values];
+                      next[i] = (e.target as HTMLInputElement).value;
+                      setCreateFunctionOutputs({ mode: "manual", values: next });
+                    }} size="sm" />
+                    <IconButton kind="ghost" label="Remove output" onClick={() => setCreateFunctionOutputs({ mode: "manual", values: createFunctionOutputs.values.filter((_, j) => j !== i) })}><TrashCan /></IconButton>
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: "0.4rem" }}>
+                  <Button kind="ghost" size="sm" renderIcon={Add} onClick={() => setCreateFunctionOutputs({ mode: "manual", values: [...createFunctionOutputs.values, ""] })}>Add output</Button>
+                  <Button kind="ghost" size="sm" onClick={() => {
+                    // Auto-fill from current graph nodes (or lastOutputs keys if a run happened)
+                    const graphIds = rfNodes.map((n) => n.id).filter(Boolean);
+                    const liveKeys = Object.keys(lastOutputs);
+                    const ids = liveKeys.length ? liveKeys : graphIds;
+                    const uniq = Array.from(new Set(ids)).slice(0, 20);
+                    if (uniq.length) setCreateFunctionOutputs({ mode: "manual", values: uniq });
+                  }}>Auto-fill from graph</Button>
+                </div>
+              </div>
+            )}
+          </div>
         </Stack>
       </Modal>
 
@@ -1404,7 +1552,7 @@ export default function Editor() {
         secondaryButtonText="Discard"
       >
         <p style={{ marginBottom: "1rem" }}>
-          You have unsaved changes in <strong>{editingFunctionName}</strong>.
+          You have unsaved changes in <strong>{editing ? editingFunctionName : "Flow"}</strong>.
         </p>
       </Modal>
 

@@ -232,8 +232,8 @@ export interface UserFlowInput {
   kind: "custom_block" | "callable";
   description?: string;
   graph?: unknown;
-  inputs?: Record<string, unknown>;
-  outputs?: Record<string, unknown>;
+  inputs?: unknown;
+  outputs?: unknown;
   params?: Record<string, unknown>;
   published?: boolean;
 }

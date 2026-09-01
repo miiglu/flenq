@@ -38,9 +38,12 @@ export function ProfileMenu() {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  const openMenu = (e: React.MouseEvent<HTMLElement>) => {
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    setPos({ x: rect.right, y: rect.bottom });
+  const openMenu = () => {
+    const el = document.querySelector('[aria-label="Account"]') as HTMLElement | null;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      setPos({ x: rect.right, y: rect.bottom });
+    }
     setOpen(true);
   };
 
@@ -55,7 +58,7 @@ export function ProfileMenu() {
       <HeaderGlobalAction aria-label="Account" tooltipAlignment="end" onClick={openMenu}>
         <UserAvatar size={20} />
       </HeaderGlobalAction>
-      <Menu open={open} onClose={() => setOpen(false)} x={pos.x} y={pos.y} menuAlignment="end" size="sm">
+      <Menu label="Account menu" open={open} onClose={() => setOpen(false)} x={pos.x} y={pos.y} menuAlignment="end" size="sm">
         <div
           style={{
             padding: "0.75rem 1rem",
@@ -101,7 +104,7 @@ export function AppHeader({
 }) {
   return (
     <Header aria-label="Flenq">
-      <HeaderName href="/dashboard" prefix="Miiglu">
+      <HeaderName href="/dashboard" prefix="">
         Flenq
       </HeaderName>
       <HeaderNavigation aria-label="Main">

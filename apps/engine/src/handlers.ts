@@ -317,16 +317,25 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
 
   // Single-node test — executes one block in isolation for the binding picker.
   // Used by the editor's per-node "Test" button to populate real output shapes.
+  // For `custom` blocks this must provide `callFlow` (apiFlowResolver) so the
+  // sub-flow (saved `subFlow` id or inline `flow`) can be resolved and run;
+  // otherwise `customExecutor` throws "callFlow unavailable".
   if (request.method === "POST" && url.pathname === "/test-node") {
-    const body = (await request.json().catch(() => ({}))) as { type?: string; config?: Record<string, unknown>; nodeId?: string };
+    const body = (await request.json().catch(() => ({}))) as { type?: string; config?: Record<string, unknown>; nodeId?: string; ownerId?: string };
     if (!body.type) return new Response(JSON.stringify({ error: "type required" }), { status: 400 });
-    const { buildRegistry } = await import("@flenq/engine");
+    const ownerId = (body.ownerId as string | undefined) ?? request.headers.get("x-owner-id") ?? undefined;
+    const { buildRegistry, callFlowImpl } = await import("@flenq/engine");
     const { dataAdapter, apiSecretsResolver } = await import("./adapters/data");
+    const { apiFlowResolver } = await import("./adapters/flow");
     const { workersAiAdapter } = await import("./adapters/ai");
     const registry = buildRegistry({
       ai: env.AI ? workersAiAdapter(env.AI, env.FLENQ_AI_GATEWAY) : undefined,
-      data: dataAdapter({ db: env.DB, dataStore: env.DATA_STORE, secretsResolver: apiSecretsResolver(env, env.DB) }),
+      data: dataAdapter({ db: env.DB, dataStore: env.DATA_STORE, secretsResolver: apiSecretsResolver(env, env.DB, ownerId) }),
     } as never);
+    const resolveFlow = apiFlowResolver(env, ownerId);
+    const inlineStep: unknown = async (_id: string, fn: () => Promise<unknown>) => fn();
+    const callFlow = (req: import("@flenq/engine").CallFlowRequest) =>
+      callFlowImpl({ registry, step: inlineStep as never, signal: request.signal, log: () => {}, resolveFlow }, req, [], 8);
     const exec = (registry as Record<string, unknown>)[body.type] as ((i: unknown) => Promise<unknown>) | undefined;
     if (!exec) return new Response(JSON.stringify({ error: `No executor for ${body.type}` }), { status: 404 });
     try {
@@ -335,7 +344,9 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
         nodeType: body.type,
         config: body.config ?? {},
         outputs: {},
-        step: async (_id: string, fn: () => Promise<unknown>) => fn(),
+        step: inlineStep as never,
+        callFlow,
+        globals: ownerId ? { ownerId } : {},
         log: () => {},
         signal: request.signal,
       } as never);

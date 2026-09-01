@@ -22,13 +22,23 @@ export const customExecutor: Executor = async (input: ExecutorInput): Promise<No
     const inputs = (config.inputs as Record<string, unknown> | undefined) ?? {};
 
     if (!input.callFlow) throw new Error("callFlow unavailable to custom block");
+    // outputNodes: declaration (manual) vs all (default). The Function save modal
+    // exposes All | Manual with auto-fill after Test; when omitted we return all
+    // so downstream `{{ step.<customId>.<subNode>.<field> }}` works immediately
+    // and the inspector can auto-populate declaredOutputs from `r.all`.
+    const declared = (config.outputNodes as string[] | undefined) ?? (config.declaredOutputs as unknown[] | undefined);
+    const outputNodes = Array.isArray(declared)
+      ? (declared as Array<string | { path: string }>).map((v) => (typeof v === "string" ? v : v.path)).filter(Boolean)
+      : undefined;
     const r = await input.callFlow({
       id: subFlow || undefined,
       flow: inline,
       inputs,
+      ...(outputNodes?.length ? { outputNodes } : {}),
     });
-    // Every sub-flow node output is exposed downstream (namespaced under this
-    // node id by the interpreter).
+    // Declaration present → return only those (`r.outputs`); otherwise all.
+    // In both cases `r.all` is used to auto-fill the inspector's declaredOutputs.
+    if (outputNodes?.length) return r.outputs;
     return r.all;
   });
 };

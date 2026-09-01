@@ -136,7 +136,7 @@ export default function Landing() {
   return (
     <Theme theme={theme}>
       <Header aria-label="Flenq">
-        <HeaderName href="/" prefix="Miiglu">
+        <HeaderName href="/" prefix="">
           Flenq
         </HeaderName>
         <HeaderNavigation aria-label="Main">
@@ -491,7 +491,7 @@ export default function Landing() {
           </Column>
           <Column sm={2} md={4} lg={3}>
             <p style={{ color: "var(--cds-text-secondary)", fontSize: "0.8rem", lineHeight: 1.6, margin: 0 }}>
-              © 2026 Miiglu · Flenq
+              © 2026 Flenq
               <br />
               Built on Cloudflare Workers + Durable Workflows.
             </p>
