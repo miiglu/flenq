@@ -1,0 +1,188 @@
+{
+  "name": "testflow",
+  "flowGraph": {
+    "nodes": [
+      {
+        "id": "n_s1",
+        "type": "trigger_scheduler",
+        "name": "Scheduler",
+        "position": {
+          "x": -165.29750955361743,
+          "y": 59.3736991520113
+        },
+        "config": {
+          "mode": "cron",
+          "cron": "*/2 * * * *",
+          "timezone": "UTC"
+        }
+      },
+      {
+        "id": "n_h1",
+        "type": "http_request",
+        "name": "HTTP",
+        "position": {
+          "x": 135.73976506507913,
+          "y": 19.810695269651703
+        },
+        "config": {
+          "method": "POST",
+          "url": "https://jsonplaceholder.typicode.com/posts/1",
+          "retryCount": 1,
+          "declaredOutputs": [
+            "status",
+            "ok",
+            "headers",
+            "body"
+          ]
+        }
+      },
+      {
+        "id": "n_c1",
+        "type": "condition",
+        "name": "If 200",
+        "position": {
+          "x": 460.7747847814404,
+          "y": 42.11884255369861
+        },
+        "config": {
+          "conditions": {
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "c1",
+                "leftValue": "{{ step.n_h1.status }}",
+                "operator": {
+                  "type": "number",
+                  "operation": "equals"
+                },
+                "rightValue": 200
+              },
+              {
+                "id": "c_1788267769272_jim9h",
+                "leftValue": "",
+                "operator": {
+                  "type": "number",
+                  "operation": "equals"
+                },
+                "rightValue": ""
+              }
+            ],
+            "options": {
+              "caseSensitive": true,
+              "typeValidation": "strict",
+              "version": 1
+            }
+          },
+          "declaredOutputs": [
+            "result",
+            "conditions"
+          ]
+        }
+      },
+      {
+        "id": "n_a1",
+        "type": "ai",
+        "name": "AI Summary",
+        "position": {
+          "x": 773.2493601230884,
+          "y": -100.16685613224068
+        },
+        "config": {
+          "operation": "generate",
+          "provider": "claude",
+          "model": "@cf/meta/llama-3.2-3b-instruct",
+          "prompt": "Summarize this post title: {{ step.n_h1.body.title }}",
+          "temperature": 0.7,
+          "retryCount": 1
+        }
+      },
+      {
+        "id": "n_d1",
+        "type": "data_store",
+        "name": "Store",
+        "position": {
+          "x": 803.6198532285906,
+          "y": 287.54720743438935
+        },
+        "config": {
+          "operation": "insert",
+          "connection": "platform",
+          "table": "response",
+          "values": {
+            "status": "{{ step.n_h1.status }}",
+            "title": "{{ step.n_h1.body.title }}"
+          },
+          "retryCount": 1
+        }
+      },
+      {
+        "id": "n_chat",
+        "type": "chat_output",
+        "name": "Chat Output",
+        "position": {
+          "x": 1087.095289146421,
+          "y": 90.9581702926372
+        },
+        "config": {
+          "channel": "web-chat",
+          "stream": true
+        }
+      },
+      {
+        "id": "n_7i74afg",
+        "type": "custom",
+        "name": "funtion lee",
+        "position": {
+          "x": 1409.4779971334567,
+          "y": 175.05178537254963
+        },
+        "config": {
+          "subFlow": "e31fba6e-5030-47d7-9780-4cd7b45b68b4",
+          "label": "funtion lee"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "n_s1",
+        "target": "n_h1"
+      },
+      {
+        "id": "e2",
+        "source": "n_h1",
+        "target": "n_c1"
+      },
+      {
+        "id": "e3",
+        "source": "n_c1",
+        "target": "n_a1",
+        "sourceHandle": "true"
+      },
+      {
+        "id": "e4",
+        "source": "n_c1",
+        "target": "n_d1",
+        "sourceHandle": "false"
+      },
+      {
+        "id": "e5",
+        "source": "n_a1",
+        "target": "n_chat"
+      },
+      {
+        "id": "e6",
+        "source": "n_d1",
+        "target": "n_chat"
+      },
+      {
+        "id": "e_1788295549994",
+        "source": "n_chat",
+        "target": "n_7i74afg",
+        "sourceHandle": "main",
+        "targetHandle": "main"
+      }
+    ]
+  },
+  "exportedAt": "2026-09-01T20:46:22.664Z"
+}

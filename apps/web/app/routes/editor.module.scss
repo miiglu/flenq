@@ -39,6 +39,12 @@
   position: absolute;
   top: $spacing-05;
   right: $spacing-05;
-  z-index: 5;
+  z-index: 20;
   max-width: 400px;
+}
+
+:global(.palette-active) {
+  background: var(--cds-layer-01) !important;
+  color: var(--cds-text-primary) !important;
+  border-right: 1px solid var(--cds-border-subtle-01) !important;
 }

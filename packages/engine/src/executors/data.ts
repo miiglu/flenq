@@ -75,7 +75,7 @@ export const dataExecutor = (adapter: DataAdapter | undefined): Executor => {
           connection,
           table: field<string | undefined>(config, "table", undefined),
           operation: operation as "insert" | "update" | "delete",
-          values: config.values,
+          values: normalizeValues(config.values),
           where: field<string | undefined>(config, "where", undefined),
           sessionId,
         }),
@@ -84,3 +84,21 @@ export const dataExecutor = (adapter: DataAdapter | undefined): Executor => {
     });
   };
 };
+
+/**
+ * The inspector stores `values` either as a parsed object (form mode) or as a
+ * JSON string (raw mode). A raw string must be parsed before storage — otherwise
+ * the adapter would persist the literal text (e.g. `"x: 5; max-width: 400px; }"`)
+ * into the database instead of the row data. Mirrors the HTTP executor's
+ * `normalizeObject` handling of JSON-string config fields.
+ */
+function normalizeValues(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  const trimmed = v.trim();
+  if (trimmed === "") return {};
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    throw new Error("`values` must be valid JSON — check the Values field (raw JSON mode holds text until it parses).");
+  }
+}

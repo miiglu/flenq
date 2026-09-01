@@ -1056,11 +1056,7 @@ export default function Editor() {
             aria-label={paletteCollapsed ? "Expand palette" : "Collapse palette"}
             tooltipAlignment="end"
             onClick={() => setPaletteCollapsed((v) => !v)}
-            style={
-              paletteCollapsed
-                ? undefined
-                : { background: "var(--cds-layer-01)", color: "var(--cds-text-primary)", borderRight: "1px solid var(--cds-border-subtle-01)" }
-            }
+            className={paletteCollapsed ? undefined : "palette-active"}
           >
             {paletteCollapsed ? <Apps size={20} /> : <Close size={20} />}
           </HeaderGlobalAction>

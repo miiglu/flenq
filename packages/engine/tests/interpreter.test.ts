@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Interpreter } from "../src/interpreter";
 import { buildRegistry } from "../src/registry";
 import { InMemoryStore } from "../src/memory";
@@ -277,6 +277,44 @@ describe("Interpreter (switch routing)", () => {
     // Uses the Memory node's session key, NOT the run's session id.
     expect((await store.load("mem:convABC")).length).toBeGreaterThan(0);
     expect(await store.load("mem:sessXYZ")).toHaveLength(0);
+  });
+});
+
+describe("Interpreter (nested binding resolution)", () => {
+  it("resolves {{ step }} bindings inside data_store values before storing", async () => {
+    const store = vi.fn().mockResolvedValue({ id: "rec1" });
+    const reg = {
+      ...buildRegistry({ data: { store, query: async () => ({ rows: [] }) } }),
+      http_request: async (ctx: never) => ({ status: 200, body: { title: "Hello" } }),
+    } as never;
+    const g = graph(
+      [
+        { id: "h1", type: "http_request", config: { url: "https://x", method: "GET" } },
+        { id: "ds", type: "data_store", config: { operation: "insert", table: "response", values: { status: "{{ step.h1.status }}", title: "{{ step.h1.body.title }}", nested: { deep: "{{ step.h1.status }}" } } } },
+      ],
+      [{ id: "e1", source: "h1", target: "ds" }],
+    );
+    const journal = await new Interpreter({ registry: reg as never }).run({ graph: g });
+    expect(journal.find((j) => j.nodeId === "ds")!.success).toBe(true);
+    expect(store).toHaveBeenCalledWith(
+      expect.objectContaining({
+        values: { status: 200, title: "Hello", nested: { deep: 200 } },
+      }),
+    );
+  });
+
+  it("resolves a missing source node's exact binding to undefined (consistent with top-level exact bindings)", async () => {
+    const store = vi.fn().mockResolvedValue({ id: "rec2" });
+    const reg = {
+      ...buildRegistry({ data: { store, query: async () => ({ rows: [] }) } }),
+    } as never;
+    const g = graph([
+      { id: "ds", type: "data_store", config: { operation: "insert", table: "t", values: { status: "{{ step.ghost.status }}" } } },
+    ]);
+    await new Interpreter({ registry: reg as never }).run({ graph: g });
+    expect(store).toHaveBeenCalledWith(
+      expect.objectContaining({ values: { status: undefined } }),
+    );
   });
 });
 

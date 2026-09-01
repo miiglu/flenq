@@ -154,6 +154,34 @@ describe("dataExecutor", () => {
     expect(out.id).toBe("rec1");
     expect(store).toHaveBeenCalledWith(expect.objectContaining({ operation: "insert", table: "users" }));
   });
+
+  it("parses a JSON-string `values` before storing (raw JSON mode)", async () => {
+    const store = vi.fn().mockResolvedValue({ id: "rec2" });
+    await dataExecutor({ store, query: async () => ({ rows: [] }) })(input({
+      config: { operation: "insert", table: "users", values: '{"status": 200, "title": "hello"}' },
+    }));
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ values: { status: 200, title: "hello" } }));
+  });
+
+  it("throws on invalid `values` instead of persisting literal text", async () => {
+    const store = vi.fn();
+    await expect(
+      dataExecutor({ store, query: async () => ({ rows: [] }) })(input({
+        config: { operation: "insert", table: "users", values: "x: 5; max-width: 400px; }" },
+      })),
+    ).rejects.toThrow(/must be valid JSON/);
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  it("passes an object `values` through unchanged", async () => {
+    const store = vi.fn().mockResolvedValue({ id: "rec3" });
+    const nested = { user: { name: "Alice", tags: ["a", "b"] }, count: 3 };
+    await dataExecutor({ store, query: async () => ({ rows: [] }) })(input({
+      config: { operation: "insert", table: "users", values: nested },
+    }));
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ values: nested }));
+  });
+
   it("queries via adapter", async () => {
     const query = vi.fn().mockResolvedValue({ rows: [{ a: 1 }] });
     const out = await dataExecutor({ store: async () => ({ id: "" }), query })(input({ config: { operation: "query", sql: "SELECT 1" } }));

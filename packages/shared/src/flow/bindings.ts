@@ -79,32 +79,43 @@ export function resolveNodeConfig(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
-    if (typeof value === "string" && value.includes("{{")) {
-      // Exact binding -> return typed value (number/boolean/object) for condition leftValue
-      const exact = resolveBinding(value, opts);
-      if (exact !== value) {
-        out[key] = exact;
-        continue;
-      }
-      // Embedded bindings -> string interpolation
-      let str = value;
-      str = str.replace(EMBEDDED_STEP_RE, (_m, nodeId: string, field: string | undefined) => {
-        const nodeOutputs = opts.outputs[nodeId];
-        if (!nodeOutputs) return _m;
-        const v = field === undefined ? nodeOutputs : deepGet(nodeOutputs, field);
-        return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
-      });
-      str = str.replace(EMBEDDED_GLOBALS_RE, (_m, path: string) => {
-        if (!opts.globals) return _m;
-        const v = deepGet(opts.globals, path);
-        return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
-      });
-      out[key] = str;
-      continue;
-    }
-    out[key] = resolveBinding(value, opts);
+    out[key] = resolveDeep(value, opts);
   }
   return out;
+}
+
+/**
+ * Resolve a single config value, recursing into nested objects/arrays so
+ * bindings inside structured fields (e.g. `values: { status: "{{ step.x.status }}" }`)
+ * are substituted before execution — the same way top-level prompt strings are.
+ */
+function resolveDeep(value: unknown, opts: ResolveOptions): unknown {
+  if (typeof value === "string" && value.includes("{{")) {
+    // Exact binding -> return typed value (number/boolean/object) for condition leftValue
+    const exact = resolveBinding(value, opts);
+    if (exact !== value) return exact;
+    // Embedded bindings -> string interpolation
+    let str = value;
+    str = str.replace(EMBEDDED_STEP_RE, (_m, nodeId: string, field: string | undefined) => {
+      const nodeOutputs = opts.outputs[nodeId];
+      if (!nodeOutputs) return _m;
+      const v = field === undefined ? nodeOutputs : deepGet(nodeOutputs, field);
+      return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+    });
+    str = str.replace(EMBEDDED_GLOBALS_RE, (_m, path: string) => {
+      if (!opts.globals) return _m;
+      const v = deepGet(opts.globals, path);
+      return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+    });
+    return str;
+  }
+  if (Array.isArray(value)) return value.map((v) => resolveDeep(v, opts));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = resolveDeep(v, opts);
+    return out;
+  }
+  return resolveBinding(value, opts);
 }
 
 export function isBinding(value: unknown): value is string {
