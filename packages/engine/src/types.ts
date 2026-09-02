@@ -57,6 +57,8 @@ export interface RunContext {
   input?: Record<string, unknown>;
   /** Global run data exposed to bindings (e.g. run id, timestamp). */
   globals?: Record<string, unknown>;
+  /** Vault secrets resolved for this run (name → value). */
+  secrets?: Record<string, unknown>;
   /** Resolves a saved sub-flow by id for `callFlow` (engine-provided). May return
    *  null when the id is unknown/unauthorized; `callFlow` treats that as an error. */
   resolveFlow?: (id: string) => Promise<FlowGraph | null> | FlowGraph | null;
@@ -100,6 +102,7 @@ export interface CallFlowContext {
   signal: AbortSignal;
   log: (msg: string) => void;
   globals?: Record<string, unknown>;
+  secrets?: Record<string, unknown>;
   resolveFlow?: (id: string) => Promise<FlowGraph | null> | FlowGraph | null;
 }
 

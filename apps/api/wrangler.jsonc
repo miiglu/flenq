@@ -23,7 +23,8 @@
   "vars": {
     "FLENQ_ENV": "development",
     // Internal bridge auth (must match flenq-engine INTERNAL_TOKEN).
-    "INTERNAL_TOKEN": "dev-flenq-internal-token"
+    "INTERNAL_TOKEN": "dev-flenq-internal-token",
+    "SECRETS_KEY": "dev-secrets-key-32-chars-minimum!"
   },
 
   "env": {

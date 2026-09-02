@@ -15,11 +15,12 @@ const secretSchema = z.object({
   ownerId: z.string(),
   connectionId: z.string().nullable().optional(),
   name: z.string(),
+  scope: z.string().optional(),
   createdAt: z.string(),
 });
 
-function publicSecret(row: { id: string; ownerId: string; connectionId: string | null; name: string; createdAt: string }) {
-  return { id: row.id, ownerId: row.ownerId, connectionId: row.connectionId, name: row.name, createdAt: row.createdAt };
+function publicSecret(row: { id: string; ownerId: string; connectionId: string | null; name: string; scope?: string | null; createdAt: string }) {
+  return { id: row.id, ownerId: row.ownerId, connectionId: row.connectionId, name: row.name, scope: (row as { scope?: string }).scope ?? "generic", createdAt: row.createdAt };
 }
 
 const createRouteDef = createRoute({
@@ -41,7 +42,7 @@ secretsRoute.openapi(createRouteDef, async (c) => {
   if (!hasPermission(user.role, "secrets:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
   const body = c.req.valid("json");
   const db = createApiDb(c.env.DB);
-  const row = await service.createSecretService(db, user, body as never);
+  const row = await service.createSecretService(db, user, body as never, c.env.SECRETS_KEY);
   return c.json(publicSecret(row) as never, 201);
 });
 

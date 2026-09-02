@@ -112,3 +112,33 @@ connectionsRoute.openapi(deleteRoute, async (c) => {
   await service.deleteConnectionService(db, user, id);
   return c.json({ ok: true } as never, 200);
 });
+
+const tablesRoute = createRoute({
+  method: "get",
+  path: "/{id}/tables",
+  tags: ["connections"],
+  summary: "List tables for a platform connection",
+  request: { params: z.object({ id: z.string() }) },
+  responses: {
+    200: { description: "Tables", content: { "application/json": { schema: z.object({ tables: z.array(z.string()) }) } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+connectionsRoute.openapi(tablesRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "connections:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const db = createApiDb(c.env.DB);
+  const { id } = c.req.valid("param");
+  const conn = await service.getConnectionService(db, user, id);
+  if (!conn) return c.json({ error: "Not found" } as never, 404);
+  if (conn.type !== "platform") return c.json({ tables: [] } as never, 200);
+  const url = `https://api/internal/tables?owner_id=${encodeURIComponent(user.id)}&connection=${encodeURIComponent(id)}`;
+  const res = await c.env.ENGINE.fetch(url, { headers: { "x-flenq-internal-token": c.env.INTERNAL_TOKEN ?? "" } });
+  if (!res.ok) return c.json({ tables: [] } as never, 200);
+  const data = (await res.json()) as { tables: string[] };
+  return c.json(data as never, 200);
+});

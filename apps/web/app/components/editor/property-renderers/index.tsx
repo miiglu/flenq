@@ -8,6 +8,7 @@ import { SwitchBuilder } from "./SwitchBuilder";
 import { CronRenderer } from "./CronRenderer";
 import { ToolsRenderer } from "./ToolsRenderer";
 import { DeclaredOutputsRenderer } from "./DeclaredOutputsRenderer";
+import { SecretPicker } from "./SecretPicker";
 import { resolveOptions, type ResolvedOptions } from "./options";
 import { useConnections } from "../hooks/useConnections";
 import { useFunctions } from "../hooks/useFunctions";
@@ -33,8 +34,19 @@ export function PropertyRenderer({
   const id = `${nodeId}-${prop.name}`;
 
   switch (prop.type) {
-    case "string":
+    case "string": {
       if (prop.name === "cron") return <CronRenderer prop={prop} value={value} onChange={onChange} />;
+      const isSecretField = /apiKey|password|token|secret/i.test(prop.name);
+      if (isSecretField) {
+        return (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+            <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>{prop.displayName}</p>
+            {prop.description && <p className="cds--label-description">{prop.description}</p>}
+            <SecretPicker value={(value as string) ?? ""} onChange={onChange} />
+            <p style={{ fontSize: "0.65rem", color: "var(--cds-text-secondary)", margin: 0 }}>Search vault keys by name — attached showing read-only id, change or add new via Vault tab modal</p>
+          </div>
+        );
+      }
       return (
         <TextInput
           id={id}
@@ -46,6 +58,7 @@ export function PropertyRenderer({
           size="sm"
         />
       );
+    }
     case "number":
       return (
         <NumberInput

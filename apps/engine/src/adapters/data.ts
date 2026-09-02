@@ -97,9 +97,12 @@ function dataStoreStore(
   quota: number,
 ): Promise<{ id?: string; affected?: number }> {
   const ownerId = scopeOf(p.ownerId, p.sessionId);
-  const stub = binding.get(binding.idFromName(ownerId));
+  const databaseId = p.connection && p.connection !== "platform" ? p.connection : undefined;
+  const scopeKey = databaseId ? `${ownerId}:${databaseId}` : ownerId;
+  const stub = binding.get(binding.idFromName(scopeKey));
   return stub.store({
     ownerId,
+    databaseId,
     tableName: p.table ?? "default",
     operation: p.operation,
     values: p.values,
@@ -113,9 +116,12 @@ function dataStoreQuery(
   p: Parameters<DataAdapter["query"]>[0],
 ): Promise<{ rows: unknown[] }> {
   const ownerId = scopeOf(p.ownerId, p.sessionId);
-  const stub = binding.get(binding.idFromName(ownerId));
+  const databaseId = p.connection && p.connection !== "platform" ? p.connection : undefined;
+  const scopeKey = databaseId ? `${ownerId}:${databaseId}` : ownerId;
+  const stub = binding.get(binding.idFromName(scopeKey));
   return stub.query({
     ownerId,
+    databaseId,
     tableName: p.table ?? "default",
     where: p.where,
     limit: p.limit,
@@ -168,7 +174,7 @@ export function apiSecretsResolver(
       if (scoped) headers["x-owner-id"] = scoped;
       if (env.INTERNAL_TOKEN) headers["x-flenq-internal-token"] = env.INTERNAL_TOKEN;
       const res = await env.API.fetch(
-        `https://internal/connections/${encodeURIComponent(connectionId)}`,
+        `https://api/internal/connections/${encodeURIComponent(connectionId)}`,
         { headers },
       );
       if (res.status === 404) return null;

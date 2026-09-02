@@ -371,7 +371,82 @@ one living instance per flow (or per chat session). Decisions recorded in this s
 
 ---
 
-## 6. Notable environment notes
+## 6. Session log — 2026-09-01 (editor UX + data integrity)
+
+> Build-state capture for the latest session. Earlier entries above remain accurate; this section
+> records what changed since.
+
+### `custom` block Test (`callFlow` unavailable → fixed)
+- `apps/api/src/modules/test/test.route.ts` — `/test-node` forwards `x-owner-id` (user.id) to the
+  engine so sub-flow resolution is owner-scoped.
+- `apps/engine/src/handlers.ts` `POST /test-node` — builds `callFlowImpl({ registry,
+  inlineStep, resolveFlow: apiFlowResolver(env, ownerId) })` and injects `callFlow` +
+  `globals.ownerId` into the executor, so testing a `custom` block runs its saved/inline sub-flow
+  instead of throwing.
+- `packages/engine/src/executors/custom.ts` — honors `outputNodes`/`declaredOutputs`:
+  `callFlow({ outputNodes })` → returns `r.outputs` when declared, else `r.all` (all sub-node
+  outputs namespaced downstream as `{{ step.<customId>.<subNode>.<field> }}`).
+- `apps/engine/src/adapters/flow.ts` — `apiFlowResolver` now sends `x-flenq-internal-token`
+  (mirrors `apiSecretsResolver`); previously tokenless → API `/internal/flows/:id` 403.
+  ⚠️ still to re-verify end-to-end: `callFlow: no flow resolved for <id>` may also mean the
+  function id doesn't exist for the owner (`resolveUserFlow` owner check).
+
+### Function outputs declaration (All / Manual + auto-fill)
+- `editor.tsx` — `createFunctionOutputs { mode: "all"|"manual", values: string[] }` in the
+  Create Function modal: All (default) vs Manual node-id chips + **Auto-fill from graph**
+  (`rfNodes` ids or `lastOutputs` keys after Test/Run); persisted as `userFlows.outputs`
+  (`apps/web/app/lib/api.ts` `UserFlowInput.outputs: unknown`).
+- `DeclaredOutputsRenderer` rebuilt — single `path` input per row (label auto = last segment),
+  `Live:` preview + inferred-type `Tag`, `{ n fields }`/`[ n items ]` with expandable
+  `CodeSnippet` for nested values, `Tile` stack (320px-safe). No duplicate label, no `→` glyph.
+
+### Inspector shell (collapsible rod, right side)
+- `apps/web/app/components/editor/InspectorShell.tsx` — collapsed = floating 48px rod
+  (`right 12`, `translateY(-50%)`, tooltips below via `Button hasIconOnly iconDescription`),
+  expanded = 368px docked (`48px` rail + `320px` panel), 220ms animations, `zIndex` 6/7/8
+  (toasts raised to 20 — `editor.module.scss`).
+- `editor.tsx` — starts **closed**, `useEffect [selectedId]` auto-opens when a block is selected;
+  scroll fix: `PropertyInspector` outer `flex:1 minHeight:0 width:100%`, inner `overflowY:auto`.
+
+### Header + theming
+- `HeaderName prefix=""` on editor/landing/login/AppHeader (no "IBM Flenq").
+- Palette toggle = `HeaderGlobalAction` — `Apps` (window) icon when collapsed, `Close` X when
+  expanded (X blends with palette rail via `palette-active` class, `editor.module.scss:46`).
+- Brand accent restored to Carbon blue in `apps/web/app/styles/theme.ts` (white `#0f62fe`,
+  g100 `#78a9ff`; previously Tela teal).
+
+### Flow draft (localStorage) removed
+- `editor.tsx` — `draftKey` autosave/restore effects and `localStorage.removeItem(draftKey)`
+  calls removed (flow only; function-edit dirty logic untouched). `flenq-agent-id` kept.
+  ⚠️ dirty detection still raw `JSON` compare of `rfNodes/edges` (includes `selected`/`execState`).
+
+### Data integrity: nested bindings + values JSON
+- `packages/shared/src/flow/bindings.ts` — `resolveNodeConfig` now deep-resolves
+  (`resolveDeep`): `{{ step.* }}` inside nested objects/arrays (values/headers/body/where)
+  resolves before execution (previously only top-level strings, e.g. AI prompts).
+- `packages/engine/src/executors/data.ts` — `normalizeValues`: string `values` (raw JSON mode)
+  is `JSON.parse`'d before `adapter.store`; invalid text throws `values must be valid JSON`
+  (never persisted literally); objects pass through; empty → `{}`.
+- Tests: `executors.test.ts` (parse / throw / pass-through), `interpreter.test.ts` (nested
+  resolution end-to-end; missing source node → exact binding `undefined`, consistent with
+  top-level semantics). **108 engine + 84 shared tests pass.** ⚠️ `packages/shared` must be
+  rebuilt (`pnpm --filter @flenq/shared build`) for engine/API/web to see binding changes.
+
+### Notes / open items
+- Secrets: `secrets.value` is **plaintext** in API D1 today (comment says encrypted; no code).
+  Agreed next: AES-GCM per-owner encryption + `{{ secret:<name> }}` runtime resolution via
+  `/internal/secrets/:key`, then move web_search/AI provider keys out of `flow_graph`.
+- Staging poll 401 (`connection.resolve.failed` status:401, token present, curl with same token
+  → 403/404 works) — needs diagnosis of the service-binding path vs manual curl; likely
+  secret/env mismatch between `flenq-engine-staging` and `flenq-api-staging`.
+- `callFlow: no flow resolved for e31fba6e-…` — token header added; verify function exists for
+  the owner (API `users` table empty in staging).
+
+---
+
+## 7. Notable environment notes
 - Node v22.18.0 triggers a React Router warning (wants >22.22.0); build/dev still run.
-- Shared package must be **rebuilt** (`pnpm build` in `packages/shared`) after editing
-  `blocks.ts` — `apps/web` consumes the compiled `dist`, not source.
+- Shared package must be **rebuilt** (`pnpm --filter @flenq/shared build`) after editing any
+  `packages/shared` source — `apps/web`/`apps/engine` consume the compiled `dist`, not source.
+- `wrangler dev` does not hot-reload a changed `@flenq/shared` `dist` — restart dev servers after
+  shared rebuilds.

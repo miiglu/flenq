@@ -16,6 +16,13 @@ export async function getSecret(db: ApiDb, ownerId: string, id: string) {
   return rows[0] ?? null;
 }
 
+export async function getSecretByNameOrId(db: ApiDb, ownerId: string, nameOrId: string) {
+  const byId = await db.select().from(secrets).where(and(eq(secrets.ownerId, ownerId), eq(secrets.id, nameOrId))).limit(1);
+  if (byId[0]) return byId[0];
+  const byName = await db.select().from(secrets).where(and(eq(secrets.ownerId, ownerId), eq(secrets.name, nameOrId))).limit(1);
+  return byName[0] ?? null;
+}
+
 export async function deleteSecret(db: ApiDb, ownerId: string, id: string) {
   await db.delete(secrets).where(and(eq(secrets.ownerId, ownerId), eq(secrets.id, id)));
 }

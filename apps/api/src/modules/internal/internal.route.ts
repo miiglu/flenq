@@ -4,6 +4,7 @@ import type { Env } from "../../env";
 import { createApiDb } from "../../db/client";
 import { resolveConnectionSecret } from "../connections/connections.repo";
 import { resolveUserFlow } from "../userflows/userflows.repo";
+import { resolveSecretValue } from "../secrets/secrets.service";
 
 const log = createLogger({ service: "api" });
 
@@ -61,4 +62,22 @@ internalRoute.get("/flows/:id", async (c) => {
     return c.json({ error: "Not found" } as never, 404);
   }
   return c.json(resolved as never);
+});
+
+internalRoute.get("/secrets/:key", async (c) => {
+  const token = c.req.header("x-flenq-internal-token");
+  const expected = c.env.INTERNAL_TOKEN;
+  if (!expected || token !== expected) {
+    log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", { key: c.req.param("key") });
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const key = c.req.param("key");
+  const ownerId = c.req.header("x-owner-id") ?? undefined;
+  if (!ownerId) return c.json({ error: "x-owner-id required" } as never, 400);
+  const value = await resolveSecretValue(createApiDb(c.env.DB), ownerId, key, c.env.SECRETS_KEY);
+  if (value === null) {
+    log.info("internal.secrets.miss", "no secret for key", { key, ownerId });
+    return c.json({ error: "Not found" } as never, 404);
+  }
+  return c.json({ value } as never);
 });

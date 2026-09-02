@@ -35,6 +35,8 @@ export interface InterpreterOptions {
   log?: (msg: string) => void;
   /** Resolves a saved sub-flow by id for `callFlow`. */
   resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
+  /** Vault secrets resolved for this run (name → value). */
+  secrets?: Record<string, unknown>;
   /** Ancestor sub-flow ids currently on the call stack (cycle detection). */
   callStack?: string[];
   /** Remaining nesting depth for `callFlow` (decremented per nested call). */
@@ -63,6 +65,7 @@ export class Interpreter {
   private turn: number;
   private log: (msg: string) => void;
   private resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
+  private secrets: Record<string, unknown>;
   private callStack: string[];
   private depth: number;
 
@@ -77,6 +80,7 @@ export class Interpreter {
     this.turn = options.turn ?? 0;
     this.log = options.log ?? (() => {});
     this.resolveFlow = options.resolveFlow;
+    this.secrets = options.secrets ?? {};
     this.callStack = options.callStack ?? [];
     this.depth = options.depth ?? DEFAULT_CALLFLOW_DEPTH;
   }
@@ -107,6 +111,7 @@ export class Interpreter {
     const incoming = incomingEdgeIndex(graph);
     const outgoing = outgoingEdgeIndex(graph);
 
+    const secrets = { ...this.secrets, ...(context.secrets ?? {}) };
     // Build the `callFlow` primitive so executors (custom block + agent callable)
     // can run saved/inline sub-flows in an isolated, cycle/depth-guarded scope.
     const callFlow: CallFlowFn = (req) =>
@@ -117,6 +122,7 @@ export class Interpreter {
           signal: this.signal,
           log: this.log,
           globals: context.globals,
+          secrets,
           resolveFlow: this.resolveFlow,
         },
         req,
@@ -161,7 +167,7 @@ export class Interpreter {
 
       // Merge install-time config, then resolve bindings against prior outputs.
       const merged = { ...(node.config ?? {}), ...(context.instanceConfig?.[node.id] ?? {}) };
-      const resolved = resolveNodeConfig(merged, { outputs, globals: context.globals });
+      const resolved = resolveNodeConfig(merged, { outputs, globals: context.globals, secrets });
 
       // An agent gets its memory from a wired Memory node (incoming edge on the
       // "memory" input). Resolve that node's session key so agent + memory share
@@ -172,7 +178,7 @@ export class Interpreter {
           const memNode = graph.nodes.find((n) => n.id === memEdge.source);
           if (memNode) {
             const memMerged = { ...(memNode.config ?? {}), ...(context.instanceConfig?.[memNode.id] ?? {}) };
-            const memResolved = resolveNodeConfig(memMerged, { outputs, globals: context.globals });
+            const memResolved = resolveNodeConfig(memMerged, { outputs, globals: context.globals, secrets });
             resolved.memoryKey =
               typeof memResolved.sessionKey === "string" && memResolved.sessionKey
                 ? memResolved.sessionKey
@@ -298,11 +304,12 @@ export async function callFlowImpl(
     log: ctx.log,
     maxSteps: req.maxNodes ?? DEFAULT_MAX_STEPS,
     resolveFlow: ctx.resolveFlow,
+    secrets: ctx.secrets,
     callStack: stack,
     depth: childDepth,
   });
 
-  const journal = await interpreter.run({ graph: flow, globals });
+  const journal = await interpreter.run({ graph: flow, globals, secrets: ctx.secrets });
   const all: Record<string, unknown> = {};
   for (const r of journal) if (r.success) all[r.nodeId] = r.output;
 

@@ -74,6 +74,12 @@ export class DataStoreV2 extends DurableObject<Env> {
     return platformQuerySql(this.sql, req);
   }
 
+  async listTables(req: { ownerId: string }): Promise<{ tables: string[] }> {
+    ensureSchemaSql(this.sql);
+    const rows = this.sql.exec("SELECT DISTINCT table_name FROM data_records WHERE owner_id = ? LIMIT 100", req.ownerId).toArray() as Array<{ table_name: string }>;
+    return { tables: rows.map((r) => r.table_name) };
+  }
+
   private async fireChangeEvents(
     req: StoreReq,
     result: { id?: string; affected?: number },

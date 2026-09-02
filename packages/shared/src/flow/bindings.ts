@@ -9,11 +9,13 @@
  */
 
 /** Expression placeholder, e.g. `{{step.abcdef1234.body}}` or `{{step.abcdef1234.rows[0].id}}`. */
-export const BINDING_RE = /^\s*\{\{\s*(?:step|globals)\.[\[\]\w.-]+\s*\}\}\s*$/;
+export const BINDING_RE = /^\s*\{\{\s*(?:step|globals|secret)\.[\[\]\w.-]+\s*\}\}\s*$/;
 /** Prior-block output reference: `{{step.<id>.<path>}}`. */
 export const STEP_BINDING_RE = /^\s*\{\{\s*step\.([\w-]+)(?:\.([\[\]\w.-]+))?\s*\}\}\s*$/;
 /** Run-global reference: `{{globals.<path>}}` (e.g. `{{globals.runId}}`, `{{globals._input.x}}`). */
 export const GLOBALS_BINDING_RE = /^\s*\{\{\s*globals\.([\[\]\w.-]+)\s*\}\}\s*$/;
+/** Vault secret reference: `{{secret.<name>}}` (e.g. `{{secret.brave_api_key}}`). */
+export const SECRET_BINDING_RE = /^\s*\{\{\s*secret\.([\w.-]+)\s*\}\}\s*$/;
 
 export type ValueMap = Record<string, Record<string, unknown>>;
 
@@ -22,6 +24,8 @@ export interface ResolveOptions {
   outputs: ValueMap;
   /** Fallback lookup for unbound names (e.g. run globals). */
   globals?: Record<string, unknown>;
+  /** Vault secrets resolved for this run (name → value). */
+  secrets?: Record<string, unknown>;
 }
 
 /**
@@ -47,8 +51,8 @@ export function deepGet(obj: unknown, path: string): unknown {
 
 /**
  * Resolve a single value: if it matches `{{step.<id>.<field>}}` return the
- * referenced output, or `{{globals.<path>}}` return the run-global, or else
- * return it as-is. Non-matching expressions are unevaluated and returned verbatim.
+ * referenced output, or `{{globals.<path>}}` return the run-global, or `{{secret.<name>}}`
+ * return the vault value, or else return it as-is. Non-matching expressions are unevaluated and returned verbatim.
  */
 export function resolveBinding(value: unknown, opts: ResolveOptions): unknown {
   if (typeof value !== "string") return value;
@@ -66,11 +70,17 @@ export function resolveBinding(value: unknown, opts: ResolveOptions): unknown {
     if (!opts.globals) return undefined;
     return deepGet(opts.globals, globalsMatch[1]!);
   }
+  const secretMatch = value.match(SECRET_BINDING_RE);
+  if (secretMatch) {
+    if (!opts.secrets) return undefined;
+    return opts.secrets[secretMatch[1]!];
+  }
   return value;
 }
 
 const EMBEDDED_STEP_RE = /\{\{\s*step\.([\w-]+)(?:\.([\[\]\w.-]+))?\s*\}\}/g;
 const EMBEDDED_GLOBALS_RE = /\{\{\s*globals\.([\[\]\w.-]+)\s*\}\}/g;
+const EMBEDDED_SECRET_RE = /\{\{\s*secret\.([\w.-]+)\s*\}\}/g;
 
 /** Resolve every value in a node config against the outputs map. Handles both exact `{{ }}` and embedded `hello {{ step... }}` bindings. */
 export function resolveNodeConfig(
@@ -107,6 +117,11 @@ function resolveDeep(value: unknown, opts: ResolveOptions): unknown {
       const v = deepGet(opts.globals, path);
       return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
     });
+    str = str.replace(EMBEDDED_SECRET_RE, (_m, name: string) => {
+      if (!opts.secrets) return _m;
+      const v = opts.secrets[name];
+      return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+    });
     return str;
   }
   if (Array.isArray(value)) return value.map((v) => resolveDeep(v, opts));
@@ -120,4 +135,17 @@ function resolveDeep(value: unknown, opts: ResolveOptions): unknown {
 
 export function isBinding(value: unknown): value is string {
   return typeof value === "string" && BINDING_RE.test(value);
+}
+
+export function collectSecretNames(graph: { nodes: Array<{ config?: Record<string, unknown> }> }): string[] {
+  const out = new Set<string>();
+  const scan = (v: unknown) => {
+    if (typeof v === "string" && v.includes("{{")) {
+      for (const m of v.matchAll(SECRET_BINDING_RE)) out.add(m[1]!);
+      for (const m of v.matchAll(EMBEDDED_SECRET_RE)) out.add(m[1]!);
+    } else if (Array.isArray(v)) v.forEach(scan);
+    else if (v && typeof v === "object") Object.values(v as Record<string, unknown>).forEach(scan);
+  };
+  for (const n of graph.nodes) if (n.config) scan(n.config);
+  return [...out];
 }

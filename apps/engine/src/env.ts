@@ -77,6 +77,7 @@ export interface ChatSessionBinding {
 export interface DataStoreStub {
   store(req: DataStoreStoreReq): Promise<{ id?: string; affected?: number }>;
   query(req: DataStoreQueryReq): Promise<{ rows: unknown[] }>;
+  listTables(req: { ownerId: string }): Promise<{ tables: string[] }>;
   addWatch(watch: DataWatch): Promise<{ ok: true }>;
   removeInstanceWatches(instanceId: string): Promise<{ removed: number }>;
 }

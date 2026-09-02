@@ -27,11 +27,12 @@ import {
   StructuredListRow,
   StructuredListCell,
 } from "@carbon/react";
-import { Add, Download, TrashCan, Link } from "@carbon/icons-react";
-import { listConnections, createConnection, deleteConnection } from "~/lib/api";
+import { Add, Download, TrashCan, Link, Edit } from "@carbon/icons-react";
+import { listConnections, createConnection, deleteConnection, createSecret, listAgents } from "~/lib/api";
 import type { ConnectionRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
 import { AppHeader } from "~/components/AppHeader";
+import { SecretModal } from "~/components/SecretModal";
 import { useAppTheme } from "~/lib/theme";
 
 export function meta() {
@@ -44,11 +45,21 @@ export default function Settings() {
   const navigate = useNavigate();
   const { theme, toggleTheme } = useAppTheme();
   const [conns, setConns] = useState<ConnectionRecord[]>([]);
+  const [secrets, setSecrets] = useState<Array<{ id: string; name: string; connectionId: string | null; scope?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showConnModal, setShowConnModal] = useState(false);
+  const [showSecretModal, setShowSecretModal] = useState(false);
+  const [editingSecret, setEditingSecret] = useState<{ id: string; name: string; scope?: string } | null>(null);
   const [connName, setConnName] = useState("");
   const [connType, setConnType] = useState("postgres");
+  const [connHost, setConnHost] = useState("");
+  const [connPort, setConnPort] = useState("");
+  const [connDatabase, setConnDatabase] = useState("");
+  const [connUser, setConnUser] = useState("");
+  const [connPassword, setConnPassword] = useState("");
+  const [connUrl, setConnUrl] = useState("");
+  const [connTestState, setConnTestState] = useState<{ ok: boolean; msg: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const user = currentUser();
@@ -56,8 +67,16 @@ export default function Settings() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const rows = await listConnections();
-      setConns(Array.isArray(rows) ? rows : []);
+      const [cRows, sRows] = await Promise.all([
+        listConnections().catch(() => [] as ConnectionRecord[]),
+        fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/secrets`, {
+          headers: { "x-user-id": currentUser().id, "x-user-role": currentUser().role },
+        })
+          .then((r) => (r.ok ? r.json() : []))
+          .catch(() => []),
+      ]);
+      setConns(Array.isArray(cRows) ? cRows : []);
+      setSecrets(Array.isArray(sRows) ? sRows : []);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load connections");
     } finally {
@@ -77,18 +96,69 @@ export default function Settings() {
     if (!connName.trim()) return;
     setBusy(true);
     setError(null);
+    setConnTestState(null);
     try {
-      await createConnection({ name: connName.trim(), type: connType, config: {} });
+      const cfg: Record<string, unknown> = {};
+      if (connType === "postgres" || connType === "mysql") {
+        if (connHost.trim()) cfg.host = connHost.trim();
+        if (connPort.trim()) cfg.port = Number(connPort.trim());
+        if (connDatabase.trim()) cfg.database = connDatabase.trim();
+        if (connUser.trim()) cfg.user = connUser.trim();
+      } else if (connType === "rest") {
+        if (connUrl.trim()) cfg.url = connUrl.trim();
+      } else if (connType === "d1") {
+        if (connDatabase.trim()) cfg.databaseId = connDatabase.trim();
+      } else if (connType === "platform") {
+        if (connDatabase.trim()) cfg.database = connDatabase.trim();
+      }
+      const row = await createConnection({ name: connName.trim(), type: connType, config: cfg });
+      if (connPassword.trim()) {
+        await createSecret({ name: `${connName.trim()}_password`, value: connPassword.trim(), connectionId: row.id }).catch(() => {});
+      }
+      if (connUrl.trim() && connType === "rest" && connPassword.trim()) {
+        // rest auth as secret already handled
+      }
       setShowConnModal(false);
       setConnName("");
       setConnType("postgres");
+      setConnHost("");
+      setConnPort("");
+      setConnDatabase("");
+      setConnUser("");
+      setConnPassword("");
+      setConnUrl("");
+      setConnTestState(null);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Create failed");
     } finally {
       setBusy(false);
     }
-  }, [connName, connType, load]);
+  }, [connName, connType, connHost, connPort, connDatabase, connUser, connPassword, connUrl, load]);
+
+  const handleTestConn = useCallback(async () => {
+    setConnTestState(null);
+    if (connType === "postgres" || connType === "mysql") {
+      if (!connHost.trim() || !connDatabase.trim()) {
+        setConnTestState({ ok: false, msg: "Host and database required" });
+        return;
+      }
+      setConnTestState({ ok: true, msg: "Connection config looks valid — will be verified on first use" });
+    } else if (connType === "rest") {
+      if (!connUrl.trim()) {
+        setConnTestState({ ok: false, msg: "URL required" });
+        return;
+      }
+      try {
+        new URL(connUrl.trim());
+        setConnTestState({ ok: true, msg: "URL looks valid" });
+      } catch {
+        setConnTestState({ ok: false, msg: "Invalid URL" });
+      }
+    } else {
+      setConnTestState({ ok: true, msg: "Config looks valid" });
+    }
+  }, [connType, connHost, connDatabase, connUrl]);
 
   const handleDeleteConn = useCallback(async (id: string) => {
     if (!window.confirm("Delete this connection? Its secrets will be removed.")) return;
@@ -100,6 +170,18 @@ export default function Settings() {
       setError(e instanceof Error ? e.message : "Delete failed");
     }
   }, [load]);
+
+  const handleDeleteSecret = useCallback(
+    async (id: string) => {
+      if (!window.confirm("Delete this secret? Flows using {{ secret:name }} will fail.")) return;
+      await fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/secrets/${id}`, {
+        method: "DELETE",
+        headers: { "x-user-id": currentUser().id, "x-user-role": currentUser().role },
+      });
+      await load();
+    },
+    [load],
+  );
 
   const handleBackup = useCallback(() => {
     // Export flows + connections as a JSON download (v1 backup).
@@ -145,6 +227,7 @@ export default function Settings() {
               <Tabs>
                 <TabList aria-label="Settings tabs">
                   <Tab>Connections</Tab>
+                  <Tab>Vault</Tab>
                   <Tab>API Keys</Tab>
                   <Tab>Users</Tab>
                   <Tab>Backup</Tab>
@@ -207,6 +290,101 @@ export default function Settings() {
                           )}
                         </DataTable>
                       )}
+                    </Stack>
+                  </TabPanel>
+
+                  <TabPanel>
+                    <Stack gap={4}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <p style={{ color: "var(--cds-text-secondary)", fontSize: "0.875rem", margin: 0 }}>
+                          Vault — encrypted per-owner. Use as <code>{"{{ secret:name }}"}</code> in any block. Dedicated shows auto-attached flows.
+                        </p>
+                        <Button size="sm" renderIcon={Add} onClick={() => setShowSecretModal(true)}>
+                          Add secret
+                        </Button>
+                      </div>
+                      <DataTable
+                        rows={secrets.map((s) => ({ id: s.id, name: s.name, scope: s.connectionId ? `connection:${s.connectionId.slice(0, 8)}` : "generic", attached: "—" })) as never}
+                        headers={
+                          [
+                            { key: "name", header: "Name" },
+                            { key: "scope", header: "Scope" },
+                            { key: "attached", header: "Attached" },
+                            { key: "actions", header: "" },
+                          ] as never
+                        }
+                        isSortable
+                      >
+                        {({ rows: trows, getTableProps, getHeaderProps, getRowProps }) => (
+                          <TableContainer title="" description="">
+                            <Table {...getTableProps()}>
+                              <TableHead>
+                                <TableRow>
+                                  {[
+                                    { key: "name", header: "Name" },
+                                    { key: "scope", header: "Scope" },
+                                    { key: "attached", header: "Attached" },
+                                    { key: "actions", header: "" },
+                                  ].map((h) => {
+                                    const hp = getHeaderProps({ header: h }) as Record<string, unknown>;
+                                    const { key: _hk, ...rest } = hp;
+                                    return (
+                                      <TableHeader key={h.key} {...(rest as object)}>
+                                        {h.header}
+                                      </TableHeader>
+                                    );
+                                  })}
+                                </TableRow>
+                              </TableHead>
+                              <TableBody>
+                                {trows.map((tr) => {
+                                  const s = secrets.find((x) => x.id === tr.id);
+                                  if (!s) return null;
+                                  const rp = getRowProps({ row: tr }) as Record<string, unknown>;
+                                  const { key: _rk, ...rowRest } = rp;
+                                  const rawScope = (s as { scope?: string }).scope ?? "generic";
+                                  let scopeLabel = rawScope;
+                                  let attached = "—";
+                                  try {
+                                    const arr = JSON.parse(rawScope);
+                                    if (Array.isArray(arr)) {
+                                      scopeLabel = "dedicated";
+                                      attached = arr.length ? `${arr.length} flow(s)` : "—";
+                                    }
+                                  } catch {
+                                    if (rawScope !== "generic") scopeLabel = "dedicated";
+                                  }
+                                  return (
+                                    <TableRow key={s.id} {...(rowRest as object)}>
+                                      <TableCell>{s.name}</TableCell>
+                                      <TableCell>{scopeLabel}</TableCell>
+                                      <TableCell style={{ color: "var(--cds-text-secondary)", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={attached}>
+                                        {attached}
+                                      </TableCell>
+                                      <TableCell>
+                                        <div style={{ display: "flex", gap: "0.25rem" }}>
+                                          <Button kind="ghost" size="sm" renderIcon={Edit} hasIconOnly iconDescription="Edit secret" onClick={() => { setEditingSecret(s as never); setShowSecretModal(true); }} />
+                                          <Button kind="ghost" size="sm" renderIcon={TrashCan} hasIconOnly iconDescription="Delete secret" onClick={() => handleDeleteSecret(s.id)} />
+                                        </div>
+                                      </TableCell>
+                                    </TableRow>
+                                  );
+                                })}
+                                {trows.length === 0 && (
+                                  <TableRow>
+                                    <TableCell colSpan={4} style={{ textAlign: "center", color: "var(--cds-text-secondary)", padding: "1.5rem" }}>
+                                      No vault keys yet — add Brave, AI keys etc.
+                                    </TableCell>
+                                  </TableRow>
+                                )}
+                              </TableBody>
+                            </Table>
+                          </TableContainer>
+                        )}
+                      </DataTable>
+                      <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>
+                        Dedicated auto-attach: pick flows when creating a secret — inspector shows read-only id + attached badge, searchable via billing picker.
+                      </p>
                     </Stack>
                   </TabPanel>
 
@@ -320,8 +498,76 @@ export default function Settings() {
               ))}
             </div>
           </div>
+          {(connType === "postgres" || connType === "mysql") && (
+            <>
+              <TextInput id="conn-host" labelText="Host" placeholder="db.example.com" value={connHost} onChange={(e) => setConnHost((e.target as HTMLInputElement).value)} />
+              <TextInput id="conn-port" labelText="Port" placeholder={connType === "postgres" ? "5432" : "3306"} value={connPort} onChange={(e) => setConnPort((e.target as HTMLInputElement).value)} />
+              <TextInput id="conn-database" labelText="Database" placeholder="mydb" value={connDatabase} onChange={(e) => setConnDatabase((e.target as HTMLInputElement).value)} />
+              <TextInput id="conn-user" labelText="User" placeholder="dbuser" value={connUser} onChange={(e) => setConnUser((e.target as HTMLInputElement).value)} />
+              <TextInput id="conn-password" labelText="Password" type="password" placeholder="••••••••" value={connPassword} onChange={(e) => setConnPassword((e.target as HTMLInputElement).value)} />
+            </>
+          )}
+          {connType === "rest" && (
+            <>
+              <TextInput id="conn-url" labelText="Base URL" placeholder="https://api.example.com" value={connUrl} onChange={(e) => setConnUrl((e.target as HTMLInputElement).value)} />
+              <TextInput id="conn-password-rest" labelText="Auth header / token (stored encrypted)" type="password" placeholder="Bearer token" value={connPassword} onChange={(e) => setConnPassword((e.target as HTMLInputElement).value)} />
+            </>
+          )}
+          {connType === "d1" && (
+            <TextInput id="conn-database-d1" labelText="D1 Database ID" placeholder="xxxx-xxxx" value={connDatabase} onChange={(e) => setConnDatabase((e.target as HTMLInputElement).value)} />
+          )}
+          {connType === "platform" && (
+            <TextInput id="conn-database-platform" labelText="Database name (10 GiB per database)" placeholder="my-project-db" value={connDatabase} onChange={(e) => setConnDatabase((e.target as HTMLInputElement).value)} helperText="Each platform database is isolated per project" />
+          )}
+          {connType === "oauth" && (
+            <TextInput id="conn-url-oauth" labelText="Provider URL" placeholder="https://oauth.example.com" value={connUrl} onChange={(e) => setConnUrl((e.target as HTMLInputElement).value)} />
+          )}
+          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+            <Button size="sm" kind="ghost" onClick={handleTestConn}>Test connection</Button>
+            {connTestState && (
+              <InlineNotification
+                kind={connTestState.ok ? "success" : "error"}
+                title={connTestState.ok ? "Looks good" : "Check config"}
+                subtitle={connTestState.msg}
+                hideCloseButton
+                lowContrast
+                style={{ flex: 1 }}
+              />
+            )}
+          </div>
         </Stack>
       </Modal>
+
+      <SecretModal
+        open={showSecretModal}
+        initial={editingSecret ?? undefined}
+        onClose={() => {
+          setShowSecretModal(false);
+          setEditingSecret(null);
+        }}
+        onSave={async ({ name, value, scope }) => {
+          if (editingSecret) {
+            await fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/secrets/${editingSecret.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json", "x-user-id": currentUser().id, "x-user-role": currentUser().role },
+              body: JSON.stringify({ name, ...(value ? { value } : {}), scope }),
+            }).then((r) => {
+              if (!r.ok) throw new Error(`Update failed ${r.status}`);
+              return r.json();
+            });
+          } else {
+            await fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/secrets`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-user-id": currentUser().id, "x-user-role": currentUser().role },
+              body: JSON.stringify({ name, value, scope }),
+            }).then((r) => {
+              if (!r.ok) throw new Error(`Create failed ${r.status}`);
+              return r.json();
+            });
+          }
+          await load();
+        }}
+      />
     </Theme>
   );
 }

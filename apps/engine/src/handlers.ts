@@ -283,6 +283,23 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
   // Internal journal read — the API proxies `GET /journals` here because the
   // engine owns the `journals` table (its D1) and the API's D1 is a different
   // database. Token-gated by INTERNAL_TOKEN, same as the API's /internal routes.
+  if (request.method === "GET" && url.pathname === "/internal/tables") {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const ownerId = url.searchParams.get("owner_id");
+    const connection = url.searchParams.get("connection");
+    if (!ownerId) return new Response(JSON.stringify({ error: "owner_id required" }), { status: 400, headers: { "content-type": "application/json" } });
+    if (!env.DATA_STORE) return new Response(JSON.stringify({ tables: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    const scopeKey = connection && connection !== "platform" ? `${ownerId}:${connection}` : ownerId;
+    const stub = env.DATA_STORE.get(env.DATA_STORE.idFromName(scopeKey));
+    const out = await (stub as unknown as { listTables: (req: { ownerId: string }) => Promise<{ tables: string[] }> }).listTables({ ownerId });
+    return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
+  }
+
   if (request.method === "GET" && url.pathname === "/internal/journals") {
     const token = request.headers.get("x-flenq-internal-token");
     const expected = env.INTERNAL_TOKEN;
@@ -469,16 +486,33 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
     await env.SESSION_STATE.put(dedupKey, "1", { expirationTtl: 60 * 60 * 24 });
 
     const instance = await env.AGENT_WORKFLOW.get(ev.instance_id);
-    await instance.sendEvent({
-      type: INBOUND_EVENT_TYPE,
-      payload: {
-        event_id: ev.event_id,
-        channel: ev.channel,
-        message: ev.message,
-        payload: ev.payload,
-        timestamp: ev.timestamp,
-      },
-    });
+    try {
+      await instance.sendEvent({
+        type: INBOUND_EVENT_TYPE,
+        payload: {
+          event_id: ev.event_id,
+          channel: ev.channel,
+          message: ev.message,
+          payload: ev.payload,
+          timestamp: ev.timestamp,
+        },
+      });
+    } catch (err) {
+      // The instance may already be in a finite state (completed/errored/
+      // terminated — e.g. a scheduler fired after the run finished). Sending is
+      // illegal then; the dedup key above is already written, so dropping the
+      // message is safe and prevents an infinite retry storm.
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("in_finite_state") || msg.includes("cannot send events")) {
+        elog.warn("inbound.instance.finite", "instance terminal — inbound event dropped", {
+          instanceId: ev.instance_id,
+          eventId: ev.event_id,
+          error: msg,
+        });
+        continue;
+      }
+      throw err;
+    }
     elog.info("inbound.resumed", undefined, { eventId: ev.event_id, timestamp: ev.timestamp });
   }
 }

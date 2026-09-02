@@ -17,8 +17,10 @@ import { stagehandBrowserAdapter } from "./adapters/browser";
 import { storageAdapter } from "./adapters/storage";
 import { dataAdapter, apiSecretsResolver } from "./adapters/data";
 import { apiFlowResolver } from "./adapters/flow";
+import { fetchSecrets } from "./adapters/secrets";
 import { memoryStore } from "./adapters/memory";
 import { chatAdapter } from "./adapters/chat";
+import { collectSecretNames } from "@flenq/shared";
 import { createEngineDb, type EngineDb } from "./db/client";
 import { journals } from "./db/schema";
 import type { AgentParams } from "./params";
@@ -103,10 +105,14 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     agentId?: string,
     turn = 0,
   ): Promise<void> {
+    const fg = graph as unknown as FlowGraph;
+    const secretNames = collectSecretNames(fg as never);
+    const secrets = await fetchSecrets(this.env, ownerId, secretNames);
     const interpreter = new Interpreter({
       registry,
       step,
       resolveFlow: apiFlowResolver(this.env, ownerId),
+      secrets,
       turn,
       onNodeStart: (info) => void this.journalStart(info, db, instanceId, turn),
       onNode: (r) => void this.journal(r, db, instanceId),
@@ -114,7 +120,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     await this.journalLifecycle(db, instanceId, turn, "run.started");
     try {
       await interpreter.run({
-        graph: graph as unknown as FlowGraph,
+        graph: fg,
         input,
         globals: {
           agent_id: this.env.FLENQ_ENV,
@@ -123,6 +129,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           sessionId: instanceId,
           ts: Date.now(),
         },
+        secrets,
       });
       await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true });
     } catch (err) {

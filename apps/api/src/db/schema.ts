@@ -210,6 +210,7 @@ export const secrets = sqliteTable(
     connectionId: text("connection_id").references(() => connections.id),
     name: text("name").notNull(),
     value: text("value").notNull(), // encrypted at rest
+    scope: text("scope").notNull().default("generic"), // generic | JSON '["flowId1",...]' for dedicated
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   },
   (t) => [index("idx_secrets_owner").on(t.ownerId)],

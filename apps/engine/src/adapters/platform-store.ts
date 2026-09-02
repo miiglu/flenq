@@ -20,6 +20,8 @@ export const DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024;
 
 export interface StoreReq {
   ownerId: string;
+  /** Logical database/project id for per-project sharding (10 GiB per database). When omitted, shards per owner for backward compat. */
+  databaseId?: string;
   tableName: string;
   operation: "insert" | "update" | "delete";
   values?: unknown;
@@ -28,6 +30,7 @@ export interface StoreReq {
 }
 export interface QueryReq {
   ownerId: string;
+  databaseId?: string;
   tableName: string;
   where?: string;
   limit?: number;

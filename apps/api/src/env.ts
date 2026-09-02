@@ -8,4 +8,5 @@ export interface Env {
   FLENQ_FLUTTERWAVE_SECRET?: string;
   FLENQ_FLUTTERWAVE_HASH?: string; // webhook verification hash
   INTERNAL_TOKEN?: string; // shared secret for /internal resolver bridge (engine → api)
+  SECRETS_KEY?: string; // master key for AES-GCM per-owner secret encryption
 }

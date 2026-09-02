@@ -96,6 +96,10 @@ export function deleteConnection(id: string) {
   return apiFetch<void>(`/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+export function listConnectionTables(id: string) {
+  return apiFetch<{ tables: string[] }>(`/connections/${encodeURIComponent(id)}/tables`);
+}
+
 export interface CreateInstanceInput {
   agentId: string;
   config?: Record<string, unknown>;
@@ -257,4 +261,8 @@ export function updateFunction(id: string, payload: Partial<UserFlowInput>) {
 
 export function deleteFunction(id: string) {
   return apiFetch<void>(`/functions/${id}`, { method: "DELETE" });
+}
+
+export function createSecret(payload: { name: string; value: string; connectionId?: string | null }) {
+  return apiFetch<{ id: string; name: string }>(`/secrets`, { method: "POST", body: JSON.stringify(payload) });
 }

@@ -1,15 +1,41 @@
 import type { ApiDb } from "../../db/client";
 import * as repo from "./secrets.repo";
 import type { AuthUser } from "../../middleware/auth";
+import { encryptSecret, decryptSecret, isEncrypted } from "./crypto";
 
-export async function createSecretService(db: ApiDb, user: AuthUser, input: { name: string; value: string; connectionId?: string | null }) {
+export async function createSecretService(
+  db: ApiDb,
+  user: AuthUser,
+  input: { name: string; value: string; connectionId?: string | null; scope?: string | null },
+  masterKey?: string,
+) {
+  const toStore = masterKey ? await encryptSecret(input.value, user.id, masterKey) : input.value;
   return repo.createSecret(db, {
     id: crypto.randomUUID(),
     ownerId: user.id,
     connectionId: input.connectionId ?? null,
     name: input.name,
-    value: input.value,
+    scope: input.scope ?? "generic",
+    value: toStore,
   } as never);
+}
+
+export async function resolveSecretValue(
+  db: ApiDb,
+  ownerId: string,
+  nameOrId: string,
+  masterKey?: string,
+): Promise<string | null> {
+  const row = await repo.getSecretByNameOrId(db, ownerId, nameOrId);
+  if (!row) return null;
+  if (masterKey && isEncrypted(row.value)) {
+    try {
+      return await decryptSecret(row.value, ownerId, masterKey);
+    } catch {
+      return row.value;
+    }
+  }
+  return row.value;
 }
 
 export async function listSecretsService(db: ApiDb, user: AuthUser) {
