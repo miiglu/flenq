@@ -29,6 +29,13 @@
       "when": 1788308732924,
       "tag": "0003_add_secret_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1788342390737,
+      "tag": "0004_hard_hemingway",
+      "breakpoints": true
     }
   ]
 }

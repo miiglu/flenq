@@ -51,6 +51,7 @@ export default function Settings() {
   const [showConnModal, setShowConnModal] = useState(false);
   const [showSecretModal, setShowSecretModal] = useState(false);
   const [editingSecret, setEditingSecret] = useState<{ id: string; name: string; scope?: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ kind: "secret" | "connection"; id: string; name: string } | null>(null);
   const [connName, setConnName] = useState("");
   const [connType, setConnType] = useState("postgres");
   const [connHost, setConnHost] = useState("");
@@ -100,6 +101,7 @@ export default function Settings() {
     try {
       const cfg: Record<string, unknown> = {};
       if (connType === "postgres" || connType === "mysql") {
+        if (connUrl.trim()) cfg.url = connUrl.trim();
         if (connHost.trim()) cfg.host = connHost.trim();
         if (connPort.trim()) cfg.port = Number(connPort.trim());
         if (connDatabase.trim()) cfg.database = connDatabase.trim();
@@ -112,7 +114,7 @@ export default function Settings() {
         if (connDatabase.trim()) cfg.database = connDatabase.trim();
       }
       const row = await createConnection({ name: connName.trim(), type: connType, config: cfg });
-      if (connPassword.trim()) {
+      if (connPassword.trim() && connType !== "platform" && connType !== "d1") {
         await createSecret({ name: `${connName.trim()}_password`, value: connPassword.trim(), connectionId: row.id }).catch(() => {});
       }
       if (connUrl.trim() && connType === "rest" && connPassword.trim()) {
@@ -139,8 +141,12 @@ export default function Settings() {
   const handleTestConn = useCallback(async () => {
     setConnTestState(null);
     if (connType === "postgres" || connType === "mysql") {
+      if (connUrl.trim()) {
+        try { new URL(connUrl.trim()); setConnTestState({ ok: true, msg: "URL looks valid — will be verified on first use" }); } catch { setConnTestState({ ok: false, msg: "Invalid URL" }); }
+        return;
+      }
       if (!connHost.trim() || !connDatabase.trim()) {
-        setConnTestState({ ok: false, msg: "Host and database required" });
+        setConnTestState({ ok: false, msg: "Host and database required (or paste a connection URL)" });
         return;
       }
       setConnTestState({ ok: true, msg: "Connection config looks valid — will be verified on first use" });
@@ -160,28 +166,29 @@ export default function Settings() {
     }
   }, [connType, connHost, connDatabase, connUrl]);
 
-  const handleDeleteConn = useCallback(async (id: string) => {
-    if (!window.confirm("Delete this connection? Its secrets will be removed.")) return;
+  const handleDeleteConn = useCallback((id: string, name: string) => setDeleteTarget({ kind: "connection", id, name }), []);
+  const handleDeleteSecret = useCallback((id: string, name: string) => setDeleteTarget({ kind: "secret", id, name }), []);
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deleteTarget) return;
     setError(null);
     try {
-      await deleteConnection(id);
+      if (deleteTarget.kind === "connection") {
+        await deleteConnection(deleteTarget.id);
+      } else {
+        await fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/secrets/${deleteTarget.id}`, {
+          method: "DELETE",
+          headers: { "x-user-id": currentUser().id, "x-user-role": currentUser().role },
+        }).then((r) => {
+          if (!r.ok) throw new Error(`Delete failed ${r.status}`);
+        });
+      }
+      setDeleteTarget(null);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Delete failed");
     }
-  }, [load]);
-
-  const handleDeleteSecret = useCallback(
-    async (id: string) => {
-      if (!window.confirm("Delete this secret? Flows using {{ secret:name }} will fail.")) return;
-      await fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/secrets/${id}`, {
-        method: "DELETE",
-        headers: { "x-user-id": currentUser().id, "x-user-role": currentUser().role },
-      });
-      await load();
-    },
-    [load],
-  );
+  }, [deleteTarget, load]);
 
   const handleBackup = useCallback(() => {
     // Export flows + connections as a JSON download (v1 backup).
@@ -272,7 +279,7 @@ export default function Settings() {
                                         <TableCell>{c.type}</TableCell>
                                         <TableCell>{c.createdAt?.slice(0, 10)}</TableCell>
                                         <TableCell>
-                                          <Button kind="ghost" size="sm" renderIcon={TrashCan} hasIconOnly iconDescription="Delete connection" onClick={() => handleDeleteConn(c.id)} />
+                                          <Button kind="ghost" size="sm" renderIcon={TrashCan} hasIconOnly iconDescription="Delete connection" onClick={() => handleDeleteConn(c.id, c.name)} />
                                         </TableCell>
                                       </TableRow>
                                     );
@@ -304,7 +311,7 @@ export default function Settings() {
                         </Button>
                       </div>
                       <DataTable
-                        rows={secrets.map((s) => ({ id: s.id, name: s.name, scope: s.connectionId ? `connection:${s.connectionId.slice(0, 8)}` : "generic", attached: "—" })) as never}
+                        rows={secrets.map((s) => ({ id: s.id, name: s.name, scope: (s as { scope?: string }).scope ?? "generic", attached: s.connectionId ? s.connectionId.slice(0, 8) : "—" })) as never}
                         headers={
                           [
                             { key: "name", header: "Name" },
@@ -364,7 +371,7 @@ export default function Settings() {
                                       <TableCell>
                                         <div style={{ display: "flex", gap: "0.25rem" }}>
                                           <Button kind="ghost" size="sm" renderIcon={Edit} hasIconOnly iconDescription="Edit secret" onClick={() => { setEditingSecret(s as never); setShowSecretModal(true); }} />
-                                          <Button kind="ghost" size="sm" renderIcon={TrashCan} hasIconOnly iconDescription="Delete secret" onClick={() => handleDeleteSecret(s.id)} />
+                                          <Button kind="ghost" size="sm" renderIcon={TrashCan} hasIconOnly iconDescription="Delete secret" onClick={() => handleDeleteSecret(s.id, s.name)} />
                                         </div>
                                       </TableCell>
                                     </TableRow>
@@ -500,7 +507,8 @@ export default function Settings() {
           </div>
           {(connType === "postgres" || connType === "mysql") && (
             <>
-              <TextInput id="conn-host" labelText="Host" placeholder="db.example.com" value={connHost} onChange={(e) => setConnHost((e.target as HTMLInputElement).value)} />
+              <TextInput id="conn-url-pg" labelText="Connection URL (optional — e.g. postgres://user:pass@host:5432/db)" placeholder={connType === "postgres" ? "postgres://user:pass@host:5432/mydb" : "mysql://user:pass@host:3306/mydb"} value={connUrl} onChange={(e) => setConnUrl((e.target as HTMLInputElement).value)} helperText="If you have a single URL, paste it here — it overrides host/port/database/user above" />
+              <TextInput id="conn-host" labelText="Host (if no URL)" placeholder="db.example.com" value={connHost} onChange={(e) => setConnHost((e.target as HTMLInputElement).value)} />
               <TextInput id="conn-port" labelText="Port" placeholder={connType === "postgres" ? "5432" : "3306"} value={connPort} onChange={(e) => setConnPort((e.target as HTMLInputElement).value)} />
               <TextInput id="conn-database" labelText="Database" placeholder="mydb" value={connDatabase} onChange={(e) => setConnDatabase((e.target as HTMLInputElement).value)} />
               <TextInput id="conn-user" labelText="User" placeholder="dbuser" value={connUser} onChange={(e) => setConnUser((e.target as HTMLInputElement).value)} />
@@ -568,6 +576,22 @@ export default function Settings() {
           await load();
         }}
       />
+      <Modal
+        open={!!deleteTarget}
+        size="sm"
+        modalHeading={deleteTarget?.kind === "secret" ? "Delete vault key" : "Delete connection"}
+        primaryButtonText="Delete"
+        secondaryButtonText="Cancel"
+        danger
+        onRequestClose={() => setDeleteTarget(null)}
+        onRequestSubmit={handleConfirmDelete}
+      >
+        <p style={{ fontSize: "0.875rem" }}>
+          {deleteTarget?.kind === "secret"
+            ? `Delete “${deleteTarget.name}”? Flows using {{ secret:${deleteTarget.name} }} will fail.`
+            : `Delete connection “${deleteTarget?.name}”? Its secrets will be removed.`}
+        </p>
+      </Modal>
     </Theme>
   );
 }

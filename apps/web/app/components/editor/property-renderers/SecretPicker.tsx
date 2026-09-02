@@ -1,9 +1,21 @@
 import { useEffect, useState } from "react";
-import { ComboBox } from "@carbon/react";
+import { ComboBox, Tag } from "@carbon/react";
 import { currentUser } from "~/lib/auth";
 
-export function SecretPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [secrets, setSecrets] = useState<Array<{ id: string; name: string }>>([]);
+export function flowIdFromContext(): string | undefined {
+  try {
+    const url = new URL(window.location.href);
+    const fromUrl = url.searchParams.get("agent");
+    if (fromUrl) return fromUrl;
+    const stored = localStorage.getItem("flenq-agent-id");
+    if (stored) return stored;
+  } catch {}
+  return undefined;
+}
+
+export function SecretPicker({ value, onChange, flowId }: { value: string; onChange: (v: string) => void; flowId?: string }) {
+  const [secrets, setSecrets] = useState<Array<{ id: string; name: string; scope?: string }>>([]);
+  const resolvedFlowId = flowId ?? flowIdFromContext();
   useEffect(() => {
     fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/secrets`, {
       headers: { "x-user-id": currentUser().id, "x-user-role": currentUser().role },
@@ -13,14 +25,45 @@ export function SecretPicker({ value, onChange }: { value: string; onChange: (v:
       .catch(() => {});
   }, []);
 
+  // Filter to generic or dedicated for this flow
+  const visible = secrets.filter((s) => {
+    const scope = (s as { scope?: string }).scope ?? "generic";
+    if (scope === "generic") return true;
+    try {
+      const arr = JSON.parse(scope);
+      if (Array.isArray(arr)) return resolvedFlowId ? arr.includes(resolvedFlowId) : false;
+    } catch {}
+    return false;
+  });
+  // Auto-select single dedicated for this flow when empty
+  useEffect(() => {
+    if (value || !resolvedFlowId) return;
+    const dedicated = visible.filter((s) => {
+      const sc = (s as { scope?: string }).scope ?? "generic";
+      try { const a = JSON.parse(sc); return Array.isArray(a) && a.includes(resolvedFlowId); } catch { return false; }
+    });
+    if (dedicated.length === 1) onChange(`{{ secret:${dedicated[0]!.name} }}`);
+  }, [visible, value, resolvedFlowId]);
+
   const isSecretRef = value.startsWith("{{ secret:") && value.endsWith("}}");
-  const currentName = isSecretRef ? value.slice(11, -2).trim() : "";
+  const currentName = isSecretRef ? value.slice(10, -2).trim() : "";
 
-  const items = secrets.map((s) => ({ id: `{{ secret:${s.name} }}`, text: s.name }));
+  const items = visible.map((s) => {
+    const sc = (s as { scope?: string }).scope ?? "generic";
+    let isDed = false;
+    try { const a = JSON.parse(sc); isDed = Array.isArray(a); } catch { isDed = sc !== "generic"; }
+    return { id: `{{ secret:${s.name} }}`, text: s.name, ded: isDed } as never;
+  });
 
-  const isPlainCustom = !isSecretRef && value && !secrets.some((s) => s.name === value);
+  const isPlainCustom = !isSecretRef && value && !visible.some((s) => s.name === value);
+  const currentIsDed = (() => {
+    const cur = visible.find((s) => s.name === currentName);
+    if (!cur) return false;
+    const sc = (cur as { scope?: string }).scope ?? "generic";
+    try { const a = JSON.parse(sc); return Array.isArray(a); } catch { return sc !== "generic"; }
+  })();
   const selectedForDisplay = isSecretRef
-    ? { id: value, text: currentName }
+    ? { id: value, text: currentName, ded: currentIsDed } as never
     : isPlainCustom
       ? { id: value, text: value as string }
       : null;
@@ -33,7 +76,11 @@ export function SecretPicker({ value, onChange }: { value: string; onChange: (v:
         placeholder="Pick vault key or type value"
         allowCustomValue
         items={items}
-        itemToString={(i) => (i ? i.text : "")}
+        itemToString={(i) => (i ? (i as { text: string }).text : "")}
+        itemToElement={(item: unknown) => {
+          const it = item as { text: string; ded?: boolean };
+          return <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}><span>{it.text}</span>{it.ded && <Tag type="blue" size="sm">dedicated</Tag>}</div>;
+        }}
         selectedItem={selectedForDisplay as never}
         onChange={({ selectedItem }) => {
           if (selectedItem) onChange((selectedItem as { id: string }).id);
@@ -46,7 +93,7 @@ export function SecretPicker({ value, onChange }: { value: string; onChange: (v:
         }}
         size="sm"
       />
-      {isSecretRef && <span style={{ fontSize: "0.65rem", color: "var(--cds-text-secondary)" }}>Attached: {currentName} (read-only vault id)</span>}
+      {isSecretRef && <span style={{ fontSize: "0.65rem", color: "var(--cds-text-secondary)", display: "flex", gap: "0.4rem", alignItems: "center" }}>Attached: {currentName} {currentIsDed ? <Tag type="blue" size="sm">dedicated</Tag> : <Tag type="gray" size="sm">generic</Tag>}</span>}
       {isPlainCustom && <span style={{ fontSize: "0.65rem", color: "var(--cds-text-secondary)" }}>Custom value — consider adding to vault for reuse</span>}
     </div>
   );

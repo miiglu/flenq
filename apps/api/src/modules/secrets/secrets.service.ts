@@ -49,3 +49,23 @@ export async function getSecretService(db: ApiDb, user: AuthUser, id: string) {
 export async function deleteSecretService(db: ApiDb, user: AuthUser, id: string) {
   return repo.deleteSecret(db, user.id, id);
 }
+
+export async function updateSecretService(
+  db: ApiDb,
+  user: AuthUser,
+  id: string,
+  input: { name?: string; scope?: string; value?: string },
+  masterKey?: string,
+) {
+  const existing = await repo.getSecret(db, user.id, id);
+  if (!existing) return null;
+  let toStore = existing.value;
+  if (input.value !== undefined && input.value !== "") {
+    toStore = masterKey ? await encryptSecret(input.value, user.id, masterKey) : input.value;
+  }
+  return repo.updateSecret(db, existing.ownerId, id, {
+    name: input.name ?? existing.name,
+    scope: input.scope ?? existing.scope,
+    value: toStore,
+  } as never);
+}

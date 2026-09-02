@@ -71,6 +71,17 @@ export function dataAdapter(opts: DataAdapterOptions): DataAdapter {
   return {
     async store(p) {
       if (p.connection && p.connection !== "platform") {
+        // Check if this is a platform connection by ID (dedicated DB) — resolve type first
+        if (opts.secretsResolver) {
+          try {
+            const sec = await opts.secretsResolver(p.connection, p.ownerId);
+            if (sec?.type === "platform") {
+              if (opts.dataStore) return dataStoreStore(opts.dataStore, p, quota);
+              if (!orm) throw new Error("DataAdapter requires `dataStore` (or `db` for legacy platform mode)");
+              return platformStore(orm, quota, p);
+            }
+          } catch {}
+        }
         return byodStore(p, opts.secretsResolver);
       }
       if (opts.dataStore) return dataStoreStore(opts.dataStore, p, quota);
@@ -79,6 +90,17 @@ export function dataAdapter(opts: DataAdapterOptions): DataAdapter {
     },
     async query(p) {
       if (p.connection && p.connection !== "platform") {
+        if (opts.secretsResolver) {
+          try {
+            const sec = await opts.secretsResolver(p.connection, p.ownerId);
+            if (sec?.type === "platform") {
+              if (p.sql) throw new Error("Raw SQL is not supported in platform mode; use a BYOD (rest) connection for arbitrary SQL.");
+              if (opts.dataStore) return dataStoreQuery(opts.dataStore, p);
+              if (!orm) throw new Error("DataAdapter requires `dataStore` (or `db` for legacy platform mode)");
+              return platformQuery(orm, p);
+            }
+          } catch {}
+        }
         return byodQuery(p, opts.secretsResolver);
       }
       if (p.sql) throw new Error("Raw SQL is not supported in platform mode; use a BYOD (rest) connection for arbitrary SQL.");
@@ -456,8 +478,9 @@ async function byodStore(
   resolver?: SecretsResolver,
 ): Promise<{ id?: string; affected?: number }> {
   if (!resolver) throw new Error("BYOD connections require a SecretsResolver");
-  const secret = await resolver(p.connection as string);
+  const secret = await resolver(p.connection as string, p.ownerId);
   if (!secret) throw new Error(`Connection not found: ${p.connection}`);
+  if (secret.type === "platform") throw new Error(`Platform connection ${p.connection} should use platform storage — check DataAdapter routing`);
   if (secret.type === "rest") return restStore(p, secret);
 
   const t = targetOf(secret);
@@ -494,8 +517,9 @@ async function byodQuery(
   resolver?: SecretsResolver,
 ): Promise<{ rows: unknown[] }> {
   if (!resolver) throw new Error("BYOD connections require a SecretsResolver");
-  const secret = await resolver(p.connection as string);
+  const secret = await resolver(p.connection as string, p.ownerId);
   if (!secret) throw new Error(`Connection not found: ${p.connection}`);
+  if (secret.type === "platform") throw new Error(`Platform connection ${p.connection} should use platform storage — check DataAdapter routing`);
   if (secret.type === "rest") return restQuery(p, secret);
 
   const t = targetOf(secret);

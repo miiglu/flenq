@@ -26,3 +26,13 @@ export async function getSecretByNameOrId(db: ApiDb, ownerId: string, nameOrId: 
 export async function deleteSecret(db: ApiDb, ownerId: string, id: string) {
   await db.delete(secrets).where(and(eq(secrets.ownerId, ownerId), eq(secrets.id, id)));
 }
+
+export async function updateSecret(
+  db: ApiDb,
+  ownerId: string,
+  id: string,
+  data: { name?: string; scope?: string; value?: string },
+) {
+  const rows = await db.update(secrets).set(data).where(and(eq(secrets.ownerId, ownerId), eq(secrets.id, id))).returning();
+  return rows[0] ?? null;
+}

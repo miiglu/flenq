@@ -195,6 +195,7 @@ export const connections = sqliteTable(
     name: text("name").notNull(),
     type: text("type", { enum: ["platform", "postgres", "mysql", "rest", "d1", "oauth"] }).notNull(),
     config: text("config", { mode: "json" }).$type<unknown>().notNull().default(sql`'{}'`),
+    scope: text("scope").notNull().default("generic"), // generic | JSON '["flowId1",...]' for dedicated
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
     updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
   },

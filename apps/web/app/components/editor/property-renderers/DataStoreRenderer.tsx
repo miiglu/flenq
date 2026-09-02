@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Stack, Tile, ComboBox } from "@carbon/react";
+import { Stack, Tile, ComboBox, Tag } from "@carbon/react";
 import { BLOCK_TYPES, type FlowNode, type Property } from "@flenq/shared";
 import { PropertyRenderer } from "./index";
 import { KeyValueEditor } from "./KeyValueEditor";
@@ -29,43 +29,66 @@ export function DataStoreRenderer({
   const operation = (cfg.operation as string) ?? "select";
 
   const [tables, setTables] = useState<string[]>([]);
-  const [connType, setConnType] = useState<string | null>(null);
-  const [allConns, setAllConns] = useState<Array<{ id: string; name: string; type: string }>>([]);
+  const [pickedType, setPickedType] = useState<string | null>(null);
+  const [allConns, setAllConns] = useState<Array<{ id: string; name: string; type: string; scope?: string }>>([]);
+  const [tablesLoading, setTablesLoading] = useState(false);
+  // Load all connections once — use the typed helper so auth headers are correct
   useEffect(() => {
-    fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/connections`, {
-      headers: { "x-user-id": (JSON.parse(localStorage.getItem("flenq-auth") ?? "{}") as { id?: string }).id ?? "" } as never,
-    })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((rows) => setAllConns(Array.isArray(rows) ? rows : []))
-      .catch(() => {});
-  }, [cfg.connection]);
+    import("~/lib/api").then(({ listConnections }) =>
+      listConnections()
+        .then((rows) => setAllConns(rows as never))
+        .catch(() => setAllConns([])),
+    );
+  }, []);
+  // Current flow id for scope filtering (generic vs dedicated)
+  const flowId = (() => {
+    try {
+      const u = new URL(window.location.href);
+      return u.searchParams.get("agent") ?? localStorage.getItem("flenq-agent-id");
+    } catch { return null; }
+  })();
+  const visibleConns = allConns.filter((c) => {
+    const sc = (c as { scope?: string }).scope ?? "generic";
+    if (sc === "generic") return true;
+    try { const a = JSON.parse(sc); return Array.isArray(a) && flowId ? a.includes(flowId) : false; } catch { return false; }
+  });
+  // Derive effective type from pickedType or the connection's actual type
+  const foundConn = visibleConns.find((c) => c.id === (cfg.connection as string | undefined)) ?? allConns.find((c) => c.id === (cfg.connection as string | undefined));
+  const connType = pickedType ?? foundConn?.type ?? null;
+  // Auto-select single dedicated DB for this flow when none chosen
+  useEffect(() => {
+    if (cfg.connection || !flowId || allConns.length === 0) return;
+    const dedicated = visibleConns.filter((c) => {
+      const sc = (c as { scope?: string }).scope ?? "generic";
+      try { const a = JSON.parse(sc); return Array.isArray(a) && a.includes(flowId); } catch { return false; }
+    });
+    if (dedicated.length === 1) {
+      set("connection", dedicated[0]!.id);
+      setPickedType(dedicated[0]!.type);
+    }
+  }, [visibleConns, cfg.connection, flowId, allConns.length]);
+  // Fetch tables whenever the selected connection changes
   useEffect(() => {
     const conn = cfg.connection as string | undefined;
-    if (!conn) { setTables([]); setConnType(null); return; }
-    const found = allConns.find((c) => c.id === conn);
-    if (found) setConnType(found.type);
-    else {
-      fetch(`${import.meta.env.VITE_API_URL ?? "http://localhost:8789"}/connections/${conn}`, {
-        headers: { "x-user-id": (JSON.parse(localStorage.getItem("flenq-auth") ?? "{}") as { id?: string }).id ?? "" } as never,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((c) => setConnType((c as { type?: string })?.type ?? null))
-        .catch(() => setConnType(null));
-    }
-    listConnectionTables(conn).then((r) => setTables(r.tables ?? [])).catch(() => setTables([]));
-  }, [cfg.connection, allConns]);
+    if (!conn) { setTables([]); return; }
+    setTablesLoading(true);
+    listConnectionTables(conn)
+      .then((r) => setTables(r.tables ?? []))
+      .catch(() => setTables([]))
+      .finally(() => setTablesLoading(false));
+  }, [cfg.connection]);
 
   const set = (name: string, v: unknown) => onChange({ config: { ...cfg, [name]: v } });
 
   const render = (name: string) => {
-    if (name === "table" && tables.length > 0) {
+    if (name === "table") {
       return (
         <div key={name} style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-          <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>Table</p>
+          <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>Table {tablesLoading && <span style={{ fontWeight: 400, color: "var(--cds-text-secondary)" }}>(loading…)</span>}</p>
           <ComboBox
             id={`${node.id}-table`}
             titleText=""
-            placeholder="Select or type table"
+            placeholder={tablesLoading ? "Loading tables…" : tables.length ? "Select or type table" : "No tables yet — type to create"}
             allowCustomValue
             items={tables.map((t) => ({ id: t, text: t }))}
             itemToString={(i) => (i ? i.text : "")}
@@ -76,7 +99,7 @@ export function DataStoreRenderer({
             onInputChange={(v) => set("table", v)}
             size="sm"
           />
-          <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>Live tables from this database — or type a new name to create it on next insert</p>
+          <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>{tables.length ? "Live tables from this database — or type a new name" : "Type a new table name to create it on next insert"}</p>
         </div>
       );
     }
@@ -113,7 +136,7 @@ export function DataStoreRenderer({
             : `Deletes from ${cfg.table ? `\`${cfg.table}\`` : "a table"}${cfg.where ? " where filtered" : ""}`;
 
   const typeOptions = ["platform", "postgres", "mysql", "rest", "d1"] as const;
-  const filteredConns = connType ? allConns.filter((c) => c.type === connType) : allConns;
+  const filteredConns = connType ? visibleConns.filter((c) => c.type === connType) : visibleConns;
 
   return (
     <Stack gap={4}>
@@ -129,10 +152,15 @@ export function DataStoreRenderer({
           selectedItem={connType ? { id: connType, text: connType } : null}
           onChange={({ selectedItem }) => {
             if (selectedItem) {
-              setConnType(selectedItem.id);
-              const first = allConns.find((c) => c.type === selectedItem.id);
-              if (first) set("connection", first.id);
-              else set("connection", "");
+              setPickedType(selectedItem.id);
+              const cur = visibleConns.find((c) => c.id === (cfg.connection as string | undefined)) ?? allConns.find((c) => c.id === (cfg.connection as string | undefined));
+              if (!cur || cur.type !== selectedItem.id) {
+                const first = visibleConns.find((c) => c.type === selectedItem.id);
+                set("connection", first ? first.id : "");
+                setTables([]);
+              }
+            } else {
+              setPickedType(null);
             }
           }}
           size="sm"
@@ -140,15 +168,29 @@ export function DataStoreRenderer({
         <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>Pick type — filters next field</p>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-        <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>Database</p>
+        <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>Database {foundConn && ((foundConn as { scope?: string }).scope !== "generic") && <Tag type="blue" size="sm">dedicated</Tag>}{foundConn && ((foundConn as { scope?: string }).scope === "generic") && <Tag type="gray" size="sm">generic</Tag>}</p>
         <ComboBox
           id={`${node.id}-connection`}
           titleText=""
           placeholder={connType ? `Select ${connType} database` : "Select database"}
           allowCustomValue={false}
-          items={filteredConns.map((c) => ({ id: c.id, text: c.name }))}
-          itemToString={(i) => (i ? i.text : "")}
-          selectedItem={filteredConns.find((c) => c.id === cfg.connection) ? { id: String(cfg.connection), text: filteredConns.find((c) => c.id === cfg.connection)!.name } : null}
+          items={filteredConns.map((c) => {
+            const sc = (c as { scope?: string }).scope ?? "generic";
+            let ded = false; try { const a = JSON.parse(sc); ded = Array.isArray(a); } catch { ded = sc !== "generic"; }
+            return { id: c.id, text: c.name, ded } as never;
+          })}
+          itemToString={(i) => (i ? (i as { text: string }).text : "")}
+          itemToElement={(item: unknown) => {
+            const it = item as { text: string; ded?: boolean };
+            return <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}><span>{it.text}</span>{it.ded && <Tag type="blue" size="sm">dedicated</Tag>}</div>;
+          }}
+          selectedItem={(() => {
+            const f = filteredConns.find((c) => c.id === cfg.connection) as never as { id: string; name: string; scope?: string } | undefined;
+            if (!f) return null;
+            const sc = (f as { scope?: string }).scope ?? "generic";
+            let ded = false; try { const a = JSON.parse(sc); ded = Array.isArray(a); } catch { ded = sc !== "generic"; }
+            return { id: String(cfg.connection), text: f.name, ded } as never;
+          })() as never}
           onChange={({ selectedItem }) => {
             if (selectedItem) set("connection", selectedItem.id);
           }}

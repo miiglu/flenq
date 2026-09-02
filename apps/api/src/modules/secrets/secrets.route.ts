@@ -92,6 +92,41 @@ secretsRoute.openapi(getRoute, async (c) => {
   return c.json(publicSecret(row) as never, 200);
 });
 
+const patchRoute = createRoute({
+  method: "patch",
+  path: "/{id}",
+  tags: ["secrets"],
+  summary: "Update secret (name, scope, optional value)",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: {
+      content: {
+        "application/json": {
+          schema: z.object({ name: z.string().optional(), scope: z.string().optional(), value: z.string().optional() }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: { description: "Updated", content: { "application/json": { schema: secretSchema } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+secretsRoute.openapi(patchRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "secrets:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const db = createApiDb(c.env.DB);
+  const { id } = c.req.valid("param");
+  const body = c.req.valid("json");
+  const row = await service.updateSecretService(db, user, id, body as never, c.env.SECRETS_KEY);
+  if (!row) return c.json({ error: "Not found" } as never, 404);
+  return c.json(publicSecret(row) as never, 200);
+});
+
 const deleteRoute = createRoute({
   method: "delete",
   path: "/{id}",

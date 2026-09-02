@@ -22,6 +22,7 @@ export function InspectorShell({
   onTest,
   onEditFunction,
   onDeleteFunction,
+  flowId,
 }: {
   collapsed: boolean;
   tab: Tab;
@@ -38,6 +39,7 @@ export function InspectorShell({
   onTest: (id: string) => void;
   onEditFunction: (id: string, name: string) => void;
   onDeleteFunction: (id: string) => void;
+  flowId?: string;
 }) {
   if (collapsed) {
     return (
@@ -99,19 +101,20 @@ export function InspectorShell({
         <Button kind="ghost" size="sm" hasIconOnly iconDescription="Code" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Code} onClick={() => onTabChange("props")} style={{ borderRadius: "50%" }} />
       </div>
       <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
-        <PropertyInspector
-          node={node}
-          bindSources={bindSources}
-          functionsRefreshKey={functionsRefreshKey}
-          lastOutput={lastOutput}
-          onTest={onTest}
-          onEditFunction={onEditFunction}
-          onDeleteFunction={onDeleteFunction}
-          onChange={onChange}
-          onDelete={onDelete}
-          onImportNode={onImportNode}
-          onCollapse={onCollapse}
-        />
+         <PropertyInspector
+           node={node}
+           bindSources={bindSources}
+           functionsRefreshKey={functionsRefreshKey}
+           lastOutput={lastOutput}
+           onTest={onTest}
+           onEditFunction={onEditFunction}
+           onDeleteFunction={onDeleteFunction}
+           onChange={onChange}
+           onDelete={onDelete}
+           onImportNode={onImportNode}
+           onCollapse={onCollapse}
+           flowId={flowId}
+         />
       </div>
     </div>
     </>

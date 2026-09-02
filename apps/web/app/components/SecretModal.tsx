@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Modal, TextInput, Stack, Button, InlineNotification } from "@carbon/react";
+import { Modal, TextInput, Stack, Button, InlineNotification, Checkbox } from "@carbon/react";
 import { View, ViewOff } from "@carbon/icons-react";
 import { listAgents } from "~/lib/api";
 import { currentUser } from "~/lib/auth";
@@ -119,15 +119,18 @@ export function SecretModal({
             </button>
           </div>
           {scope === "dedicated" && (
-            <div style={{ marginTop: "0.5rem", maxHeight: 160, overflowY: "auto", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, padding: "0.4rem" }}>
+            <div style={{ marginTop: "0.5rem", maxHeight: 220, overflowY: "auto", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, padding: "0.4rem 0.6rem", scrollbarWidth: "thin" }}>
               {flowList.length === 0 ? (
                 <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)" }}>No flows yet — save a flow first</p>
               ) : (
                 flowList.map((f) => (
-                  <label key={f.id} style={{ display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.25rem 0", fontSize: "0.75rem", cursor: "pointer" }}>
-                    <input type="checkbox" checked={flows.includes(f.id)} onChange={(e) => (e.target.checked ? setFlows([...flows, f.id]) : setFlows(flows.filter((id) => id !== f.id)))} />
-                    {f.name}
-                  </label>
+                  <Checkbox
+                    key={f.id}
+                    id={`flow-${f.id}`}
+                    labelText={f.name}
+                    checked={flows.includes(f.id)}
+                    onChange={(_e, { checked }) => (checked ? setFlows([...flows, f.id]) : setFlows(flows.filter((id) => id !== f.id)))}
+                  />
                 ))
               )}
             </div>

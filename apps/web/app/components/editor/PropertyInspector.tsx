@@ -3,6 +3,7 @@ import { TrashCan, Close, Download as ExportIcon, ImportExport, Play } from "@ca
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { FlowNode } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
+import { flowIdFromContext } from "./property-renderers/SecretPicker";
 import { DataStoreRenderer } from "./property-renderers/DataStoreRenderer";
 import { FunctionBlockRenderer } from "./property-renderers/FunctionBlockRenderer";
 import { DeclaredOutputsRenderer } from "./property-renderers/DeclaredOutputsRenderer";
@@ -64,6 +65,10 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
     if (provider === "platform" && propName === "apiKey") return false;
     if (provider !== "google" && propName === "cx") return false;
   }
+  if (node.type === "ai" || node.type === "agent") {
+    const provider = (cfg.provider as string) ?? "workers-ai";
+    if ((provider === "workers-ai" || provider === "platform") && propName === "apiKey") return false;
+  }
   if (node.type === "media") {
     const operation = (cfg.operation as string) ?? "put";
     // Only "store" takes content, file name and content type. "retrieve"/"delete"
@@ -92,6 +97,7 @@ export function PropertyInspector({
   functionsRefreshKey,
   onTest,
   lastOutput,
+  flowId,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
@@ -104,6 +110,7 @@ export function PropertyInspector({
   functionsRefreshKey?: number;
   onTest?: (nodeId: string) => void;
   lastOutput?: unknown;
+  flowId?: string;
 }) {
   if (!node) {
     return (
@@ -206,6 +213,7 @@ export function PropertyInspector({
                       config={node.config}
                       bindSources={bindSources}
                       functionsRefreshKey={functionsRefreshKey}
+                      flowId={flowId ?? flowIdFromContext()}
                     />
                   );
                 })}

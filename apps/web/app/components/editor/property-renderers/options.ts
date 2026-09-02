@@ -45,7 +45,7 @@ const PROVIDERS: ResolvedOptions = Object.values(AiProvider).map((v) => ({
 
 function prettyProvider(v: string): string {
   const map: Record<string, string> = {
-    [AiProvider.WorkersAi]: "Workers AI",
+    [AiProvider.WorkersAi]: "Platform",
     [AiProvider.Claude]: "Anthropic Claude",
     [AiProvider.OpenAi]: "OpenAI",
     [AiProvider.Gemini]: "Google Gemini",

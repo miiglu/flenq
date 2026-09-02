@@ -16,6 +16,7 @@ const connectionSchema = z.object({
   name: z.string(),
   type: z.string(),
   config: z.unknown().optional(),
+  scope: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -111,6 +112,35 @@ connectionsRoute.openapi(deleteRoute, async (c) => {
   const { id } = c.req.valid("param");
   await service.deleteConnectionService(db, user, id);
   return c.json({ ok: true } as never, 200);
+});
+
+const patchRoute = createRoute({
+  method: "patch",
+  path: "/{id}",
+  tags: ["connections"],
+  summary: "Update connection scope/name",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: { content: { "application/json": { schema: z.object({ name: z.string().optional(), scope: z.string().optional(), config: z.unknown().optional() }) } } },
+  },
+  responses: {
+    200: { description: "Updated", content: { "application/json": { schema: connectionSchema } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+connectionsRoute.openapi(patchRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "connections:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const db = createApiDb(c.env.DB);
+  const { id } = c.req.valid("param");
+  const body = c.req.valid("json");
+  const row = await service.updateConnectionService(db, user, id, body as never);
+  if (!row) return c.json({ error: "Not found" } as never, 404);
+  return c.json(row as never, 200);
 });
 
 const tablesRoute = createRoute({

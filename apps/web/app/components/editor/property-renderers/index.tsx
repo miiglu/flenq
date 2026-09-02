@@ -22,6 +22,7 @@ export function PropertyRenderer({
   config,
   bindSources,
   functionsRefreshKey,
+  flowId,
 }: {
   prop: Property;
   value: unknown;
@@ -30,6 +31,7 @@ export function PropertyRenderer({
   config?: Record<string, unknown>;
   bindSources?: BindSource[];
   functionsRefreshKey?: number;
+  flowId?: string;
 }) {
   const id = `${nodeId}-${prop.name}`;
 
@@ -42,8 +44,8 @@ export function PropertyRenderer({
           <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
             <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>{prop.displayName}</p>
             {prop.description && <p className="cds--label-description">{prop.description}</p>}
-            <SecretPicker value={(value as string) ?? ""} onChange={onChange} />
-            <p style={{ fontSize: "0.65rem", color: "var(--cds-text-secondary)", margin: 0 }}>Search vault keys by name — attached showing read-only id, change or add new via Vault tab modal</p>
+            <SecretPicker value={(value as string) ?? ""} onChange={onChange} flowId={flowId} />
+            <p style={{ fontSize: "0.65rem", color: "var(--cds-text-secondary)", margin: 0 }}>Vault — {flowId ? "dedicated for this flow auto-selected, or pick generic" : "search by name"} — change via Vault tab</p>
           </div>
         );
       }

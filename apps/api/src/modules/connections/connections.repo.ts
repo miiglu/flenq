@@ -64,3 +64,8 @@ export async function getConnection(db: ApiDb, ownerId: string, id: string) {
 export async function deleteConnection(db: ApiDb, ownerId: string, id: string) {
   await db.delete(connections).where(and(eq(connections.ownerId, ownerId), eq(connections.id, id)));
 }
+
+export async function updateConnection(db: ApiDb, ownerId: string, id: string, data: Partial<typeof connections.$inferInsert>) {
+  const rows = await db.update(connections).set(data).where(and(eq(connections.ownerId, ownerId), eq(connections.id, id))).returning();
+  return rows[0] ?? null;
+}
