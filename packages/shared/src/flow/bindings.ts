@@ -141,7 +141,8 @@ export function collectSecretNames(graph: { nodes: Array<{ config?: Record<strin
   const out = new Set<string>();
   const scan = (v: unknown) => {
     if (typeof v === "string" && v.includes("{{")) {
-      for (const m of v.matchAll(SECRET_BINDING_RE)) out.add(m[1]!);
+      const em = v.match(SECRET_BINDING_RE);
+      if (em) out.add(em[1]!);
       for (const m of v.matchAll(EMBEDDED_SECRET_RE)) out.add(m[1]!);
     } else if (Array.isArray(v)) v.forEach(scan);
     else if (v && typeof v === "object") Object.values(v as Record<string, unknown>).forEach(scan);

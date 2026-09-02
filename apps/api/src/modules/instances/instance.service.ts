@@ -41,22 +41,77 @@ export async function createInstanceService(
   // engine re-provisions triggers idempotently and delivers the input as an
   // event; no new row, no duplicate workflow.
   const existing = await repo.getInstance(db, instanceId);
-  if (existing && existing.active) {
-    try {
-      const req = new Request("http://engine/instances", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create" }),
-      }) as unknown as never;
-      const res = (await env.ENGINE.fetch(req as never)) as Response;
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        throw new HttpError(502, `Engine failed to resume instance: ${text}`);
+  if (existing) {
+    if (existing.active) {
+      try {
+        const req = new Request("http://engine/instances", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create" }),
+        }) as unknown as never;
+        const res = (await env.ENGINE.fetch(req as never)) as Response;
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new HttpError(502, `Engine failed to resume instance: ${text}`);
+        }
+        return { ...existing, resumed: true } as never;
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(502, `Engine unreachable: ${String(e)}`);
       }
-      return { ...existing, resumed: true } as never;
-    } catch (e) {
-      if (e instanceof HttpError) throw e;
-      throw new HttpError(502, `Engine unreachable: ${String(e)}`);
+    } else {
+      // Instance ended/terminated — was noisy error before; now just warn and reuse id.
+      log.warn("instance.ended", "instance ended — reactivating", { instanceId, agentId: input.agentId });
+      const updated = await repo.updateInstance(db, instanceId, { active: true, flowGraph: graph as never });
+      // Reactivated row will be used below; skip fresh create.
+      // Fall through to engine provision with existing row.
+      const row = updated ?? (await repo.getInstance(db, instanceId))!;
+      try {
+        const req = new Request("http://engine/instances", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create" }),
+        }) as unknown as never;
+        const res = (await env.ENGINE.fetch(req as never)) as Response;
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new HttpError(502, `Engine failed to create instance: ${text}`);
+        }
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(502, `Engine unreachable: ${String(e)}`);
+      }
+      const parsed = FlowGraph.safeParse(graph);
+      if (parsed.success) {
+        const wiring = collectTriggerWiring(parsed.data, { instanceId, agentId: input.agentId, ownerId: user.id });
+        for (const route of wiring.webhooks) {
+          await webhookRepo.upsertRoute(db, {
+            path: route.path,
+            ownerId: user.id,
+            agentId: input.agentId,
+            instanceId,
+            eventType: route.eventType,
+            tableName: route.table ?? null,
+          });
+        }
+        log.info("instance.registered", undefined, {
+          trace: instanceId,
+          instanceId,
+          agentId: input.agentId,
+          ownerId: user.id,
+          webhooks: wiring.webhooks.length,
+          polls: wiring.polls.length,
+          schedules: wiring.schedules.length,
+          platformWatches: wiring.platformWatches.length,
+        });
+      } else {
+        log.warn("instance.wiring.invalid", "flow graph failed validation; webhook routes skipped", {
+          trace: instanceId,
+          instanceId,
+          ...errorFields(parsed.error),
+        });
+      }
+      return row;
     }
   }
 
