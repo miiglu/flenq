@@ -119,7 +119,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     });
     await this.journalLifecycle(db, instanceId, turn, "run.started");
     try {
-      await interpreter.run({
+      const journal = await interpreter.run({
         graph: fg,
         input,
         globals: {
@@ -131,7 +131,17 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         },
         secrets,
       });
-      await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true });
+      const failed = journal.find((r) => !r.success);
+      if (failed) {
+        await this.journalLifecycle(db, instanceId, turn, "run.finished", {
+          ok: false,
+          error: failed.error ?? `Node ${failed.nodeId} failed`,
+          failedNodeId: failed.nodeId,
+          failedCount: journal.filter((r) => !r.success).length,
+        });
+      } else {
+        await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true });
+      }
     } catch (err) {
       await this.journalLifecycle(db, instanceId, turn, "run.finished", {
         ok: false,

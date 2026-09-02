@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderGlobalBar, HeaderGlobalAction, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet } from "@carbon/react";
-import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, MagicWand, Apps, Close } from "@carbon/icons-react";
+import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close } from "@carbon/icons-react";
 import { InspectorShell } from "~/components/editor/InspectorShell";
+import { FlowTemplates } from "~/components/editor/FlowTemplates";
+import type { Template } from "~/components/editor/templates";
 import { ThemeToggle, ProfileMenu } from "~/components/AppHeader";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
@@ -54,6 +56,7 @@ export default function Editor() {
   const [showDiscardModal, setShowDiscardModal] = useState(false);
   const [pendingNavigation, setPendingNavigation] = useState<"new" | "load" | "back" | "template" | null>(null);
   const [pendingLoadId, setPendingLoadId] = useState<string | null>(null);
+  const pendingTemplateRef = useRef<Template | null>(null);
   const [mainFlowSnapshot, setMainFlowSnapshot] = useState<{ nodes: Node[]; edges: Edge[] } | null>(null);
   const [functionsRefreshKey, setFunctionsRefreshKey] = useState(0);
   const [agentList, setAgentList] = useState<AgentRecord[]>([]);
@@ -376,29 +379,15 @@ export default function Editor() {
         url.searchParams.delete("agent");
         window.history.replaceState({}, "", url);
       } else if (pendingNavigation === "template") {
-        const template = {
-          nodes: [
-            { id: "n_s1", type: "trigger_scheduler", position: { x: 0, y: 80 }, data: { label: "Scheduler", config: { mode: "cron", cron: "*/2 * * * *", timezone: "UTC" } } },
-            { id: "n_h1", type: "http_request", position: { x: 260, y: 80 }, data: { label: "HTTP", config: { method: "GET", url: "https://jsonplaceholder.typicode.com/posts/1", retryCount: 1 } } },
-            { id: "n_c1", type: "condition", position: { x: 520, y: 80 }, data: { label: "If 200", config: { conditions: { combinator: "and", conditions: [{ id: "c1", leftValue: "{{ step.n_h1.status }}", operator: { type: "number", operation: "equals" }, rightValue: 200 }], options: { caseSensitive: true, typeValidation: "strict", version: 1 } } } } },
-            { id: "n_a1", type: "ai", position: { x: 780, y: 40 }, data: { label: "AI Summary", config: { operation: "generate", provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", prompt: "Summarize this post title: {{ step.n_h1.body.title }}", temperature: 0.7, retryCount: 1 } } },
-            { id: "n_d1", type: "data_store", position: { x: 780, y: 160 }, data: { label: "Store", config: { operation: "insert", connection: "platform", table: "response", values: { status: "{{ step.n_h1.status }}", title: "{{ step.n_h1.body.title }}" }, retryCount: 1 } } },
-            { id: "n_chat", type: "chat_output", position: { x: 1040, y: 80 }, data: { label: "Chat Output", config: { channel: "web-chat", stream: true } } },
-          ],
-          edges: [
-            { id: "e1", source: "n_s1", target: "n_h1" },
-            { id: "e2", source: "n_h1", target: "n_c1" },
-            { id: "e3", source: "n_c1", sourceHandle: "true", target: "n_a1" },
-            { id: "e4", source: "n_c1", sourceHandle: "false", target: "n_d1" },
-            { id: "e5", source: "n_a1", target: "n_chat" },
-            { id: "e6", source: "n_d1", target: "n_chat" },
-          ],
-        };
-        setRfNodes(template.nodes as never);
-        setRfEdges(template.edges as never);
-        setSaveState({ ok: true, msg: "Loaded test template — all blocks wired with live bindings" });
-        setTimeout(() => setSaveState(null), 3000);
-        setIsFlowDirty(true);
+        const template = pendingTemplateRef.current;
+        if (template) {
+          setRfNodes(template.nodes as never);
+          setRfEdges(template.edges as never);
+          setSaveState({ ok: true, msg: `Loaded "${template.name}" template` });
+          setTimeout(() => setSaveState(null), 3000);
+          setIsFlowDirty(true);
+        }
+        pendingTemplateRef.current = null;
       } else if (pendingNavigation === "load" && pendingLoadId) {
         getAgent(pendingLoadId).then((row) => {
           if (row.flowGraph) {
@@ -884,35 +873,22 @@ export default function Editor() {
     reader.readAsText(file);
   }, []);
 
-  const handleLoadTemplate = useCallback(() => {
-    if (isFlowDirty) {
-      setPendingNavigation("template");
-      setShowDiscardModal(true);
-      return;
-    }
-    const template = {
-      nodes: [
-        { id: "n_s1", type: "trigger_scheduler", position: { x: 0, y: 80 }, data: { label: "Scheduler", config: { mode: "cron", cron: "*/2 * * * *", timezone: "UTC" } } },
-        { id: "n_h1", type: "http_request", position: { x: 260, y: 80 }, data: { label: "HTTP", config: { method: "GET", url: "https://jsonplaceholder.typicode.com/posts/1", retryCount: 1 } } },
-        { id: "n_c1", type: "condition", position: { x: 520, y: 80 }, data: { label: "If 200", config: { conditions: { combinator: "and", conditions: [{ id: "c1", leftValue: "{{ step.n_h1.status }}", operator: { type: "number", operation: "equals" }, rightValue: 200 }], options: { caseSensitive: true, typeValidation: "strict", version: 1 } } } } },
-        { id: "n_a1", type: "ai", position: { x: 780, y: 40 }, data: { label: "AI Summary", config: { operation: "generate", provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", prompt: "Summarize this post title: {{ step.n_h1.body.title }}", temperature: 0.7, retryCount: 1 } } },
-        { id: "n_d1", type: "data_store", position: { x: 780, y: 160 }, data: { label: "Store", config: { operation: "insert", connection: "platform", table: "response", values: { status: "{{ step.n_h1.status }}", title: "{{ step.n_h1.body.title }}" }, retryCount: 1 } } },
-        { id: "n_chat", type: "chat_output", position: { x: 1040, y: 80 }, data: { label: "Chat Output", config: { channel: "web-chat", stream: true } } },
-      ],
-      edges: [
-        { id: "e1", source: "n_s1", target: "n_h1" },
-        { id: "e2", source: "n_h1", target: "n_c1" },
-        { id: "e3", source: "n_c1", sourceHandle: "true", target: "n_a1" },
-        { id: "e4", source: "n_c1", sourceHandle: "false", target: "n_d1" },
-        { id: "e5", source: "n_a1", target: "n_chat" },
-        { id: "e6", source: "n_d1", target: "n_chat" },
-      ],
-    };
-    setRfNodes(template.nodes as never);
-    setRfEdges(template.edges as never);
-    setSaveState({ ok: true, msg: "Loaded test template — all blocks wired with live bindings" });
-    setTimeout(() => setSaveState(null), 3000);
-  }, [isFlowDirty]);
+  const handleSelectTemplate = useCallback(
+    (template: Template) => {
+      if (isFlowDirty) {
+        pendingTemplateRef.current = template;
+        setPendingNavigation("template");
+        setShowDiscardModal(true);
+        return;
+      }
+      setRfNodes(template.nodes as never);
+      setRfEdges(template.edges as never);
+      setSaveState({ ok: true, msg: `Loaded "${template.name}" template` });
+      setTimeout(() => setSaveState(null), 3000);
+      setIsFlowDirty(true);
+    },
+    [isFlowDirty],
+  );
 
   const handleTestNode = useCallback(async (nodeId: string) => {
     const node = rfNodes.find((n) => n.id === nodeId) as unknown as { id: string; type?: string; data?: { config?: Record<string, unknown> } } | undefined;
@@ -965,6 +941,34 @@ export default function Editor() {
       setEdgeExec({});
       return;
     }
+    if (j.nodeId === "run.finished") {
+      try {
+        const parsed = JSON.parse(j.outputJson) as { ok?: boolean; error?: string; failedNodeId?: string };
+        if (parsed.ok === false) {
+          const msg = parsed.error ?? `Node ${parsed.failedNodeId ?? "unknown"} failed`;
+          setRunState((s) => (s ? { ...s, running: false, ok: false, msg } : { running: false, ok: false, msg }));
+          // Also push a synthetic error entry so console shows it even if window scrolled
+          const synthetic: JournalRecord = {
+            id: j.id,
+            instanceId: j.instanceId,
+            nodeId: parsed.failedNodeId ?? "run",
+            success: 0,
+            error: msg,
+            outputJson: j.outputJson,
+            status: "error",
+            startedAt: j.startedAt,
+            fromEdge: null,
+            turn: j.turn,
+            createdAt: j.createdAt,
+          };
+          setExecConsole((prev) => [...prev, synthetic]);
+          setConsoleOpen(true);
+          return;
+        }
+      } catch {}
+      setRunState((s) => (s ? { ...s, running: false, ok: true, msg: s.msg } : s));
+      return;
+    }
     // Node state: running → pulse, success/error → check/cross.
     setRfNodesRaw((prev) =>
       prev.map((n) => {
@@ -983,8 +987,11 @@ export default function Editor() {
         setEdgeExec((prev) => ({ ...prev, [fromEdge]: "done" }));
       }
     }
-    if (j.nodeId !== "run.finished") {
-      setExecConsole((prev) => [...prev, j]);
+    setExecConsole((prev) => [...prev, j]);
+    // Surface node-level error immediately in banner — don't wait for run.finished idle timeout
+    if (j.status === "error" && j.error) {
+      setRunState((s) => (s ? { ...s, ok: false, msg: j.error! } : s));
+      setConsoleOpen(true);
     }
     if (j.status === "success" && j.outputJson) {
       try {
@@ -1166,7 +1173,7 @@ export default function Editor() {
             )}
             <Button kind="ghost" size="sm" renderIcon={Download} iconDescription="Export flow" tooltipPosition="bottom" hasIconOnly onClick={handleExport} disabled={rfNodes.length === 0} />
             <Button kind="ghost" size="sm" renderIcon={Upload} iconDescription="Import flow" tooltipPosition="bottom" hasIconOnly onClick={() => fileInputRef.current?.click()} />
-            <Button kind="ghost" size="sm" renderIcon={MagicWand} iconDescription="Load test template" tooltipPosition="bottom" hasIconOnly onClick={handleLoadTemplate} disabled={editing} />
+            <FlowTemplates isFlowDirty={isFlowDirty} onSelect={handleSelectTemplate} disabled={editing} />
             <Button kind="ghost" size="sm" renderIcon={Play} onClick={handleValidate}>
               Validate
             </Button>

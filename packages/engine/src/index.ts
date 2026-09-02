@@ -13,7 +13,7 @@ export type {
 export { buildRegistry, type Adapters } from "./registry";
 export { conditionExecutor, delayExecutor } from "./executors/logic";
 export { httpExecutor } from "./executors/http";
-export { aiExecutor, type AiAdapter } from "./executors/ai";
+export { aiExecutor, type AiAdapter, MODEL_CONTEXT_WINDOWS, contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS } from "./executors/ai";
 export { browserExecutor, type BrowserAdapter } from "./executors/browser";
 export { dataExecutor, type DataAdapter } from "./executors/data";
 export { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";

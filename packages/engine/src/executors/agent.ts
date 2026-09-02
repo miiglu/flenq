@@ -1,6 +1,7 @@
 import type { Executor, ExecutorInput, NodeOutput } from "../types";
 import { runExecutor, field } from "./util";
 import type { AiAdapter } from "./ai";
+import { contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS } from "./ai";
 import type { MemoryStore, MemoryTurn } from "../memory";
 import { resolveMemoryScope } from "../memory";
 import type { FunctionToolParam } from "@flenq/shared";
@@ -150,16 +151,37 @@ export const agentExecutor = (
       }
       const system = systemParts.join("\n\n");
 
-      const turns: MemoryTurn[] = [
-        ...history,
-        { role: "user", content: userPrompt },
-      ];
+      // Dynamic, per-model context budgeting. We estimate the tokens in the
+      // full prompt (system + trimmed history + this run's turns) against the
+      // model's real in-context window; when it would overflow we drop the
+      // OLDEST history turns until it fits. Large-context models get more
+      // turns, small ones get fewer — never a hardcoded count.
+      const modelBudget = contextWindowFor(model) - OUTPUT_RESERVE_TOKENS;
+      const keepWithin = (turnsList: MemoryTurn[]): MemoryTurn[] => {
+        const result: MemoryTurn[] = [];
+        let used = estimateTokens(system);
+        // Walk from the newest turn backwards so the most recent context is
+        // always kept; drop oldest once we exceed the model's budget.
+        for (let i = turnsList.length - 1; i >= 0; i--) {
+          const t = turnsList[i];
+          const cost = estimateTokens(t.content) + 1;
+          if (result.length > 0 && used + cost > modelBudget) break;
+          result.unshift(t);
+          used += cost;
+        }
+        return result;
+      };
+
+      // This run's persistable turns. `history` is already stored, so we only
+      // append the turns produced now (avoids re-saving the whole history and
+      // unbounded duplicate growth).
+      const sessionTurns: MemoryTurn[] = [{ role: "user", content: userPrompt }];
 
       let finalText = "";
       for (let i = 0; i < maxSteps; i++) {
         const conversation = [
           `<<system>>\n${system}`,
-          ...turns.map((t) => `<<${t.role}>>\n${t.content}`),
+          ...keepWithin([...history, ...sessionTurns]).map((t) => `<<${t.role}>>\n${t.content}`),
         ].join("\n\n");
 
         const out = await step(`agent:${provider}`, () =>
@@ -190,19 +212,19 @@ export const agentExecutor = (
           } else {
             result = input.toolRunner ? await input.toolRunner(name, args) : {};
           }
-          turns.push({ role: "assistant", content: text });
-          turns.push({ role: "tool", content: `${name} result: ${JSON.stringify(result)}` });
+          sessionTurns.push({ role: "assistant", content: text });
+          sessionTurns.push({ role: "tool", content: `${name} result: ${JSON.stringify(result)}` });
           continue;
         }
 
         const answerMatch = text.match(ANSWER_RE);
         finalText = answerMatch ? answerMatch[1].trim() : text;
-        turns.push({ role: "assistant", content: finalText });
+        sessionTurns.push({ role: "assistant", content: finalText });
         break;
       }
 
       if (key && memory) {
-        await memory.append(key, turns.filter((t) => t.role !== "tool"));
+        await memory.append(key, sessionTurns.filter((t) => t.role !== "tool"));
       }
 
       return { text: finalText, fallback: false };

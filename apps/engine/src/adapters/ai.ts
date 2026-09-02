@@ -2,17 +2,23 @@
  * AI adapter bound to Workers AI (spec §5.6). OpenAI-compatible text generation
  * via the `AI` binding. When `gatewayId` is set the request is routed through
  * AI Gateway (dashboard-provisioned) for caching, logging, and rate limits.
+ *
+ * Context-window budgeting data (`MODEL_CONTEXT_WINDOWS`, `contextWindowFor`,
+ * `estimateTokens`) lives in the shared @flenq/engine library so the agent
+ * executor and callers share one source of truth — re-exported here.
  */
 import type { AiAdapter } from "@flenq/engine";
+
+export { MODEL_CONTEXT_WINDOWS, contextWindowFor, estimateTokens } from "@flenq/engine";
 
 const CHAT_MODELS = new Set([
   "@cf/meta/llama-3.2-3b-instruct",
   "@cf/meta/llama-3.2-1b-instruct",
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
   "@cf/google/gemma-4-26b-a4b-it",
-  "@cf/mistral/mistral-small-3.1-24b-instruct",
+  "@cf/mistralai/mistral-small-3.1-24b-instruct",
   "@cf/qwen/qwen3-30b-a3b-fp8",
-  "@cf/deepseek/deepseek-r1-distill-qwen-32b",
+  "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
   "@cf/openai/gpt-oss-20b",
   "@cf/openai/gpt-oss-120b",
 ]);

@@ -155,7 +155,7 @@ export function PropertyInspector({
           {lastOutput !== undefined && (
             <div style={{ background: "var(--cds-layer-02)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, padding: "0.5rem" }}>
               <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.25rem" }}>Last test output</div>
-              <CodeSnippet type="multi" feedback="Copied to clipboard" style={{ maxHeight: 160, overflowY: "auto" }}>
+              <CodeSnippet type="multi" feedback="Copied to clipboard" wrapText>
                 {(() => {
                   try {
                     return JSON.stringify(typeof lastOutput === "string" ? JSON.parse(lastOutput as string) : lastOutput, null, 2);
