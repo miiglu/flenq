@@ -179,6 +179,7 @@ export const agentExecutor = (
 
       let finalText = "";
       let reasoningBuf = "";
+      let loggedReasoning = false;
       const emit = input.emit;
       // Streaming is enabled by default but can be turned off via the run-level
       // `streaming` global (derived from chat_output's "Stream response" config).
@@ -212,10 +213,18 @@ export const agentExecutor = (
                 // it out of the persisted/delivered answer text.
                 if (chunk.reasoningDelta) {
                   reasoningBuf += chunk.reasoningDelta;
+                  if (!loggedReasoning) {
+                    loggedReasoning = true;
+                    console.log(`[agent] reasoning stream started (first ${chunk.reasoningDelta.slice(0, 80)})`);
+                  }
                   emit?.({ type: "reasoning", delta: chunk.reasoningDelta });
                 } else if (chunk.reasoning && chunk.reasoning.length > reasoningBuf.length) {
                   const rdelta = chunk.reasoning.slice(reasoningBuf.length);
                   reasoningBuf += rdelta;
+                  if (!loggedReasoning) {
+                    loggedReasoning = true;
+                    console.log(`[agent] reasoning chunk detected (first ${rdelta.slice(0, 80)})`);
+                  }
                   emit?.({ type: "reasoning", delta: rdelta });
                 }
               }

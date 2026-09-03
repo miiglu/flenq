@@ -108,7 +108,12 @@ export function workersAiAdapter(
       });
       const iter = stream as unknown as AsyncIterable<{ response?: string; text?: string; reasoning?: string }>;
       let lastReasoningLen = 0;
+      let loggedChunk = false;
       for await (const chunk of iter) {
+        if (!loggedChunk) {
+          loggedChunk = true;
+          console.log(`[ai] stream chunk keys=${Object.keys(chunk ?? {})} model=${model}`);
+        }
         const delta = chunk?.response ?? chunk?.text ?? "";
         if (delta) yield { delta, text: delta };
         // Reasoning models stream chain-of-thought in a separate `reasoning`

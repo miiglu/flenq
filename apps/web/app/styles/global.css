@@ -120,3 +120,12 @@ body {
   animation: flenqOrbit 1.4s linear infinite reverse;
   background: #0043ce;
 }
+
+/* Reveal each bubble's copy/share actions on hover. */
+.flenq-msg:hover .flenq-msg-actions {
+  opacity: 1 !important;
+}
+.flenq-msg-actions button:hover {
+  background: var(--cds-layer-02);
+  color: var(--cds-text-primary);
+}

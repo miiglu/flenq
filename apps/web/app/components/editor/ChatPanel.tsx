@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, InlineNotification, Tile } from "@carbon/react";
-import { Send, Chat, Renew, Warning } from "@carbon/icons-react";
+import { Send, Chat, Renew, Warning, Copy, Checkmark, Share } from "@carbon/icons-react";
 import { currentUser } from "~/lib/auth";
 import { FormattedText } from "./FormattedText";
 
@@ -559,9 +559,36 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
 function MessageBubble({ message }: { message: ChatMessage }) {
   const isUser = message.role === "user";
   const hasMedia = !!message.media?.length;
+  const [copied, setCopied] = useState(false);
+
+  const copy = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(message.text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // clipboard may be blocked; ignore
+    }
+  }, [message.text]);
+
+  const share = useCallback(async () => {
+    const payload = { title: "Flenq chat", text: message.text };
+    try {
+      if (navigator.share) {
+        await navigator.share(payload);
+      } else {
+        await navigator.clipboard.writeText(message.text);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      }
+    } catch {
+      // user dismissed or share unsupported
+    }
+  }, [message.text]);
 
   return (
     <div
+      className="flenq-msg"
       style={{
         alignSelf: isUser ? "flex-end" : "flex-start",
         maxWidth: "92%",
@@ -614,9 +641,48 @@ function MessageBubble({ message }: { message: ChatMessage }) {
           </>
         )}
       </div>
+      {/* Actions: copy / share — revealed on hover so they don't clutter the thread. */}
+      <div
+        className="flenq-msg-actions"
+        style={{
+          display: "flex",
+          gap: "0.15rem",
+          alignItems: "center",
+          opacity: 0,
+          transition: "opacity 0.15s ease",
+          marginTop: "0.1rem",
+        }}
+      >
+        <button
+          type="button"
+          aria-label={copied ? "Copied" : "Copy"}
+          title={copied ? "Copied" : "Copy"}
+          onClick={() => void copy()}
+          style={actionBtnStyle}
+        >
+          {copied ? <Checkmark size={14} /> : <Copy size={14} />}
+        </button>
+        <button type="button" aria-label="Share" title="Share" onClick={() => void share()} style={actionBtnStyle}>
+          <Share size={14} />
+        </button>
+      </div>
     </div>
   );
 }
+
+const actionBtnStyle: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: 26,
+  height: 26,
+  borderRadius: 6,
+  border: "none",
+  background: "transparent",
+  color: "var(--cds-text-secondary)",
+  cursor: "pointer",
+  transition: "background 0.15s ease, color 0.15s ease",
+};
 
 function MediaCard({ media }: { media: ChatMedia }) {
   const isImage = media.contentType?.startsWith("image/") ?? /\.(png|jpe?g|gif|webp|svg)$/i.test(media.url);
