@@ -62,9 +62,11 @@ export interface AgentMemoryBinding {
 /** Chat session Durable Object — real-time web-chat delivery (WebSocket + history buffer). */
 export interface ChatSessionStub {
   send(msg: {
-    text: string;
+    type?: string;
+    text?: string;
     media?: Array<{ url: string; key?: string; contentType?: string }>;
-    messageId: string;
+    messageId?: string;
+    [k: string]: unknown;
   }): Promise<void>;
   fetch(request: Request): Promise<Response>;
 }

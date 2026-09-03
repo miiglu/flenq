@@ -1,5 +1,5 @@
 import type { ChatAdapter } from "@flenq/engine";
-import type { ChatSessionBinding } from "../env";
+import type { ChatSessionBinding, ChatSessionStub } from "../env";
 
 /**
  * Chat delivery adapter (architecture §7.11, spec §3.9).
@@ -15,6 +15,12 @@ import type { ChatSessionBinding } from "../env";
  * engine runnable in environments that don't provision the DO.
  */
 export function chatAdapter(env: { CHAT_SESSION?: ChatSessionBinding }): ChatAdapter {
+  const deliver = (sessionId?: string): ChatSessionStub | undefined => {
+    if (!env.CHAT_SESSION || !sessionId) return undefined;
+    const doId = env.CHAT_SESSION.idFromName(sessionId);
+    return env.CHAT_SESSION.get(doId);
+  };
+
   return {
     async send({ channel, sessionId, text, media, messageId }) {
       const id = messageId ?? crypto.randomUUID();
@@ -28,16 +34,21 @@ export function chatAdapter(env: { CHAT_SESSION?: ChatSessionBinding }): ChatAda
           console.warn(`[chat] no-op: sessionId missing channel=${channel} (globals not resolved)`);
           return { messageId: id, delivered: false, noop: "sessionId missing" };
         }
-        const doId = env.CHAT_SESSION.idFromName(sessionId);
-        const stub = env.CHAT_SESSION.get(doId);
-        console.log(`[chat] stub.send session=${sessionId} text="${text.slice(0, 60)}" doId=${doId.name}`);
-        await stub.send({ text, media, messageId: id });
+        const stub = deliver(sessionId);
+        console.log(`[chat] stub.send session=${sessionId} text="${text.slice(0, 60)}"`);
+        await stub!.send({ text, media, messageId: id });
         return { messageId: id, delivered: true };
       }
 
       // Deferred connectors: never break the run.
       console.log(`[chat] channel "${channel}" not wired yet (connector deferred): ${text.slice(0, 120)}`);
       return { messageId: id };
+    },
+
+    async sendEvent({ sessionId, messageId, type, ...rest }) {
+      if (!sessionId || !env.CHAT_SESSION) return;
+      const stub = deliver(sessionId);
+      await stub!.send({ type, messageId, ...rest } as never);
     },
   };
 }

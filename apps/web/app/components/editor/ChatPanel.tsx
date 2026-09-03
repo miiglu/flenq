@@ -77,12 +77,22 @@ function formatTime(iso: string): string {
   }
 }
 
+// Resolve the bubble role from a history/broadcast entry. History items carry an
+// explicit `role`; older broadcasts lack it and fall back to `sender`.
+function roleOf(m: { role?: string; sender?: string }): "user" | "assistant" {
+  if (m.sender === "User") return "user";
+  if (m.role === "user") return "user";
+  return "assistant";
+}
+
 export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
+  const [thinking, setThinking] = useState<string | null>(null);
+  const [live, setLive] = useState<{ id: string; text: string } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -94,7 +104,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, scrollToBottom]);
+  }, [messages, live, thinking, scrollToBottom]);
 
   // Connect WS for live history + push. Connects directly to the engine worker's /chat/:session
   // (single hop to the ChatSession DO), since the API-proxied upgrade gets canceled.
@@ -140,16 +150,16 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
         const data = JSON.parse(raw) as Record<string, unknown>;
         const t = (data as { type?: string }).type;
         if (t === "history") {
-          const hist = ((data as { messages?: unknown }).messages ?? []) as Array<{ text?: string; messageId?: string; ts?: number; timestamp?: string; sender?: string }>;
+          const hist = ((data as { messages?: unknown }).messages ?? []) as Array<{ text?: string; messageId?: string; ts?: number; timestamp?: string; sender?: string; role?: string }>;
           if (hist.length) {
             setMessages((prev) => {
-              // keep optimistic user bubbles, merge history assistant messages
-              const byText = new Set(prev.map((m) => m.text));
+              // keep optimistic user bubbles, merge history messages (keeps role)
+              const byText = new Set(prev.map((m) => `${m.role}:${m.text}`));
               const add = hist
-                .filter((m) => m.text && !byText.has(m.text))
+                .filter((m) => m.text && !byText.has(`${roleOf(m)}:${m.text}`))
                 .map((m, i) => ({
                   id: `h-${m.messageId ?? i}-${m.ts ?? m.timestamp ?? i}`,
-                  role: "assistant" as const,
+                  role: roleOf(m),
                   text: String(m.text),
                   at: m.timestamp ?? (m.ts ? new Date(m.ts).toISOString() : new Date().toISOString()),
                 }));
@@ -158,19 +168,43 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
           }
           return;
         }
-        // DO broadcasts { type:"message", messageId, text, media, ts } for assistant replies
+        // Progressive status events: flenqing (reasoning) / running a tool / complete.
+        if (t === "status") {
+          const status = String((data as { status?: unknown }).status ?? "");
+          if (status === "thinking") setThinking("Flenqing…");
+          else if (status === "tool") {
+            const name = String((data as { name?: unknown }).name ?? "tool");
+            setThinking(`Flenqing${name && name !== "tool" ? ` with ${name}` : ""}…`);
+          } else if (status === "complete") {
+            setThinking(null);
+          }
+          return;
+        }
+        // Live streaming deltas: append to the in-progress assistant bubble.
+        if (t === "stream") {
+          const delta = String((data as { delta?: unknown }).delta ?? "");
+          const id = String((data as { messageId?: unknown }).messageId ?? "live");
+          if (delta) {
+            setLive((prev) => ({ id: prev?.id ?? id, text: (prev?.text ?? "") + delta }));
+          }
+          return;
+        }
+        // DO broadcasts { type:"message", messageId, text, role, ts } for both
+        // assistant replies and user messages (persisted + re-broadcast on ingest).
         const text = (data as { text?: unknown }).text;
         if (typeof text === "string" && text) {
-          const sender = (data as { sender?: string }).sender;
+          const role = roleOf(data as { role?: string; sender?: string });
           const ts = (data as { ts?: number; timestamp?: string }).ts;
           const timestamp = (data as { timestamp?: string }).timestamp ?? (ts ? new Date(ts).toISOString() : new Date().toISOString());
-          // DO send has no sender, treat as assistant unless explicitly User
-          const role = sender === "User" ? "user" : "assistant";
-          // dedupe: if we already have this exact text as last assistant, skip
+          const mid = String((data as { messageId?: string }).messageId ?? "");
           setMessages((prev) => {
-            if (prev.length && prev[prev.length - 1].text === text && prev[prev.length - 1].role === role) return prev;
-            return [...prev, { id: `m-${Date.now()}-${(data as { messageId?: string }).messageId ?? ""}`, role, text, at: timestamp }];
+            // If this is a re-broadcast of the message we optimistically rendered
+            // (same role+text), leave the optimistic bubble as-is.
+            if (prev.some((m) => m.role === role && m.text === text)) return prev;
+            return [...prev, { id: `m-${Date.now()}-${mid}`, role, text, at: timestamp }];
           });
+          setLive(null);
+          setThinking(null);
         }
       } catch {
         // ignore malformed
@@ -355,40 +389,64 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
         ref={listRef}
         style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0.75rem", display: "flex", flexDirection: "column", gap: "0.5rem", background: "var(--cds-layer-01)" }}
       >
-        {messages.length === 0 ? (
+        {messages.length === 0 && !live && !thinking ? (
           <Tile style={{ padding: "0.75rem", background: "var(--cds-layer-02)" }}>
             <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)", margin: 0 }}>No messages yet. Say hello — it will flow through <code>chat_input (web-chat)</code> → agent → <code>chat_output</code>.</p>
           </Tile>
         ) : (
-          messages.map((m) => (
-            <div
-              key={m.id}
-              style={{
-                alignSelf: m.role === "user" ? "flex-end" : "flex-start",
-                maxWidth: "82%",
-                background: m.role === "user" ? "var(--cds-interactive)" : "var(--cds-layer-02)",
-                color: m.role === "user" ? "var(--cds-text-on-color)" : "var(--cds-text-primary)",
-                border: `1px solid ${m.role === "user" ? "transparent" : "var(--cds-border-subtle-01)"}`,
-                borderRadius: 12,
-                padding: "0.5rem 0.75rem",
-                fontSize: "0.875rem",
-                lineHeight: 1.4,
-                wordBreak: "break-word",
-                whiteSpace: "pre-wrap",
-              }}
-            >
-              <div>{m.text}</div>
-              <div style={{ display: "flex", gap: "0.35rem", alignItems: "center", marginTop: "0.25rem", opacity: 0.75 }}>
-                <span style={{ fontSize: "0.68rem" }}>{formatTime(m.at)}</span>
-                {m.error && (
-                  <>
-                    <Warning size={12} />
-                    <span style={{ fontSize: "0.68rem" }}>{m.error}</span>
-                  </>
-                )}
+          <>
+            {messages.map((m) => (
+              <div
+                key={m.id}
+                style={{
+                  alignSelf: m.role === "user" ? "flex-end" : "flex-start",
+                  maxWidth: "82%",
+                  background: m.role === "user" ? "var(--cds-interactive)" : "var(--cds-layer-02)",
+                  color: m.role === "user" ? "var(--cds-text-on-color)" : "var(--cds-text-primary)",
+                  border: `1px solid ${m.role === "user" ? "transparent" : "var(--cds-border-subtle-01)"}`,
+                  borderRadius: 12,
+                  padding: "0.5rem 0.75rem",
+                  fontSize: "0.875rem",
+                  lineHeight: 1.4,
+                  wordBreak: "break-word",
+                  whiteSpace: "pre-wrap",
+                }}
+              >
+                <div>{m.text}</div>
+                <div style={{ display: "flex", gap: "0.35rem", alignItems: "center", marginTop: "0.25rem", opacity: 0.75 }}>
+                  <span style={{ fontSize: "0.68rem" }}>{formatTime(m.at)}</span>
+                  {m.error && (
+                    <>
+                      <Warning size={12} />
+                      <span style={{ fontSize: "0.68rem" }}>{m.error}</span>
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
-          ))
+            ))}
+            {live && (
+              <div
+                key="live"
+                style={{ alignSelf: "flex-start", maxWidth: "82%", background: "var(--cds-layer-02)", color: "var(--cds-text-primary)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 12, padding: "0.5rem 0.75rem", fontSize: "0.875rem", lineHeight: 1.4, wordBreak: "break-word", whiteSpace: "pre-wrap" }}
+              >
+                <div>{live.text}</div>
+                <span className="flenq-caret" style={{ display: "inline-block", width: "0.5rem", height: "1rem", background: "currentColor", animation: "flenqBlink 0.9s step-end infinite", opacity: 0.7 }} />
+              </div>
+            )}
+            {thinking && (
+              <div
+                key="thinking"
+                style={{ alignSelf: "flex-start", display: "flex", alignItems: "center", gap: "0.5rem", maxWidth: "82%", background: "var(--cds-layer-02)", color: "var(--cds-text-secondary)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 12, padding: "0.5rem 0.75rem", fontSize: "0.875rem" }}
+              >
+                <span className="flenq-dots" style={{ display: "inline-flex", gap: "0.2rem", alignItems: "center", height: "1rem" }}>
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block", animation: "flenqWave 1s ease-in-out infinite" }} />
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block", animation: "flenqWave 1s ease-in-out 0.2s infinite" }} />
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block", animation: "flenqWave 1s ease-in-out 0.4s infinite" }} />
+                </span>
+                <span>{thinking}</span>
+              </div>
+            )}
+          </>
         )}
       </div>
 

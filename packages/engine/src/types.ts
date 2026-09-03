@@ -104,6 +104,8 @@ export interface CallFlowContext {
   globals?: Record<string, unknown>;
   secrets?: Record<string, unknown>;
   resolveFlow?: (id: string) => Promise<FlowGraph | null> | FlowGraph | null;
+  /** Live event sink propagated into nested sub-flows. */
+  emit?: (evt: { type: string; [k: string]: unknown }) => void;
 }
 
 /** Runs another block type inline as a tool (used by the agent executor). */
@@ -134,6 +136,10 @@ export interface ExecutorInput {
   globals?: Record<string, unknown>;
   /** The run's inbound payload (e.g. chat message / webhook body this turn). */
   input?: Record<string, unknown>;
+  /** Live event sink for streaming deliverables (chat status/deltas) — optional
+   *  side-channel that pushes progressive events to the end-user channel without
+   *  blocking the durable step. Fire-and-forget; not part of the durable result. */
+  emit?: (evt: { type: string; [k: string]: unknown }) => void;
 }
 
 export interface Executor {

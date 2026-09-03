@@ -178,16 +178,54 @@ export const agentExecutor = (
       const sessionTurns: MemoryTurn[] = [{ role: "user", content: userPrompt }];
 
       let finalText = "";
+      const emit = input.emit;
+      // Streaming is enabled by default but can be turned off via the run-level
+      // `streaming` global (derived from chat_output's "Stream response" config).
+      const streaming = (input.globals?.streaming ?? true) !== false;
       for (let i = 0; i < maxSteps; i++) {
         const conversation = [
           `<<system>>\n${system}`,
           ...keepWithin([...history, ...sessionTurns]).map((t) => `<<${t.role}>>\n${t.content}`),
         ].join("\n\n");
 
-        const out = await step(`agent:${provider}`, () =>
-          adapter.generate({ provider, model, prompt: conversation, signal: input.signal }),
-        );
-        const text = out.text.trim();
+        if (streaming) emit?.({ type: "status", status: "thinking" });
+
+        // Stream the completion as deltas when streaming is on and the adapter
+        // supports it; otherwise fall back to a single generate and emit the whole
+        // text at once. The durable result is always the fully accumulated text
+        // inside the step so workflow retries stay deterministic.
+        const text = await step(`agent:${provider}`, async () => {
+          if (streaming && adapter.generateStream) {
+            let acc = "";
+            let got = false;
+            try {
+              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, signal: input.signal })) {
+                const delta = chunk.delta ?? (chunk.text ? chunk.text.slice(acc.length) : "");
+                if (delta) {
+                  acc += delta;
+                  got = true;
+                  emit?.({ type: "stream", delta });
+                }
+              }
+            } catch {
+              // Streaming not supported (e.g. BYOK provider or gateway quirk) —
+              // ignore and fall through to a one-shot generate below.
+              got = false;
+            }
+            if (!got) {
+              const out = await adapter.generate({ provider, model, prompt: conversation, signal: input.signal });
+              if (out.text) {
+                if (streaming) emit?.({ type: "stream", delta: out.text });
+                return out.text;
+              }
+            }
+            return acc;
+          }
+          const out = await adapter.generate({ provider, model, prompt: conversation, signal: input.signal });
+          const full = out.text;
+          if (streaming) emit?.({ type: "stream", delta: full });
+          return full;
+        }).then((t) => t.trim());
 
         const toolMatch = text.match(TOOL_RE);
         if (toolMatch && toolMatch[1] in toolMap) {
@@ -199,6 +237,7 @@ export const agentExecutor = (
             args = {};
           }
           const def = toolMap[name];
+          if (streaming) emit?.({ type: "status", status: "tool", name });
           let result: unknown;
           if (def.kind === "callable") {
             // User callable function: run the saved sub-flow via `callFlow` and
@@ -218,8 +257,13 @@ export const agentExecutor = (
         }
 
         const answerMatch = text.match(ANSWER_RE);
-        finalText = answerMatch ? answerMatch[1].trim() : text;
+        // Prefer a clean `ANSWER:` block; otherwise strip leaked ReAct protocol
+        // (<<...>> markers, TOOL:/ANSWER: lines, trailing tool echoes) so internal
+        // reasoning never reaches the end user. Keeps even weak models from
+        // exposing the transcript.
+        finalText = answerMatch ? answerMatch[1].trim() : sanitizeFinal(text);
         sessionTurns.push({ role: "assistant", content: finalText });
+        if (streaming) emit?.({ type: "status", status: "complete" });
         break;
       }
 
@@ -227,7 +271,33 @@ export const agentExecutor = (
         await memory.append(key, sessionTurns.filter((t) => t.role !== "tool"));
       }
 
+      if (streaming) emit?.({ type: "status", status: "complete" });
+
       return { text: finalText, fallback: false };
     });
   };
 };
+
+/**
+ * Defensive sanitizer for agent text that did not start with a clean `ANSWER:`.
+ * If an `ANSWER:` line appears anywhere, keep everything after the last one
+ * (a weak model often prefixes the protocol with `<<assistant>>` or tool echo).
+ * Otherwise drop ReAct protocol markers (<<role>>, TOOL:, ANSWER:) and filler,
+ * keeping only user-facing prose. Empty if nothing survives.
+ */
+function sanitizeFinal(raw: string): string {
+  const lines = raw.split("\n");
+  let lastAnswerIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*ANSWER:/i.test(lines[i])) lastAnswerIdx = i;
+  }
+  if (lastAnswerIdx >= 0) {
+    const answerBody = lines[lastAnswerIdx].replace(/^\s*ANSWER:\s*/i, "");
+    return [answerBody, ...lines.slice(lastAnswerIdx + 1)].join("\n").trim();
+  }
+  return lines
+    .map((l) => l.replace(/^<{2}[^>]*>{2}\s*/i, "").replace(/^\s*(?:TOOL|ANSWER):.*$/i, "").trim())
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+}

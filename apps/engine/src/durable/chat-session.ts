@@ -4,6 +4,7 @@ import type { Env } from "../env";
 
 interface ChatMessage {
   messageId: string;
+  role: "user" | "assistant";
   text: string;
   media?: unknown[];
   ts: number;
@@ -53,6 +54,24 @@ export class ChatSession extends DurableObject<Env> {
     return (await this.ctx.storage.get<ChatMessage[]>("history")) ?? [];
   }
 
+  /** Persist a message (assistant reply or user inbound) to the capped history buffer. */
+  private async store(entry: ChatMessage): Promise<void> {
+    const hist = await this.history();
+    hist.push(entry);
+    if (hist.length > 100) hist.shift();
+    await this.ctx.storage.put("history", hist);
+  }
+
+  private broadcast(payload: string): void {
+    for (const ws of this.clients) {
+      try {
+        ws.send(payload);
+      } catch {
+        // drop dead socket; cleaned up on close/error
+      }
+    }
+  }
+
   private async rememberSession(session: string): Promise<void> {
     await this.ctx.storage.put(SESSION_KEY, session);
   }
@@ -61,7 +80,7 @@ export class ChatSession extends DurableObject<Env> {
     return this.ctx.storage.get<string>(SESSION_KEY);
   }
 
-  /** Visitor message → INBOUND_QUEUE → parked instance resumes. */
+  /** Visitor message → persist+broadcast → INBOUND_QUEUE → parked instance resumes. */
   private async ingest(text: string): Promise<boolean> {
     const session = await this.sessionId();
     console.log(`[chat] ingest text="${text.slice(0, 40)}" session=${session} clients=${this.clients.size}`);
@@ -69,8 +88,19 @@ export class ChatSession extends DurableObject<Env> {
       console.warn(`[chat] ingest skip: no session or empty text session=${session}`);
       return false;
     }
+    const trimmed = text.trim();
+    // Persist the user message so the full transcript (user + assistant) survives
+    // close/reopen, and broadcast it so every connected client sees it live.
+    const stored: ChatMessage = {
+      messageId: crypto.randomUUID(),
+      role: "user",
+      text: trimmed,
+      ts: Date.now(),
+    };
+    await this.store(stored);
+    this.broadcast(JSON.stringify({ type: "message", ...stored, sender: "User", timestamp: new Date(stored.ts).toISOString() }));
     try {
-      await this.env.INBOUND_QUEUE.send(chatMessageToEvent(session, text.trim()));
+      await this.env.INBOUND_QUEUE.send(chatMessageToEvent(session, trimmed));
       console.log(`[chat] enqueued for ${session}`);
       return true;
     } catch (err) {
@@ -100,22 +130,35 @@ export class ChatSession extends DurableObject<Env> {
     this.clients.delete(ws);
   }
 
-  async send(msg: { text: string; media?: unknown[]; messageId: string }): Promise<void> {
-    console.log(`[chat] send broadcast text="${msg.text.slice(0, 80)}" session=${await this.sessionId()} clients=${this.clients.size}`);
-    const stored: ChatMessage = { messageId: msg.messageId, text: msg.text, media: msg.media, ts: Date.now() };
-    const hist = await this.history();
-    hist.push(stored);
-    if (hist.length > 100) hist.shift();
-    await this.ctx.storage.put("history", hist);
+  async send(msg: {
+    type?: string;
+    text?: string;
+    media?: unknown[];
+    messageId?: string;
+    [k: string]: unknown;
+  }): Promise<void> {
+    const type = msg.type ?? "message";
+    const isMessage = type === "message";
+    console.log(`[chat] send type=${type} ${isMessage ? `text="${(msg.text ?? "").slice(0, 80)}"` : ""} session=${await this.sessionId()} clients=${this.clients.size}`);
 
-    const payload = JSON.stringify({ type: "message", ...stored });
-    for (const ws of this.clients) {
-      try {
-        ws.send(payload);
-      } catch {
-        // drop dead socket; cleaned up on close/error
-      }
+    if (isMessage) {
+      const stored: ChatMessage = {
+        messageId: msg.messageId ?? crypto.randomUUID(),
+        role: "assistant",
+        text: msg.text ?? "",
+        media: msg.media,
+        ts: Date.now(),
+      };
+      await this.store(stored);
+      const payload = JSON.stringify({ type, ...stored });
+      this.broadcast(payload);
+      return;
     }
+
+    // Progressive events (status / stream delta / complete) are broadcast live
+    // but NOT persisted — only the final `message` lands in session history.
+    const payload = JSON.stringify({ type, ...msg, messageId: msg.messageId ?? crypto.randomUUID() });
+    this.broadcast(payload);
   }
 
   async fetch(request: Request): Promise<Response> {

@@ -91,7 +91,7 @@ export function InspectorShell({
       <style>{`@keyframes inspectorPanelIn { from { opacity:0; transform: translateX(12px); } to { opacity:1; transform: translateX(0); } } .inspector-rod-tooltip { z-index: 9999 !important; }`}</style>
       <div
         style={{
-          width: 368,
+          width: 440,
           display: "flex",
           flexShrink: 0,
           borderLeft: "1px solid var(--cds-border-subtle-01)",

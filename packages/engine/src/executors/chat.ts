@@ -16,6 +16,12 @@ export interface ChatAdapter {
     messageId?: string;
     media?: ChatMedia[];
   }): Promise<{ messageId: string; delivered?: boolean; noop?: string }>;
+  /**
+   * Push a progressive/live event (status, stream delta, etc.) to the session's
+   * channel. Used by the streaming sink to animate "thinking" and stream text
+   * before the final message lands. Optional; falls back to no-op when absent.
+   */
+  sendEvent?(params: { sessionId?: string; messageId?: string; type: string; [k: string]: unknown }): Promise<void>;
 }
 
 /**

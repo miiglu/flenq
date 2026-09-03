@@ -63,6 +63,37 @@ describe("agentExecutor", () => {
     expect(out.text).toBe("just a plain reply");
   });
 
+  it("strips leaked ReAct protocol when the model never emits a clean ANSWER:", async () => {
+    const adapter = scriptedAdapter([
+      "<<assistant>>\nTOOL: web_search\n{\"q\":\"dolphins\"}\nLet me look that up.\nANSWER: Dolphins are smart.\nSome trailing filler.",
+    ]);
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({ config: { prompt: "?", tools: [] } }));
+    expect(out.text).toContain("Dolphins are smart.");
+    expect(out.text).not.toContain("TOOL:");
+    expect(out.text).not.toContain("<<");
+  });
+
+  it("emits thinking plus stream deltas and a complete status when streaming", async () => {
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "" }),
+      async *generateStream() {
+        yield { delta: "Hel" };
+        yield { delta: "lo" };
+      },
+    };
+    const events: Array<{ type: string; status?: string; delta?: string }> = [];
+    const exec = agentExecutor(streamAdapter);
+    const out = await exec(input({
+      config: { prompt: "hi", tools: [] },
+      emit: (e) => events.push(e as { type: string; status?: string; delta?: string }),
+    }));
+    expect(events.some((e) => e.type === "status" && e.status === "thinking")).toBe(true);
+    expect(events.some((e) => e.type === "status" && e.status === "complete")).toBe(true);
+    expect(events.filter((e) => e.type === "stream" && e.delta).map((e) => e.delta)).toEqual(["Hel", "lo"]);
+    expect(out.text).toBe("Hello");
+  });
+
   it("fails loudly when no adapter is supplied", async () => {
     const exec = agentExecutor(undefined);
     await expect(exec(input({ config: { prompt: "?", tools: [] } }))).rejects.toThrow(/adapter not configured/i);

@@ -41,6 +41,8 @@ export interface InterpreterOptions {
   callStack?: string[];
   /** Remaining nesting depth for `callFlow` (decremented per nested call). */
   depth?: number;
+  /** Live event sink for streaming deliverables passed down to executors. */
+  emit?: (evt: { type: string; [k: string]: unknown }) => void;
 }
 
 /** Default step surface: run inline (used in tests and lightweight local runs). */
@@ -68,6 +70,7 @@ export class Interpreter {
   private secrets: Record<string, unknown>;
   private callStack: string[];
   private depth: number;
+  private emit?: (evt: { type: string; [k: string]: unknown }) => void;
 
   constructor(options: InterpreterOptions) {
     this.registry = options.registry;
@@ -83,6 +86,7 @@ export class Interpreter {
     this.secrets = options.secrets ?? {};
     this.callStack = options.callStack ?? [];
     this.depth = options.depth ?? DEFAULT_CALLFLOW_DEPTH;
+    this.emit = options.emit;
   }
 
   /** Runs another block type inline as a tool (used by the agent executor). */
@@ -124,6 +128,7 @@ export class Interpreter {
           globals: context.globals,
           secrets,
           resolveFlow: this.resolveFlow,
+          emit: this.emit,
         },
         req,
         this.callStack,
@@ -205,6 +210,7 @@ export class Interpreter {
             callFlow,
             globals: context.globals,
             input: context.input,
+            emit: this.emit,
           });
           outputs[nodeId] = output;
           result = { nodeId, success: true, output, durationMs: Date.now() - start, fromEdge, turn: this.turn };
@@ -307,6 +313,7 @@ export async function callFlowImpl(
     secrets: ctx.secrets,
     callStack: stack,
     depth: childDepth,
+    emit: ctx.emit,
   });
 
   const journal = await interpreter.run({ graph: flow, globals, secrets: ctx.secrets });

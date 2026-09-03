@@ -84,9 +84,33 @@ export function workersAiAdapter(
 
       const raw = result as { response?: string | string[]; text?: string; reasoning?: string | string[]; usage?: unknown };
       return {
-        text: normalizeText(raw.reasoning ?? raw.response ?? raw.text),
+        // The user-facing answer is `response`/`text`. `reasoning` (chain-of-thought)
+        // is stripped from the answer — only used as a last resort when the model
+        // returns nothing else, so reasoning models don't leak their CoT as the reply.
+        text: normalizeText(raw.response ?? raw.text ?? raw.reasoning),
+        reasoning: normalizeText(raw.reasoning),
         usage: (raw.usage ?? {}) as { inputTokens?: number; outputTokens?: number },
       };
+    },
+    async *generateStream({ model, prompt, temperature, signal }) {
+      if (!model) throw new Error("AI block requires a model");
+      const provider = model.split("/")[0];
+      if (provider === "openai" || provider === "claude" || provider === "gemini" || provider === "replicate") {
+        throw new Error(`Streaming unsupported for BYOK provider '${provider}' — use a Workers AI @cf/ model for streaming`);
+      }
+      const isChat = CHAT_MODELS.has(model) || model.includes("llama") || model.includes("gpt-oss") || model.includes("gemma") || model.includes("mistral-small") || model.includes("qwen3");
+      const payload: Record<string, unknown> = isChat
+        ? { messages: [{ role: "user", content: prompt }], temperature: temperature ?? 0.7, stream: true }
+        : { prompt, temperature: temperature ?? 0.7, stream: true };
+      const stream = await ai.run(model as string, payload as never, {
+        ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      const iter = stream as unknown as AsyncIterable<{ response?: string; text?: string }>;
+      for await (const chunk of iter) {
+        const delta = chunk?.response ?? chunk?.text ?? "";
+        if (delta) yield { delta, text: delta };
+      }
     },
   };
 }

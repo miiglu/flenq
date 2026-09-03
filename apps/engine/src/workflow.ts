@@ -32,6 +32,22 @@ import { INBOUND_EVENT_TYPE } from "./inbound";
 export { INBOUND_EVENT_TYPE };
 const WAIT_TIMEOUT = "24 hours";
 
+/**
+ * Resolve whether live streaming is enabled for a flow by scanning its
+ * `chat_output` nodes' `stream` config (defaults to true when unset, matching
+ * the catalog default). Used to gate the agent's progressive status/stream emits.
+ */
+function flowStreamingEnabled(graph: Record<string, unknown>): boolean {
+  const nodes = (graph as { nodes?: Array<Record<string, unknown>> })?.nodes ?? [];
+  for (const n of nodes) {
+    if (n?.type !== "chat_output") continue;
+    const cfg = (n.config as Record<string, unknown> | undefined) ?? {};
+    const s = cfg.stream;
+    if (typeof s === "boolean") return s;
+  }
+  return true;
+}
+
 /** Message payload sent by the queue consumer to resume an instance. */
 interface InboundResume {
   event_id?: string;
@@ -108,6 +124,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     const fg = graph as unknown as FlowGraph;
     const secretNames = collectSecretNames(fg as never);
     const secrets = await fetchSecrets(this.env, ownerId, secretNames);
+    const chat = chatAdapter(this.env);
     const interpreter = new Interpreter({
       registry,
       step,
@@ -116,6 +133,15 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       turn,
       onNodeStart: (info) => void this.journalStart(info, db, instanceId, turn),
       onNode: (r) => void this.journal(r, db, instanceId),
+      // Live streaming sink: progressive events (thinking status, stream deltas)
+      // are pushed to the ChatSession DO for broadcast to the connected client.
+      emit: chat.sendEvent
+        ? (evt) => {
+            void chat.sendEvent?.({ sessionId: instanceId, ...evt }).catch((err) => {
+              console.error(`[workflow] emit failed instance=${instanceId}`, err);
+            });
+          }
+        : undefined,
     });
     console.log(`[workflow] runTurn turn=${turn} instance=${instanceId} inputKeys=${Object.keys(input).join(",")}`);
     await this.journalLifecycle(db, instanceId, turn, "run.started");
@@ -129,6 +155,10 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           instanceId,
           sessionId: instanceId,
           ts: Date.now(),
+          // Streaming toggle from the flow's chat_output "Stream response" config
+          // (default true). The agent executor reads this to decide whether to emit
+          // live status/stream deltas or deliver the full reply at once.
+          streaming: flowStreamingEnabled(graph),
         },
         secrets,
       });
