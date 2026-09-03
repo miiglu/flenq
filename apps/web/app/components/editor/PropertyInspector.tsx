@@ -98,6 +98,7 @@ export function PropertyInspector({
   onTest,
   lastOutput,
   flowId,
+  onOpenChat,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
@@ -111,6 +112,7 @@ export function PropertyInspector({
   onTest?: (nodeId: string) => void;
   lastOutput?: unknown;
   flowId?: string;
+  onOpenChat?: () => void;
 }) {
   if (!node) {
     return (
@@ -177,6 +179,11 @@ export function PropertyInspector({
             />
             <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: "0.25rem 0 0" }}>Optional — shown on the canvas. Leave blank for default.</p>
           </div>
+          {(node.type === "chat_input" || node.type === "chat_output") && ((node.config.channel as string | undefined) ?? "web-chat") === "web-chat" && onOpenChat && (
+            <Button kind="primary" size="sm" onClick={onOpenChat} style={{ width: "100%" }}>
+              Open Chat
+            </Button>
+          )}
           {node.type === "data_store" ? (
             <DataStoreRenderer node={node} onChange={onChange} bindSources={bindSources} functionsRefreshKey={functionsRefreshKey} />
           ) : node.type === "custom" ? (

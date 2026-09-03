@@ -230,6 +230,17 @@ describe("chat executors", () => {
     });
     expect(out.media).toHaveLength(1);
   });
+
+  it("chat_output falls back to the inbound message.session_id when globals lack a sessionId", async () => {
+    const send = vi.fn().mockResolvedValue({ messageId: "m3", delivered: true });
+    const out = await chatOutputExecutor({ send })(input({
+      // No globals set + no config.sessionId — session must come from inbound payload.
+      config: { channel: "web-chat", text: "reply" },
+      input: { event_id: "e1", channel: "web-chat", message: { session_id: "09c54565-sess" } },
+    }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ channel: "web-chat", sessionId: "09c54565-sess", text: "reply" }));
+    expect(out).toMatchObject({ channel: "web-chat", delivered: true });
+  });
 });
 
 describe("waitForInboundExecutor", () => {

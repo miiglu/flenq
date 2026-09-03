@@ -590,7 +590,20 @@ export default function Editor() {
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(true);
-  const [inspectorTab, setInspectorTab] = useState<"props" | "functions">("props");
+  const [inspectorTab, setInspectorTab] = useState<"props" | "functions" | "chat">("props");
+
+  const hasWebChat = useMemo(
+    () => rfNodes.some((n) => n.type === "chat_input" && (((n.data?.config as Record<string, unknown>)?.channel as string | undefined) ?? "web-chat") === "web-chat"),
+    [rfNodes],
+  );
+  const chatSessionId = useMemo(() => {
+    if (runInstanceId) return runInstanceId;
+    return null;
+  }, [runInstanceId]);
+  const chatRunError = useMemo(() => {
+    if (!runState || runState.ok) return null;
+    return runState.msg;
+  }, [runState]);
 
   const selectedNode = useMemo(() => {
     const n = rfNodes.find((n) => n.id === selectedId);
@@ -613,6 +626,9 @@ export default function Editor() {
   useEffect(() => {
     if (selectedId) setInspectorCollapsed(false);
   }, [selectedId]);
+
+  // Do not auto-switch to chat on selection — let explicit Open Chat / FAB / tab click drive it.
+  // Keeps the rod defaulting to Properties (props) on load. Chat is available but not pre-selected.
 
   // Fetch agent list for flow switcher
   useEffect(() => {
@@ -1248,6 +1264,11 @@ export default function Editor() {
               onSelectionChange={setSelectedId}
               onAdd={handleAddBlock}
               onTestNode={handleTestNode}
+              hasWebChat={hasWebChat}
+              onOpenChat={() => {
+                setInspectorCollapsed(false);
+                setInspectorTab("chat");
+              }}
             />
 
             <InspectorShell
@@ -1257,6 +1278,10 @@ export default function Editor() {
               bindSources={bindSources}
               functionsRefreshKey={functionsRefreshKey}
               lastOutput={selectedId ? lastOutputs[selectedId] : undefined}
+              hasWebChat={hasWebChat}
+              chatSessionId={chatSessionId}
+              chatInstanceId={runInstanceId}
+              chatRunError={chatRunError}
               onCollapse={() => setInspectorCollapsed(true)}
               onExpand={() => setInspectorCollapsed(false)}
               onTabChange={setInspectorTab}

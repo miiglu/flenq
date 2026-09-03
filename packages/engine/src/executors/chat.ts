@@ -9,7 +9,13 @@ export interface ChatMedia {
   contentType?: string;
 }
 export interface ChatAdapter {
-  send(params: { channel: string; sessionId?: string; text: string; messageId?: string; media?: ChatMedia[] }): Promise<{ messageId: string }>;
+  send(params: {
+    channel: string;
+    sessionId?: string;
+    text: string;
+    messageId?: string;
+    media?: ChatMedia[];
+  }): Promise<{ messageId: string; delivered?: boolean; noop?: string }>;
 }
 
 /**
@@ -23,8 +29,18 @@ export interface ChatAdapter {
 export const chatInputExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
   return runExecutor(input, async (config) => {
     const channel = (input.input?.channel as string | undefined) ?? field<string>(config, "channel", "web-chat");
-    const message = input.input?.message ?? input.config.message;
-    return { channel, message, sender: "User" };
+    // Inbound from ChatSession DO is InboundEvent { message:{text}, payload, ... } or {text} or {message:string}
+    const raw = (input.input?.message ?? input.input?.text ?? input.input?.payload ?? input.config.message) as unknown;
+    let message: string | undefined;
+    if (typeof raw === "string") message = raw;
+    else if (raw && typeof raw === "object") {
+      const o = raw as Record<string, unknown>;
+      if (typeof o.text === "string") message = o.text;
+      else if (typeof o.message === "string") message = o.message;
+      else if (o.message && typeof o.message === "object" && typeof (o.message as Record<string, unknown>).text === "string")
+        message = String((o.message as Record<string, unknown>).text);
+    }
+    return { channel, message: message ?? raw, sender: "User" };
   });
 };
 
@@ -33,12 +49,27 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined): Executor =
     return runExecutor(input, async (config, step) => {
       const channel = field<string>(config, "channel", "web-chat");
       const text = field<string>(config, "text", "");
-      const sessionId = field<string | undefined>(config, "sessionId", undefined);
+      // Resolve the session that owns this reply. Prefer the node config, then
+      // run globals (workflow sets globals.sessionId = instanceId), then the
+      // inbound event itself (message.session_id / payload.*) so delivery is
+      // robust even if globals fail to propagate between layers.
+      const inboundEvent = input.input as
+        | { message?: unknown; payload?: unknown }
+        | undefined;
+      const inboundMsg = inboundEvent?.message as { session_id?: unknown } | undefined;
+      const inboundPayload = inboundEvent?.payload as { sessionId?: unknown; session_id?: unknown } | undefined;
+      const inboundSession =
+        inboundMsg?.session_id ?? inboundPayload?.sessionId ?? inboundPayload?.session_id;
+      const sessionId =
+        (field<string | undefined>(config, "sessionId", undefined) as string | undefined) ??
+        (input.globals?.sessionId as string | undefined) ??
+        (input.globals?.instanceId as string | undefined) ??
+        ((typeof inboundSession === "string" && inboundSession) || undefined);
       const media = resolveMedia(config);
       if (!adapter) {
         throw new Error(`Chat adapter not configured — no chat transport for channel "${channel}"`);
       }
-      const out = await step<{ messageId?: string }>(`chat:${channel}`, () =>
+      const out = await step<{ messageId?: string; delivered?: boolean; noop?: string }>(`chat:${channel}`, () =>
         adapter.send({ channel, sessionId, text, media }),
       );
       return { channel, ...out, media: media ?? [] };

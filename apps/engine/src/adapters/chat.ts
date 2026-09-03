@@ -20,13 +20,19 @@ export function chatAdapter(env: { CHAT_SESSION?: ChatSessionBinding }): ChatAda
       const id = messageId ?? crypto.randomUUID();
 
       if (channel === "web-chat" || channel === "web_chat") {
-        if (!env.CHAT_SESSION || !sessionId) {
-          return { messageId: id };
+        if (!env.CHAT_SESSION) {
+          console.warn(`[chat] no-op: CHAT_SESSION binding missing channel=${channel} sessionId=${sessionId}`);
+          return { messageId: id, delivered: false, noop: "CHAT_SESSION missing" };
+        }
+        if (!sessionId) {
+          console.warn(`[chat] no-op: sessionId missing channel=${channel} (globals not resolved)`);
+          return { messageId: id, delivered: false, noop: "sessionId missing" };
         }
         const doId = env.CHAT_SESSION.idFromName(sessionId);
         const stub = env.CHAT_SESSION.get(doId);
+        console.log(`[chat] stub.send session=${sessionId} text="${text.slice(0, 60)}" doId=${doId.name}`);
         await stub.send({ text, media, messageId: id });
-        return { messageId: id };
+        return { messageId: id, delivered: true };
       }
 
       // Deferred connectors: never break the run.

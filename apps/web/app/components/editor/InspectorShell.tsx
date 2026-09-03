@@ -1,10 +1,11 @@
 import { IconButton, Button } from "@carbon/react";
-import { ChevronLeft, ChevronRight, Settings, FunctionMath, Code } from "@carbon/icons-react";
+import { ChevronLeft, ChevronRight, Settings, FunctionMath, Code, Chat } from "@carbon/icons-react";
 import { PropertyInspector } from "./PropertyInspector";
+import { ChatPanel } from "./ChatPanel";
 import type { FlowNode } from "@flenq/shared";
 import type { BindSource } from "./property-renderers/bindings";
 
-type Tab = "props" | "functions";
+type Tab = "props" | "functions" | "chat";
 
 export function InspectorShell({
   collapsed,
@@ -23,6 +24,10 @@ export function InspectorShell({
   onEditFunction,
   onDeleteFunction,
   flowId,
+  hasWebChat,
+  chatSessionId,
+  chatInstanceId,
+  chatRunError,
 }: {
   collapsed: boolean;
   tab: Tab;
@@ -40,6 +45,10 @@ export function InspectorShell({
   onEditFunction: (id: string, name: string) => void;
   onDeleteFunction: (id: string) => void;
   flowId?: string;
+  hasWebChat?: boolean;
+  chatSessionId?: string | null;
+  chatInstanceId?: string | null;
+  chatRunError?: string | null;
 }) {
   if (collapsed) {
     return (
@@ -70,6 +79,7 @@ export function InspectorShell({
         <div style={{ width: 24, height: 1, background: "var(--cds-border-subtle-01)", margin: "2px 0" }} />
         <Button kind={tab === "props" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Properties" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Settings} onClick={() => { onTabChange("props"); onExpand(); }} style={{ borderRadius: "50%" }} />
         <Button kind={tab === "functions" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Functions" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={FunctionMath} onClick={() => { onTabChange("functions"); onExpand(); }} style={{ borderRadius: "50%" }} />
+        <Button kind={tab === "chat" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Chat" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Chat} onClick={() => { onTabChange("chat"); onExpand(); }} style={{ borderRadius: "50%" }} />
         <Button kind="ghost" size="sm" hasIconOnly iconDescription="Code" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Code} onClick={() => { onTabChange("props"); onExpand(); }} style={{ borderRadius: "50%" }} />
       </div>
       </>
@@ -98,24 +108,30 @@ export function InspectorShell({
         <div style={{ width: 24, height: 1, background: "var(--cds-border-subtle-01)", margin: "2px 0" }} />
         <Button kind={tab === "props" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Properties" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Settings} onClick={() => onTabChange("props")} style={{ borderRadius: "50%" }} />
         <Button kind={tab === "functions" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Functions" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={FunctionMath} onClick={() => onTabChange("functions")} style={{ borderRadius: "50%" }} />
+        <Button kind={tab === "chat" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Chat" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Chat} onClick={() => onTabChange("chat")} style={{ borderRadius: "50%" }} />
         <Button kind="ghost" size="sm" hasIconOnly iconDescription="Code" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Code} onClick={() => onTabChange("props")} style={{ borderRadius: "50%" }} />
       </div>
       <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
+        {tab === "chat" ? (
+          <ChatPanel sessionId={chatSessionId ?? null} hasWebChat={!!hasWebChat} instanceId={chatInstanceId ?? null} runError={chatRunError ?? null} />
+        ) : (
          <PropertyInspector
-           node={node}
-           bindSources={bindSources}
-           functionsRefreshKey={functionsRefreshKey}
-           lastOutput={lastOutput}
-           onTest={onTest}
-           onEditFunction={onEditFunction}
-           onDeleteFunction={onDeleteFunction}
-           onChange={onChange}
-           onDelete={onDelete}
-           onImportNode={onImportNode}
-           onCollapse={onCollapse}
-           flowId={flowId}
-         />
-      </div>
+            node={node}
+            bindSources={bindSources}
+            functionsRefreshKey={functionsRefreshKey}
+            lastOutput={lastOutput}
+            onTest={onTest}
+            onEditFunction={onEditFunction}
+            onDeleteFunction={onDeleteFunction}
+            onChange={onChange}
+            onDelete={onDelete}
+            onImportNode={onImportNode}
+            onCollapse={onCollapse}
+            flowId={flowId}
+            onOpenChat={() => onTabChange("chat")}
+          />
+        )}
+       </div>
     </div>
     </>
   );

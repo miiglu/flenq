@@ -149,7 +149,8 @@ export const TEMPLATES: Template[] = [
       { id: "n_ag1", type: "agent", position: { x: 420, y: 80 }, data: { label: "AI Agent", config: { provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", systemPrompt: "You are a research analyst. Use available tools to gather up-to-date facts, then answer the user question concisely. Remember user preferences across sessions.", prompt: "{{ step.n_ci1.message }}", tools: ["web_search", "http_request", "data_store"], maxSteps: 6, memoryKey: "session", retryCount: 1 } } },
       { id: "n_ds1", type: "data_store", position: { x: 700, y: 140 }, data: { label: "Persist answer", config: { operation: "insert", connection: "platform", table: "research", values: { question: "{{ step.n_ci1.message }}", answer: "{{ step.n_ag1.text }}" }, retryCount: 1 } } },
       { id: "n_media1", type: "media", position: { x: 700, y: 20 }, data: { label: "Archive answer", config: { operation: "put", key: "answers", fileName: "latest.txt", contentType: "text/plain", data: "{{ step.n_ag1.text }}", retryCount: 1 } } },
-      { id: "n_chat1", type: "chat_output", position: { x: 980, y: 80 }, data: { label: "Reply", config: { channel: "web-chat", stream: true } } },
+      { id: "n_chat1", type: "chat_output", position: { x: 980, y: 80 }, data: { label: "Reply", config: { channel: "web-chat", stream: true, text: "{{ step.n_ag1.text }}" } } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 1220, y: 80 }, data: { label: "Wait", config: {} } },
     ],
     edges: [
       { id: "e1", source: "n_ci1", target: "n_ag1" },
@@ -157,6 +158,8 @@ export const TEMPLATES: Template[] = [
       { id: "e3", source: "n_ag1", target: "n_ds1" },
       { id: "e4", source: "n_ag1", target: "n_media1" },
       { id: "e5", source: "n_ag1", target: "n_chat1" },
+      { id: "e6", source: "n_chat1", target: "n_wait1" },
+      { id: "e7", source: "n_wait1", target: "n_ag1" },
     ],
   },
 ];

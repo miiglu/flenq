@@ -48,7 +48,6 @@ import {
   trimTranscript,
   wrapEmbeddings,
   wrapSemanticIndex,
-  type ExtractionMessage,
   type MemoryListEntry,
   type MemoryListReq,
   type MemoryMirrorReq,
@@ -61,8 +60,6 @@ import {
   type RecallHit,
   type SqlLike,
 } from "../adapters/memory-core";
-
-type AiChatRun = (model: string, inputs: { messages: ExtractionMessage[] }) => Promise<unknown>;
 
 export class MemoryDO extends DurableObject<Env> {
   private get sql(): SqlLike {
@@ -138,8 +135,9 @@ export class MemoryDO extends DurableObject<Env> {
     }
     try {
       const transcript = trimTranscript(turns, MEMORY_EXTRACT_CHAR_BUDGET);
-      const run = this.env.AI.run as AiChatRun;
-      const out = await run(MEMORY_EXTRACT_MODEL, { messages: buildExtractionPrompt(scope, transcript) });
+      const out = await this.env.AI.run(MEMORY_EXTRACT_MODEL, {
+        messages: buildExtractionPrompt(scope, transcript),
+      } as unknown as never);
       const items = parseExtraction(llmResponseText(out));
       const agentId = turns[0]?.agentId ?? "default";
       for (const item of items) {

@@ -15,28 +15,38 @@ const SESSION_KEY = "session_id";
  * Per-session chat Durable Object (architecture §7.11, spec §3.9).
  *
  * **Outbound** (delivery):
- * - Holds zero or more live WebSocket connections (the web-chat client(s)).
- * - `send()` persists the message to history (survives eviction) and broadcasts to
- *   every connected socket. Late-joining clients receive the buffered history on connect.
+ * - Holds zero or more live WebSocket connections (the web-chat client(s))
+ *   using the **hibernation WebSocket API** (`ctx.acceptWebSocket`), so the DO
+ *   may be evicted/parked without dropping live sockets — they are restored
+ *   from `ctx.getWebSockets()` when the DO is re-instantiated.
+ * - `send()` persists the message to history (survives eviction) and broadcasts
+ *   to every connected socket. Late-joining clients receive buffered history.
  * - History is capped at 100 messages per session.
  *
  * **Inbound** (ingest — the chat producer):
- * - A visitor message arriving on the socket (`ws.onmessage`) or via
- *   `POST /message` is enqueued as an `InboundEvent` on `INBOUND_QUEUE`, waking the
- *   parked instance. The instance's reply then comes back through `send()` above.
- * - The session id is taken from the `?session=` query param the engine Worker sets
- *   when proxying `/chat/<sessionId>` into this DO (persisted in storage so RPC
- *   `send()` calls don't need it).
+ * - A visitor message arriving on the socket (`webSocketMessage`) or via
+ *   `POST /message` is enqueued as an `InboundEvent` on `INBOUND_QUEUE`, waking
+ *   the parked instance. The instance's reply comes back through `send()` above.
+ * - The session id is taken from the `?session=` query param the engine Worker
+ *   sets when proxying `/chat/<sessionId>` into this DO (persisted in storage so
+ *   RPC `send()` calls don't need it).
  *
- * Web-chat is the v1 channel; WhatsApp/Telegram/email are separate connectors that do
- * not use this DO (they deliver via their own APIs). The engine's `ChatAdapter` routes by
- * `channel` and only targets this DO for `web-chat`.
+ * Web-chat is the v1 channel; WhatsApp/Telegram/email are separate connectors.
  */
 export class ChatSession extends DurableObject<Env> {
   private clients = new Set<WebSocket>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    // Restore sockets that survived an eviction (hibernation). The runtime keeps
+    // these connections open across evictions; we must re-attach handlers and
+    // re-add them to the broadcast set so send() still reaches them.
+    for (const ws of this.ctx.getWebSockets()) {
+      this.clients.add(ws);
+      ws.addEventListener("message", (event: MessageEvent) => {
+        this.handleInbound(String(event.data));
+      });
+    }
   }
 
   private async history(): Promise<ChatMessage[]> {
@@ -54,9 +64,14 @@ export class ChatSession extends DurableObject<Env> {
   /** Visitor message → INBOUND_QUEUE → parked instance resumes. */
   private async ingest(text: string): Promise<boolean> {
     const session = await this.sessionId();
-    if (!session || typeof text !== "string" || !text.trim()) return false;
+    console.log(`[chat] ingest text="${text.slice(0, 40)}" session=${session} clients=${this.clients.size}`);
+    if (!session || typeof text !== "string" || !text.trim()) {
+      console.warn(`[chat] ingest skip: no session or empty text session=${session}`);
+      return false;
+    }
     try {
       await this.env.INBOUND_QUEUE.send(chatMessageToEvent(session, text.trim()));
+      console.log(`[chat] enqueued for ${session}`);
       return true;
     } catch (err) {
       console.error(`[chat] enqueue failed for session ${session}:`, err);
@@ -75,7 +90,18 @@ export class ChatSession extends DurableObject<Env> {
     void this.ingest(text);
   }
 
+  /** Hibernation event: an inbound client message arrived on a hibernated socket. */
+  async webSocketMessage(_ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.handleInbound(message instanceof ArrayBuffer ? Buffer.from(message).toString("utf8") : String(message));
+  }
+
+  /** Hibernation event: a socket closed (auto-dereferenced from ctx.getWebSockets()). */
+  async webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    this.clients.delete(ws);
+  }
+
   async send(msg: { text: string; media?: unknown[]; messageId: string }): Promise<void> {
+    console.log(`[chat] send broadcast text="${msg.text.slice(0, 80)}" session=${await this.sessionId()} clients=${this.clients.size}`);
     const stored: ChatMessage = { messageId: msg.messageId, text: msg.text, media: msg.media, ts: Date.now() };
     const hist = await this.history();
     hist.push(stored);
@@ -102,13 +128,14 @@ export class ChatSession extends DurableObject<Env> {
       const pair = new WebSocketPair();
       const client = pair[0];
       const server = pair[1];
-      server.accept();
+
+      // Hibernation-safe accept: the runtime keeps this socket connected even if
+      // the DO is evicted, and delivers events via webSocketMessage/Close.
+      this.ctx.acceptWebSocket(server);
+      this.clients.add(server);
+
       const hist = await this.history();
       server.send(JSON.stringify({ type: "history", messages: hist }));
-      this.clients.add(server);
-      server.addEventListener("close", () => this.clients.delete(server));
-      server.addEventListener("error", () => this.clients.delete(server));
-      server.addEventListener("message", (event: MessageEvent) => this.handleInbound(String(event.data)));
       return new Response(null, { status: 101, webSocket: client });
     }
 

@@ -221,13 +221,21 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
   // POST → HTTP send path for REST clients. The DO reads `?session=` to learn
   // the instance id it must enqueue events for.
   const chatMatch = url.pathname.match(/^\/chat\/([^/]+)$/);
-  if (chatMatch && (request.headers.get("Upgrade") === "websocket" || request.method === "POST")) {
+  const chatHistMatch = url.pathname.match(/^\/chat\/([^/]+)\/history$/);
+  const isChatSocket = chatMatch && request.headers.get("Upgrade") === "websocket";
+  const isChatPost = chatMatch && !chatHistMatch && request.method === "POST";
+  const isChatHist = chatHistMatch && request.method === "GET";
+  if (isChatSocket || isChatPost || isChatHist) {
     if (!env.CHAT_SESSION) {
       return new Response(JSON.stringify({ error: "CHAT_SESSION binding not configured" }), { status: 501 });
     }
-    const session = decodeURIComponent(chatMatch[1]);
+    const session = decodeURIComponent((chatMatch ?? chatHistMatch)![1]);
     const stub = env.CHAT_SESSION.get(env.CHAT_SESSION.idFromName(session));
-    const forwarded = new Request(new URL(`https://chat-session/?session=${encodeURIComponent(session)}`), request);
+    const sub = isChatSocket ? "/" : isChatHist ? "/history" : "/message";
+    const base = new URL(`https://chat-session${sub}`).toString();
+    const fwdUrl = new URL(base);
+    fwdUrl.searchParams.set("session", session);
+    const forwarded = new Request(fwdUrl, request);
     return stub.fetch(forwarded);
   }
 

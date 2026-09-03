@@ -117,6 +117,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       onNodeStart: (info) => void this.journalStart(info, db, instanceId, turn),
       onNode: (r) => void this.journal(r, db, instanceId),
     });
+    console.log(`[workflow] runTurn turn=${turn} instance=${instanceId} inputKeys=${Object.keys(input).join(",")}`);
     await this.journalLifecycle(db, instanceId, turn, "run.started");
     try {
       const journal = await interpreter.run({
