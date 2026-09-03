@@ -21,16 +21,33 @@ body {
   min-width: 180px !important;
 }
 
-/* Flenqing — flowing wave dots and blinking caret used by the chat streaming UX */
-@keyframes flenqWave {
-  0%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.6;
+/* Flenqing — branded streaming indicator (carbon-blue "F" pulse) + caret.
+   The mark is our Flenq "F": a glyph with a carbon-blue shimmer sweep passing
+   through repeatedly, flanked by two orbiting dots. Distinct from the generic
+   three-dot wave most chat UIs use. */
+@keyframes flenqSweep {
+  0% {
+    transform: translateX(-130%);
+    opacity: 0;
   }
-  50% {
-    transform: translateY(-4px);
+  20% {
     opacity: 1;
+  }
+  60% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(230%);
+    opacity: 0;
+  }
+}
+
+@keyframes flenqOrbit {
+  from {
+    transform: rotate(0deg) translateX(5px) rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg) translateX(5px) rotate(-360deg);
   }
 }
 
@@ -42,4 +59,64 @@ body {
   50% {
     opacity: 0.25;
   }
+}
+
+/* The "F" glyph with an animated light sweep that reads as flowing energy. */
+.flenq-mark {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: #0f62fe;
+  color: #fff;
+  font-weight: 700;
+  font-size: 11px;
+  line-height: 1;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.flenq-mark::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 40%;
+  height: 100%;
+  background: linear-gradient(
+    100deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 100%
+  );
+  animation: flenqSweep 1.6s ease-in-out infinite;
+}
+.flenq-orbit {
+  position: relative;
+  width: 13px;
+  height: 13px;
+}
+.flenq-orbit::before,
+.flenq-orbit::after {
+  content: "";
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #0f62fe;
+}
+.flenq-orbit::before {
+  top: 0;
+  left: 50%;
+  margin-left: -2.5px;
+  animation: flenqOrbit 1.4s linear infinite;
+}
+.flenq-orbit::after {
+  top: 0;
+  left: 50%;
+  margin-left: -2.5px;
+  animation: flenqOrbit 1.4s linear infinite reverse;
+  background: #0043ce;
 }

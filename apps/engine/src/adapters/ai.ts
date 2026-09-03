@@ -106,10 +106,19 @@ export function workersAiAdapter(
         ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
         ...(signal ? { signal } : {}),
       });
-      const iter = stream as unknown as AsyncIterable<{ response?: string; text?: string }>;
+      const iter = stream as unknown as AsyncIterable<{ response?: string; text?: string; reasoning?: string }>;
+      let lastReasoningLen = 0;
       for await (const chunk of iter) {
         const delta = chunk?.response ?? chunk?.text ?? "";
         if (delta) yield { delta, text: delta };
+        // Reasoning models stream chain-of-thought in a separate `reasoning`
+        // field. Yield it as its own delta so the UI can render it faded without
+        // leaking it into the final answer text.
+        const reasoning = typeof chunk?.reasoning === "string" ? chunk.reasoning : "";
+        if (reasoning && reasoning.length > lastReasoningLen) {
+          yield { reasoningDelta: reasoning.slice(lastReasoningLen), reasoning };
+          lastReasoningLen = reasoning.length;
+        }
       }
     },
   };

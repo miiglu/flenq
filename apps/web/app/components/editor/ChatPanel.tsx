@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, InlineNotification, TextInput, Tile } from "@carbon/react";
+import { Button, InlineNotification, Tile } from "@carbon/react";
 import { Send, Chat, Renew, Warning } from "@carbon/icons-react";
 import { currentUser } from "~/lib/auth";
+import { FormattedText } from "./FormattedText";
+
+export type ChatMedia = {
+  url: string;
+  key?: string;
+  contentType?: string;
+};
 
 export type ChatMessage = {
   id: string;
@@ -9,6 +16,7 @@ export type ChatMessage = {
   text: string;
   at: string;
   error?: string;
+  media?: ChatMedia[];
 };
 
 type Props = {
@@ -85,6 +93,9 @@ function roleOf(m: { role?: string; sender?: string }): "user" | "assistant" {
   return "assistant";
 }
 
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 15000;
+
 export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -93,8 +104,12 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
   const [connected, setConnected] = useState(false);
   const [thinking, setThinking] = useState<string | null>(null);
   const [live, setLive] = useState<{ id: string; text: string } | null>(null);
+  const [reasoning, setReasoning] = useState("");
+  const [reconnectKey, setReconnectKey] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const reconnectAttempt = useRef(0);
+  const reconnectTimer = useRef<number | null>(null);
 
   const scrollToBottom = useCallback(() => {
     const el = listRef.current;
@@ -104,10 +119,12 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, live, thinking, scrollToBottom]);
+  }, [messages, live, thinking, reasoning, scrollToBottom]);
 
-  // Connect WS for live history + push. Connects directly to the engine worker's /chat/:session
-  // (single hop to the ChatSession DO), since the API-proxied upgrade gets canceled.
+  // Connect (or reconnect) the WS for live history + push. Connects directly to
+  // the engine worker's /chat/:session. When the DO sleeps/hibernates the socket
+  // may close; we auto-reconnect with exponential backoff instead of staying
+  // stuck "offline" until the user reopens the panel.
   useEffect(() => {
     if (!sessionId || !hasWebChat) {
       setConnected(false);
@@ -117,115 +134,132 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     const url = chatWsUrl(sessionId);
 
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(url);
-      wsRef.current = ws;
-    } catch {
-      setConnected(false);
-      return;
-    }
-
-    ws.onopen = () => {
-      if (closed) return;
-      // eslint-disable-next-line no-console
-      console.log("[ChatPanel] ws open", { sessionId, url });
-      setConnected(true);
-      setSendError(null);
-    };
-    ws.onerror = (ev) => {
-      // eslint-disable-next-line no-console
-      console.error("[ChatPanel] ws error", { sessionId, url, ev });
-      setConnected(false);
-    };
-    ws.onclose = (ev) => {
-      // eslint-disable-next-line no-console
-      console.log("[ChatPanel] ws close", { sessionId, code: ev.code, reason: ev.reason });
-      if (!closed) setConnected(false);
-    };
-    ws.onmessage = (ev) => {
-      // eslint-disable-next-line no-console
-      console.log("[ChatPanel] ws message", String(ev.data).slice(0, 500));
+    const open = () => {
       try {
-        const raw = String(ev.data);
-        const data = JSON.parse(raw) as Record<string, unknown>;
-        const t = (data as { type?: string }).type;
-        if (t === "history") {
-          const hist = ((data as { messages?: unknown }).messages ?? []) as Array<{ text?: string; messageId?: string; ts?: number; timestamp?: string; sender?: string; role?: string }>;
-          if (hist.length) {
-            setMessages((prev) => {
-              // keep optimistic user bubbles, merge history messages (keeps role)
-              const byText = new Set(prev.map((m) => `${m.role}:${m.text}`));
-              const add = hist
-                .filter((m) => m.text && !byText.has(`${roleOf(m)}:${m.text}`))
-                .map((m, i) => ({
-                  id: `h-${m.messageId ?? i}-${m.ts ?? m.timestamp ?? i}`,
-                  role: roleOf(m),
-                  text: String(m.text),
-                  at: m.timestamp ?? (m.ts ? new Date(m.ts).toISOString() : new Date().toISOString()),
-                }));
-              return add.length ? [...prev, ...add] : prev;
-            });
+        ws = new WebSocket(url);
+        wsRef.current = ws;
+      } catch {
+        setConnected(false);
+        return;
+      }
+
+      ws.onopen = () => {
+        if (closed) return;
+        reconnectAttempt.current = 0;
+        setConnected(true);
+        setSendError(null);
+      };
+      ws.onerror = () => {
+        if (closed) return;
+        setConnected(false);
+      };
+      ws.onclose = () => {
+        if (closed) return;
+        setConnected(false);
+        // Schedule a reconnect with backoff (capped). The next render's effect
+        // run establishes a fresh socket and re-syncs history.
+        const attempt = reconnectAttempt.current;
+        const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempt, RECONNECT_MAX_MS);
+        reconnectAttempt.current = attempt + 1;
+        if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
+        reconnectTimer.current = window.setTimeout(() => {
+          if (!closed) setReconnectKey((k) => k + 1);
+        }, delay);
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const raw = String(ev.data);
+          const data = JSON.parse(raw) as Record<string, unknown>;
+          const t = (data as { type?: string }).type;
+          if (t === "history") {
+            const hist = ((data as { messages?: unknown }).messages ?? []) as Array<{ text?: string; messageId?: string; ts?: number; timestamp?: string; sender?: string; role?: string }>;
+            if (hist.length) {
+              setMessages((prev) => {
+                const byText = new Set(prev.map((m) => `${m.role}:${m.text}`));
+                const add = hist
+                  .filter((m) => m.text && !byText.has(`${roleOf(m)}:${m.text}`))
+                  .map((m, i) => ({
+                    id: `h-${m.messageId ?? i}-${m.ts ?? m.timestamp ?? i}`,
+                    role: roleOf(m),
+                    text: String(m.text),
+                    at: m.timestamp ?? (m.ts ? new Date(m.ts).toISOString() : new Date().toISOString()),
+                  }));
+                return add.length ? [...prev, ...add] : prev;
+              });
+            }
+            return;
           }
-          return;
-        }
-        // Progressive status events: flenqing (reasoning) / running a tool / complete.
-        if (t === "status") {
-          const status = String((data as { status?: unknown }).status ?? "");
-          if (status === "thinking") setThinking("Flenqing…");
-          else if (status === "tool") {
-            const name = String((data as { name?: unknown }).name ?? "tool");
-            setThinking(`Flenqing${name && name !== "tool" ? ` with ${name}` : ""}…`);
-          } else if (status === "complete") {
+          // Flenqing status: reasoning about a question / running a tool.
+          if (t === "status") {
+            const status = String((data as { status?: unknown }).status ?? "");
+            if (status === "thinking") setThinking("Flenqing…");
+            else if (status === "tool") {
+              const name = String((data as { name?: unknown }).name ?? "tool");
+              setThinking(`Flenqing${name && name !== "tool" ? ` with ${name}` : ""}…`);
+            } else if (status === "complete") {
+              setThinking(null);
+            }
+            return;
+          }
+          // Live reasoning (chain-of-thought): accumulate into a faded block
+          // pinned above the current answer bubble.
+          if (t === "reasoning") {
+            const delta = String((data as { delta?: unknown }).delta ?? "");
+            if (delta) setReasoning((prev) => prev + delta);
+            return;
+          }
+          // Live streaming answer deltas: append to the in-progress assistant bubble.
+          if (t === "stream") {
+            const delta = String((data as { delta?: unknown }).delta ?? "");
+            const id = String((data as { messageId?: unknown }).messageId ?? "live");
+            if (delta) {
+              setLive((prev) => ({ id: prev?.id ?? id, text: (prev?.text ?? "") + delta }));
+            }
+            return;
+          }
+          // DO broadcasts { type:"message", messageId, text, role, media, ts } for
+          // both assistant replies and user messages.
+          const text = (data as { text?: unknown }).text;
+          if (typeof text === "string" && text) {
+            const role = roleOf(data as { role?: string; sender?: string });
+            const ts = (data as { ts?: number; timestamp?: string }).ts;
+            const timestamp = (data as { timestamp?: string }).timestamp ?? (ts ? new Date(ts).toISOString() : new Date().toISOString());
+            const mid = String((data as { messageId?: string }).messageId ?? "");
+            const media = (data as { media?: ChatMedia[] }).media ?? [];
+            setMessages((prev) => {
+              if (prev.some((m) => m.role === role && m.text === text)) {
+                // Re-broadcast of a bubble we already rendered (e.g. optimistic user) —
+                // just make sure any media is attached.
+                return prev.map((m) => (m.role === role && m.text === text && media.length ? { ...m, media } : m));
+              }
+              return [...prev, { id: `m-${Date.now()}-${mid}`, role, text, at: timestamp, media: media.length ? media : undefined }];
+            });
+            setLive(null);
             setThinking(null);
           }
-          return;
+        } catch {
+          // ignore malformed
         }
-        // Live streaming deltas: append to the in-progress assistant bubble.
-        if (t === "stream") {
-          const delta = String((data as { delta?: unknown }).delta ?? "");
-          const id = String((data as { messageId?: unknown }).messageId ?? "live");
-          if (delta) {
-            setLive((prev) => ({ id: prev?.id ?? id, text: (prev?.text ?? "") + delta }));
-          }
-          return;
-        }
-        // DO broadcasts { type:"message", messageId, text, role, ts } for both
-        // assistant replies and user messages (persisted + re-broadcast on ingest).
-        const text = (data as { text?: unknown }).text;
-        if (typeof text === "string" && text) {
-          const role = roleOf(data as { role?: string; sender?: string });
-          const ts = (data as { ts?: number; timestamp?: string }).ts;
-          const timestamp = (data as { timestamp?: string }).timestamp ?? (ts ? new Date(ts).toISOString() : new Date().toISOString());
-          const mid = String((data as { messageId?: string }).messageId ?? "");
-          setMessages((prev) => {
-            // If this is a re-broadcast of the message we optimistically rendered
-            // (same role+text), leave the optimistic bubble as-is.
-            if (prev.some((m) => m.role === role && m.text === text)) return prev;
-            return [...prev, { id: `m-${Date.now()}-${mid}`, role, text, at: timestamp }];
-          });
-          setLive(null);
-          setThinking(null);
-        }
-      } catch {
-        // ignore malformed
-      }
+      };
     };
-
+    open();
 
     return () => {
       closed = true;
       wsRef.current = null;
+      if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
       try {
         ws?.close();
       } catch {}
     };
-  }, [sessionId, hasWebChat]);
+  }, [sessionId, hasWebChat, reconnectKey]);
 
   const send = useCallback(async () => {
     const text = input.trim();
     if (!text || !sessionId) return;
     setSending(true);
     setSendError(null);
+    setReasoning("");
     const optimistic: ChatMessage = {
       id: `opt-${Date.now()}`,
       role: "user",
@@ -237,22 +271,18 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
 
     // eslint-disable-next-line no-console
     console.log("[ChatPanel] send try", { sessionId, text: text.slice(0, 80), wsOpen: wsRef.current?.readyState === WebSocket.OPEN });
-    // Prefer WS if open
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         ws.send(JSON.stringify({ text }));
-        // eslint-disable-next-line no-console
-        console.log("[ChatPanel] send via ws", { sessionId });
         setSending(false);
         return;
       } catch (e) {
-        // eslint-disable-next-line no-console
         console.error("[ChatPanel] ws send failed, fallback http", e);
       }
     }
 
-    // Fallback HTTP POST /chat/<session> → API proxies to engine DO → INBOUND_QUEUE
+    // Fallback HTTP POST /chat/<session> → API proxies to engine DO → INBOUND_QUEUE.
     const base = chatBase();
     const url = base ? `${base}/chat/${encodeURIComponent(sessionId)}` : `/chat/${encodeURIComponent(sessionId)}`;
     // eslint-disable-next-line no-console
@@ -282,12 +312,18 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setSendError(msg);
-      // mark optimistic as error
       setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? { ...m, error: msg } : m)));
     } finally {
       setSending(false);
     }
   }, [input, sessionId]);
+
+  const clearChat = useCallback(() => {
+    setMessages([]);
+    setLive(null);
+    setThinking(null);
+    setReasoning("");
+  }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -331,6 +367,8 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     );
   }
 
+  const reasoningVisible = reasoning.length > 0;
+
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "var(--cds-layer-01)", overflow: "hidden" }}>
       {/* Header */}
@@ -356,14 +394,14 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
               background: connected ? "var(--cds-support-success)" : "var(--cds-support-warning)",
               display: "inline-block",
             }}
-            title={connected ? "Connected" : "Offline — will send via HTTP"}
+            title={connected ? "Connected" : "Reconnecting… — will send via HTTP"}
           />
           <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {sessionId.slice(0, 8)} {instanceId ? `· ${instanceId.slice(0, 8)}` : ""}
           </span>
         </div>
         <div style={{ display: "flex", gap: "0.25rem" }}>
-          <Button kind="ghost" size="sm" hasIconOnly iconDescription="Clear" renderIcon={Renew} onClick={() => setMessages([])} tooltipPosition="bottom" />
+          <Button kind="ghost" size="sm" hasIconOnly iconDescription="Clear" renderIcon={Renew} onClick={clearChat} tooltipPosition="bottom" />
         </div>
       </div>
 
@@ -387,62 +425,41 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
       {/* Messages */}
       <div
         ref={listRef}
-        style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0.75rem", display: "flex", flexDirection: "column", gap: "0.5rem", background: "var(--cds-layer-01)" }}
+        style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "1rem 0.75rem", display: "flex", flexDirection: "column", gap: "0.6rem", background: "var(--cds-layer-01)" }}
       >
-        {messages.length === 0 && !live && !thinking ? (
+        {messages.length === 0 && !live && !thinking && !reasoningVisible ? (
           <Tile style={{ padding: "0.75rem", background: "var(--cds-layer-02)" }}>
             <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)", margin: 0 }}>No messages yet. Say hello — it will flow through <code>chat_input (web-chat)</code> → agent → <code>chat_output</code>.</p>
           </Tile>
         ) : (
           <>
             {messages.map((m) => (
-              <div
-                key={m.id}
-                style={{
-                  alignSelf: m.role === "user" ? "flex-end" : "flex-start",
-                  maxWidth: "82%",
-                  background: m.role === "user" ? "var(--cds-interactive)" : "var(--cds-layer-02)",
-                  color: m.role === "user" ? "var(--cds-text-on-color)" : "var(--cds-text-primary)",
-                  border: `1px solid ${m.role === "user" ? "transparent" : "var(--cds-border-subtle-01)"}`,
-                  borderRadius: 12,
-                  padding: "0.5rem 0.75rem",
-                  fontSize: "0.875rem",
-                  lineHeight: 1.4,
-                  wordBreak: "break-word",
-                  whiteSpace: "pre-wrap",
-                }}
-              >
-                <div>{m.text}</div>
-                <div style={{ display: "flex", gap: "0.35rem", alignItems: "center", marginTop: "0.25rem", opacity: 0.75 }}>
-                  <span style={{ fontSize: "0.68rem" }}>{formatTime(m.at)}</span>
-                  {m.error && (
-                    <>
-                      <Warning size={12} />
-                      <span style={{ fontSize: "0.68rem" }}>{m.error}</span>
-                    </>
-                  )}
-                </div>
-              </div>
+              <MessageBubble key={m.id} message={m} />
             ))}
+            {reasoningVisible && (
+              <div
+                key="reasoning"
+                style={{ alignSelf: "flex-start", maxWidth: "92%", fontSize: "0.82rem", color: "var(--cds-text-helper)", lineHeight: 1.4, whiteSpace: "pre-wrap", opacity: 0.85, fontStyle: "italic" }}
+              >
+                {reasoning}
+              </div>
+            )}
             {live && (
               <div
                 key="live"
-                style={{ alignSelf: "flex-start", maxWidth: "82%", background: "var(--cds-layer-02)", color: "var(--cds-text-primary)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 12, padding: "0.5rem 0.75rem", fontSize: "0.875rem", lineHeight: 1.4, wordBreak: "break-word", whiteSpace: "pre-wrap" }}
+                style={{ alignSelf: "flex-start", maxWidth: "92%", color: "var(--cds-text-primary)", fontSize: "0.875rem", lineHeight: 1.5, wordBreak: "break-word", whiteSpace: "pre-wrap" }}
               >
-                <div>{live.text}</div>
-                <span className="flenq-caret" style={{ display: "inline-block", width: "0.5rem", height: "1rem", background: "currentColor", animation: "flenqBlink 0.9s step-end infinite", opacity: 0.7 }} />
+                <FormattedText text={live.text} />
+                <span className="flenq-caret" style={{ display: "inline-block", width: "0.5rem", height: "1rem", background: "currentColor", animation: "flenqBlink 0.9s step-end infinite", opacity: 0.7, verticalAlign: "text-bottom", marginLeft: 1 }} />
               </div>
             )}
             {thinking && (
               <div
                 key="thinking"
-                style={{ alignSelf: "flex-start", display: "flex", alignItems: "center", gap: "0.5rem", maxWidth: "82%", background: "var(--cds-layer-02)", color: "var(--cds-text-secondary)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 12, padding: "0.5rem 0.75rem", fontSize: "0.875rem" }}
+                style={{ alignSelf: "flex-start", display: "flex", alignItems: "center", gap: "0.6rem", color: "var(--cds-text-secondary)", fontSize: "0.875rem", padding: "0.1rem 0" }}
               >
-                <span className="flenq-dots" style={{ display: "inline-flex", gap: "0.2rem", alignItems: "center", height: "1rem" }}>
-                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block", animation: "flenqWave 1s ease-in-out infinite" }} />
-                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block", animation: "flenqWave 1s ease-in-out 0.2s infinite" }} />
-                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block", animation: "flenqWave 1s ease-in-out 0.4s infinite" }} />
-                </span>
+                <span className="flenq-orbit" style={{ display: "inline-block" }} />
+                <span className="flenq-mark">F</span>
                 <span>{thinking}</span>
               </div>
             )}
@@ -450,47 +467,171 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
         )}
       </div>
 
-      {/* Composer */}
+      {/* Composer — rounded chat-pill input + circular carbon-blue send button */}
       <div
         style={{
           display: "flex",
+          alignItems: "center",
           gap: "0.5rem",
-          padding: "0.5rem 0.75rem",
+          padding: "0.6rem 0.75rem",
           borderTop: "1px solid var(--cds-border-subtle-01)",
           background: "var(--cds-layer-01)",
-          alignItems: "flex-end",
           flexShrink: 0,
         }}
       >
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <TextInput
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: "flex",
+            alignItems: "center",
+            borderRadius: 999,
+            border: `1px solid ${input.trim() ? "var(--cds-border-interactive)" : "var(--cds-border-subtle-01)"}`,
+            background: "var(--cds-field-01)",
+            padding: "0.15rem 0.35rem 0.15rem 0.9rem",
+            transition: "border-color 0.15s ease",
+          }}
+        >
+          <input
             id="chat-composer"
-            labelText=""
-            hideLabel
-            placeholder={connected ? "Message…" : "Message (HTTP)…"}
+            type="text"
             value={input}
             onChange={(e) => setInput((e.target as HTMLInputElement).value)}
             onKeyDown={onKeyDown}
             disabled={sending}
-            size="sm"
+            placeholder={connected ? "Message…" : "Reconnecting… Message will send via HTTP"}
+            style={{
+              flex: 1,
+              border: "none",
+              outline: "none",
+              background: "transparent",
+              color: "var(--cds-text-primary)",
+              fontSize: "0.875rem",
+              padding: "0.5rem 0",
+              boxSizing: "border-box",
+              minWidth: 0,
+            }}
           />
+          {/* Circular send button — appears once there is text to send */}
+          <span
+            style={{
+              display: "inline-flex",
+              width: 34,
+              height: 34,
+              flexShrink: 0,
+              borderRadius: "50%",
+              alignItems: "center",
+              justifyContent: "center",
+              background: input.trim() ? "#0f62fe" : "var(--cds-layer-02)",
+              color: input.trim() ? "var(--cds-text-on-color)" : "var(--cds-text-disabled)",
+              cursor: input.trim() && !sending ? "pointer" : "default",
+              border: "none",
+              opacity: input.trim() ? 1 : 0,
+              transform: input.trim() ? "scale(1)" : "scale(0.6)",
+              transition: "opacity 0.18s ease, transform 0.18s ease, background 0.15s ease",
+              boxShadow: input.trim() ? "0 1px 4px rgba(0,0,0,0.25)" : "none",
+            }}
+            role="button"
+            tabIndex={input.trim() ? 0 : -1}
+            aria-label="Send"
+            title="Send"
+            onClick={() => {
+              if (input.trim() && !sending) void send();
+            }}
+            onKeyDown={(e) => {
+              if ((e.key === "Enter" || e.key === " ") && input.trim() && !sending) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          >
+            <Send size={16} style={{ pointerEvents: "none" }} />
+          </span>
         </div>
-        <Button
-          kind="primary"
-          size="sm"
-          renderIcon={Send}
-          iconDescription="Send"
-          hasIconOnly={!input.trim()}
-          onClick={() => void send()}
-          disabled={!input.trim() || sending}
-          tooltipPosition="top"
-        >
-          {input.trim() ? "Send" : ""}
-        </Button>
       </div>
       <div style={{ fontSize: "0.68rem", color: "var(--cds-text-helper)", padding: "0 0.75rem 0.5rem" }}>
-        {connected ? "Live" : "Offline"} · Session {sessionId.slice(0, 8)} · Enter to send
+        {connected ? "Live" : "Reconnecting"} · Session {sessionId.slice(0, 8)} · Enter to send
       </div>
+    </div>
+  );
+}
+
+function MessageBubble({ message }: { message: ChatMessage }) {
+  const isUser = message.role === "user";
+  const hasMedia = !!message.media?.length;
+
+  return (
+    <div
+      style={{
+        alignSelf: isUser ? "flex-end" : "flex-start",
+        maxWidth: "92%",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: isUser ? "flex-end" : "flex-start",
+      }}
+    >
+      {/* Media attachments render as cards (structured results). */}
+      {hasMedia && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", width: "100%", marginBottom: "0.25rem" }}>
+          {message.media!.map((m, i) => (
+            <MediaCard key={`${m.url}-${i}`} media={m} />
+          ))}
+        </div>
+      )}
+      {message.text && (
+        <div
+          style={
+            isUser
+              ? {
+                  background: "#0f62fe",
+                  color: "var(--cds-text-on-color)",
+                  borderRadius: 12,
+                  padding: "0.5rem 0.75rem",
+                  fontSize: "0.875rem",
+                  lineHeight: 1.4,
+                  wordBreak: "break-word",
+                  whiteSpace: "pre-wrap",
+                }
+              : // Assistant blends into the chat background — no card treatment.
+                {
+                  color: "var(--cds-text-primary)",
+                  fontSize: "0.875rem",
+                  lineHeight: 1.5,
+                  wordBreak: "break-word",
+                  whiteSpace: "pre-wrap",
+                }
+          }
+        >
+          {isUser ? message.text : <FormattedText text={message.text} />}
+        </div>
+      )}
+      <div style={{ display: "flex", gap: "0.35rem", alignItems: "center", marginTop: "0.15rem", opacity: 0.6 }}>
+        <span style={{ fontSize: "0.68rem" }}>{formatTime(message.at)}</span>
+        {message.error && (
+          <>
+            <Warning size={12} />
+            <span style={{ fontSize: "0.68rem" }}>{message.error}</span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MediaCard({ media }: { media: ChatMedia }) {
+  const isImage = media.contentType?.startsWith("image/") ?? /\.(png|jpe?g|gif|webp|svg)$/i.test(media.url);
+  if (isImage) {
+    return (
+      <div style={{ maxWidth: 240, borderRadius: 10, overflow: "hidden", border: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)" }}>
+        <img src={media.url} alt="attachment" style={{ display: "block", width: "100%", maxHeight: 240, objectFit: "cover" }} />
+      </div>
+    );
+  }
+  return (
+    <div style={{ maxWidth: 240, display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.4rem 0.6rem", borderRadius: 8, border: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)" }}>
+      <span style={{ fontSize: "0.75rem", color: "var(--cds-text-primary)", wordBreak: "break-all" }}>
+        {media.key ?? media.url}
+      </span>
     </div>
   );
 }

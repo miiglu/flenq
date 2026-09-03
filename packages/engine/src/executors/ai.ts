@@ -70,6 +70,8 @@ export interface AiAdapter {
    * Optional stream the full completion as deltas. When present, the agent
    * executor can emit progressive text (and a "thinking" status) to the user
    * channel while producing the final answer. Falls back to `generate` when absent.
+   * `reasoning`/`reasoningDelta` carry chain-of-thought so the UI can render it
+   * faded before the final answer (reasoning-capable Workers AI models only).
    */
   generateStream?(params: {
     provider: string;
@@ -77,7 +79,7 @@ export interface AiAdapter {
     prompt: string;
     temperature?: number;
     signal?: AbortSignal;
-  }): AsyncIterable<{ delta?: string; text?: string }>;
+  }): AsyncIterable<{ delta?: string; text?: string; reasoning?: string; reasoningDelta?: string }>;
 }
 
 /**

@@ -178,6 +178,7 @@ export const agentExecutor = (
       const sessionTurns: MemoryTurn[] = [{ role: "user", content: userPrompt }];
 
       let finalText = "";
+      let reasoningBuf = "";
       const emit = input.emit;
       // Streaming is enabled by default but can be turned off via the run-level
       // `streaming` global (derived from chat_output's "Stream response" config).
@@ -205,6 +206,17 @@ export const agentExecutor = (
                   acc += delta;
                   got = true;
                   emit?.({ type: "stream", delta });
+                }
+                // Reasoning (chain-of-thought) streams in a separate field —
+                // surface it faded so the user sees the model's working, but keep
+                // it out of the persisted/delivered answer text.
+                if (chunk.reasoningDelta) {
+                  reasoningBuf += chunk.reasoningDelta;
+                  emit?.({ type: "reasoning", delta: chunk.reasoningDelta });
+                } else if (chunk.reasoning && chunk.reasoning.length > reasoningBuf.length) {
+                  const rdelta = chunk.reasoning.slice(reasoningBuf.length);
+                  reasoningBuf += rdelta;
+                  emit?.({ type: "reasoning", delta: rdelta });
                 }
               }
             } catch {
