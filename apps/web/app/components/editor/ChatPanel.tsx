@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, InlineNotification, Tile } from "@carbon/react";
+import { Button, InlineLoading, InlineNotification, Tile } from "@carbon/react";
 import { Send, Chat, Renew, Warning, Copy, Checkmark, Share } from "@carbon/icons-react";
 import { currentUser } from "~/lib/auth";
 import { FormattedText } from "./FormattedText";
+import { startHeartbeat } from "./heartbeat";
 
 export type ChatMedia = {
   url: string;
@@ -17,6 +18,21 @@ export type ChatMessage = {
   at: string;
   error?: string;
   media?: ChatMedia[];
+};
+
+export type ToolCard = {
+  id: string;
+  name: string;
+  args?: Record<string, unknown>;
+  status: "running" | "ok" | "error";
+  summary?: string;
+  error?: string;
+};
+
+export type HandoffState = {
+  instructions?: string;
+  decided?: "approve" | "deny";
+  completing?: boolean;
 };
 
 type Props = {
@@ -85,6 +101,84 @@ function formatTime(iso: string): string {
   }
 }
 
+function humanize(name: string): string {
+  const known: Record<string, string> = {
+    browser: "Browser",
+    http_request: "HTTP request",
+    web_search: "Web search",
+    data_store: "Data store",
+  };
+  if (known[name]) return known[name];
+  return name.replace(/[_-]+/g, " ").replace(/\S+/g, (w) => w.charAt(0).toUpperCase() + w.slice(1));
+}
+
+function ToolCardView({ card }: { card: ToolCard }) {
+  const [expanded, setExpanded] = useState(false);
+  const action = typeof card.args?.action === "string" ? card.args.action : "";
+  const label = `${humanize(card.name)}${action ? ` · ${humanize(action)}` : ""}`;
+  const ok = card.status === "ok";
+  const err = card.status === "error";
+  return (
+    <div style={{ alignSelf: "flex-start", maxWidth: "92%", minWidth: 0, display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "0.5rem",
+          padding: "0.35rem 0.6rem",
+          borderRadius: 8,
+          background: "var(--cds-layer-02)",
+          border: `1px solid ${err ? "var(--cds-border-subtle-01)" : "var(--cds-border-subtle-01)"}`,
+          fontSize: "0.8rem",
+          cursor: card.args && Object.keys(card.args).length ? "pointer" : "default",
+        }}
+        onClick={() => card.args && setExpanded((v) => !v)}
+        title={card.args && Object.keys(card.args).length ? "Click to toggle call arguments" : undefined}
+      >
+        {err ? (
+          <Warning size={14} style={{ flexShrink: 0 }} />
+        ) : ok ? (
+          <Checkmark size={14} color="var(--cds-support-success)" style={{ flexShrink: 0 }} />
+        ) : (
+          <InlineLoading status="active" />
+        )}
+        <span style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{label}</span>
+        <span
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            color: err ? "var(--cds-text-error)" : "var(--cds-text-secondary)",
+            fontSize: "0.75rem",
+          }}
+        >
+          {err ? card.error ?? "Failed" : ok ? card.summary ?? "Done" : card.summary ?? "Running…"}
+        </span>
+      </div>
+      {expanded && card.args && (
+        <pre
+          style={{
+            margin: 0,
+            padding: "0.5rem 0.6rem",
+            borderRadius: 8,
+            background: "var(--cds-layer-01)",
+            border: "1px solid var(--cds-border-subtle-01)",
+            fontSize: "0.7rem",
+            lineHeight: 1.5,
+            overflowX: "auto",
+            maxWidth: "100%",
+            color: "var(--cds-text-secondary)",
+          }}
+        >
+          {JSON.stringify(card.args, null, 2)}
+        </pre>
+      )}
+    </div>
+  );
+}
+
 // Resolve the bubble role from a history/broadcast entry. History items carry an
 // explicit `role`; older broadcasts lack it and fall back to `sender`.
 function roleOf(m: { role?: string; sender?: string }): "user" | "assistant" {
@@ -105,11 +199,14 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
   const [thinking, setThinking] = useState<string | null>(null);
   const [live, setLive] = useState<{ id: string; text: string } | null>(null);
   const [reasoning, setReasoning] = useState("");
+  const [tools, setTools] = useState<ToolCard[]>([]);
+  const [handoff, setHandoff] = useState<HandoffState | null>(null);
   const [reconnectKey, setReconnectKey] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectAttempt = useRef(0);
   const reconnectTimer = useRef<number | null>(null);
+  const heartbeatStop = useRef<(() => void) | null>(null);
 
   const scrollToBottom = useCallback(() => {
     const el = listRef.current;
@@ -148,6 +245,8 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
         reconnectAttempt.current = 0;
         setConnected(true);
         setSendError(null);
+        heartbeatStop.current?.();
+        heartbeatStop.current = startHeartbeat(ws);
       };
       ws.onerror = () => {
         if (closed) return;
@@ -156,6 +255,8 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
       ws.onclose = () => {
         if (closed) return;
         setConnected(false);
+        heartbeatStop.current?.();
+        heartbeatStop.current = null;
         // Schedule a reconnect with backoff (capped). The next render's effect
         // run establishes a fresh socket and re-syncs history.
         const attempt = reconnectAttempt.current;
@@ -189,16 +290,49 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
             }
             return;
           }
-          // Flenqing status: reasoning about a question / running a tool.
+          // Human-in-the-loop handoff: chat-side Approve/Deny card mirror.
+          if (t === "handoff") {
+            const status = String((data as { status?: unknown }).status ?? "");
+            if (status === "started") {
+              setHandoff({ instructions: String((data as { instructions?: unknown }).instructions ?? "") || undefined });
+            } else if (status === "decided") {
+              const action = (data as { action?: unknown }).action === "deny" ? "deny" : "approve";
+              setHandoff((prev) => (prev ? { ...prev, decided: action } : { decided: action }));
+            } else if (status === "complete") {
+              setHandoff((prev) =>
+                prev ? { ...prev, decided: (data as { success?: unknown }).success === false ? "deny" : "approve", completing: true } : prev,
+              );
+            }
+            return;
+          }
+          // Flenqing status: reasoning about a question.
           if (t === "status") {
             const status = String((data as { status?: unknown }).status ?? "");
             if (status === "thinking") setThinking("Flenqing…");
-            else if (status === "tool") {
-              const name = String((data as { name?: unknown }).name ?? "tool");
-              setThinking(`Flenqing${name && name !== "tool" ? ` with ${name}` : ""}…`);
-            } else if (status === "complete") {
+            else if (status === "complete" || status === "truncated") {
               setThinking(null);
             }
+            return;
+          }
+          // Tool-card events from the agent executor: `running` then `ok`/`error`.
+          if (t === "tool") {
+            const id = String((data as { id?: unknown }).id ?? "");
+            const name = String((data as { name?: unknown }).name ?? "tool");
+            const status = String((data as { status?: unknown }).status ?? "running");
+            if (!id) return;
+            setTools((prev) => {
+              const existing = prev.some((c) => c.id === id);
+              const card: ToolCard = {
+                id,
+                name,
+                args: (data as { args?: Record<string, unknown> }).args,
+                status: status === "error" ? "error" : status === "ok" ? "ok" : "running",
+                summary: String((data as { summary?: unknown }).summary ?? "") || undefined,
+                error: String((data as { error?: unknown }).error ?? "") || undefined,
+              };
+              if (existing) return prev.map((c) => (c.id === id ? card : c));
+              return [...prev, card];
+            });
             return;
           }
           // Live reasoning (chain-of-thought): accumulate into a faded block
@@ -247,6 +381,8 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     return () => {
       closed = true;
       wsRef.current = null;
+      heartbeatStop.current?.();
+      heartbeatStop.current = null;
       if (reconnectTimer.current) window.clearTimeout(reconnectTimer.current);
       try {
         ws?.close();
@@ -260,6 +396,8 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     setSending(true);
     setSendError(null);
     setReasoning("");
+    setTools([]);
+    setHandoff(null);
     const optimistic: ChatMessage = {
       id: `opt-${Date.now()}`,
       role: "user",
@@ -318,11 +456,20 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     }
   }, [input, sessionId]);
 
+  const sendHandoffDecision = (action: "approve" | "deny") => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ kind: "handoff", action }));
+    setHandoff((prev) => ({ ...(prev ?? {}), decided: action, completing: true }));
+  };
+
   const clearChat = useCallback(() => {
     setMessages([]);
     setLive(null);
     setThinking(null);
     setReasoning("");
+    setTools([]);
+    setHandoff(null);
   }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -427,7 +574,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
         ref={listRef}
         style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "1rem 0.75rem", display: "flex", flexDirection: "column", gap: "0.6rem", background: "var(--cds-layer-01)" }}
       >
-        {messages.length === 0 && !live && !thinking && !reasoningVisible ? (
+        {messages.length === 0 && !live && !thinking && !reasoningVisible && tools.length === 0 && !handoff ? (
           <Tile style={{ padding: "0.75rem", background: "var(--cds-layer-02)" }}>
             <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)", margin: 0 }}>No messages yet. Say hello — it will flow through <code>chat_input (web-chat)</code> → agent → <code>chat_output</code>.</p>
           </Tile>
@@ -442,6 +589,52 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
                 style={{ alignSelf: "flex-start", maxWidth: "92%", fontSize: "0.82rem", color: "var(--cds-text-helper)", lineHeight: 1.4, whiteSpace: "pre-wrap", opacity: 0.85, fontStyle: "italic" }}
               >
                 {reasoning}
+              </div>
+            )}
+            {tools.map((t) => (
+              <ToolCardView key={t.id} card={t} />
+            ))}
+            {handoff && (
+              <div
+                style={{
+                  alignSelf: "flex-start",
+                  maxWidth: "92%",
+                  minWidth: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.5rem",
+                  padding: "0.6rem 0.75rem",
+                  borderRadius: 8,
+                  background: "var(--cds-layer-02)",
+                  border: "1px solid var(--cds-border-subtle-01)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                  <InlineLoading status={handoff.decided ? "finished" : "active"} />
+                  <span style={{ fontWeight: 600, fontSize: "0.8rem" }}>Human review needed</span>
+                </div>
+                {handoff.instructions && (
+                  <div style={{ fontSize: "0.78rem", color: "var(--cds-text-secondary)", lineHeight: 1.45, wordBreak: "break-word" }}>
+                    {handoff.instructions}
+                  </div>
+                )}
+                <div style={{ fontSize: "0.72rem", color: "var(--cds-text-helper)", lineHeight: 1.4 }}>
+                  Review this step in the live browser, or decide here.
+                </div>
+                {!handoff.decided ? (
+                  <div style={{ display: "flex", gap: "0.5rem" }}>
+                    <Button size="sm" kind="primary" onClick={() => sendHandoffDecision("approve")}>
+                      Approve
+                    </Button>
+                    <Button size="sm" kind="danger--ghost" onClick={() => sendHandoffDecision("deny")}>
+                      Deny
+                    </Button>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: "0.75rem", fontWeight: 600, color: handoff.decided === "approve" ? "var(--cds-support-success)" : "var(--cds-text-error)" }}>
+                    {handoff.decided === "approve" ? "Approved — resuming…" : "Denied — stopping this step…"}
+                  </div>
+                )}
               </div>
             )}
             {live && (

@@ -30,7 +30,6 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     switch: switchExecutor,
     wait_for_inbound: waitForInboundExecutor,
     http_request: httpExecutor,
-
     ai: aiExecutor(adapters.ai),
     browser: browserExecutor(adapters.browser),
     data_store: dataExecutor(adapters.data),

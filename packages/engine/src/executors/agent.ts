@@ -1,10 +1,11 @@
 import type { Executor, ExecutorInput, NodeOutput } from "../types";
 import { runExecutor, field } from "./util";
 import type { AiAdapter } from "./ai";
-import { contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS } from "./ai";
+import { contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, resolveMaxOutputTokens } from "./ai";
 import type { MemoryStore, MemoryTurn } from "../memory";
 import { resolveMemoryScope } from "../memory";
 import type { FunctionToolParam } from "@flenq/shared";
+import { getBlockType } from "@flenq/shared";
 
 interface ToolDef {
   kind: "block" | "callable";
@@ -33,6 +34,44 @@ function parseSchema(raw: unknown): FunctionToolParam[] {
   return out;
 }
 
+/** Property names the model should never be told to author (runtime/IO plumbing). */
+const TOOL_PROP_DENYLIST = new Set(["retryCount", "retryDelay", "retryBackoff", "declaredOutputs"]);
+/** Property shape → function-param type the ReAct model passes as JSON args. */
+const TOOL_PROP_TYPE: Record<string, FunctionToolParam["type"]> = {
+  string: "string",
+  options: "string",
+  code: "string",
+  datetime: "string",
+  number: "number",
+  boolean: "boolean",
+};
+
+/**
+ * Derive a function-param schema for a built-in block tool from its catalog
+ * declaration (properties), so `describeTools` tells the model which
+ * arguments a block like `browser` accepts (url, action, prompt, selector, …)
+ * instead of a bare `- browser`. The model then emits well-formed `TOOL:` JSON.
+ */
+function blockToolSchema(type: string): FunctionToolParam[] {
+  const block = getBlockType(type);
+  if (!block) return [];
+  const out: FunctionToolParam[] = [];
+  for (const p of block.properties) {
+    if (TOOL_PROP_DENYLIST.has(p.name)) continue;
+    const t = TOOL_PROP_TYPE[p.type];
+    if (!t) continue;
+    const base = p.description ?? p.displayName;
+    // Options are typed as opaque strings to the model, so the allowed values
+    // must ride in the description or the model invents its own (e.g. a
+    // browser action that was never wired). Surface them explicitly.
+    const allowed =
+      p.type === "options" && p.options && p.options.length ? p.options.map((o) => o.value).join(", ") : "";
+    const desc = allowed ? `${base} — one of: ${allowed}` : base;
+    out.push({ name: p.name, type: t, ...(desc ? { description: desc } : {}) });
+  }
+  return out;
+}
+
 /**
  * Normalizes the tools collection into a name → definition map. A tool is either
  * a built-in block type (string or `{blockType/type/value}`) or a user **callable
@@ -51,7 +90,7 @@ function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef
   const map: Record<string, ToolDef> = {};
   for (const item of raw) {
     if (typeof item === "string") {
-      map[item] = { kind: "block" };
+      map[item] = { kind: "block", schema: blockToolSchema(item) };
       continue;
     }
     if (item && typeof item === "object") {
@@ -69,7 +108,7 @@ function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef
         kind: subFlow ? "callable" : "block",
         ...(subFlow ? { subFlow } : {}),
         ...(label && label !== name ? { label } : {}),
-        schema: parseSchema(o.schema),
+        schema: subFlow ? parseSchema(o.schema) : blockToolSchema(name),
       };
     }
   }
@@ -94,13 +133,177 @@ export function describeTools(map: Record<string, ToolDef>): string {
   });
   return (
     `Available tools:\n${lines.join("\n")}\n` +
-    "To use one, reply exactly:\nTOOL: <name>\n<json args>\n" +
-    "For each tool, use exactly the listed parameter names and types."
+    "To use a tool, reply exactly:\nTOOL: <name>\n<json args>\n" +
+    "Protocol rules:\n" +
+    "- Emit exactly ONE tool call per message, in its own turn — never glue multiple TOOL: calls together.\n" +
+    "- Use exactly the listed parameter names and types, and only the listed values.\n" +
+    "- After a tool result is shown to you, keep going until you can answer."
   );
 }
 
-const TOOL_RE = /^TOOL:\s*([a-zA-Z0-9_-]+)\s*\n?([\s\S]*)$/i;
+const TOOL_NAME_RE = /TOOL:\s*([a-zA-Z0-9_-]+)/gi;
 const ANSWER_RE = /^ANSWER:\s*([\s\S]*)$/i;
+const PROTO_ANNOUNCE_RE = /^\s*(?:TOOL\s*:|ANSWER\s*:|<{2})/i;
+
+/**
+ * Normalize a single line to a bare marker word for CoT-preamble detection:
+ * strips angle brackets, trailing colons and leading/trailing whitespace, lowercases.
+ * `"thinking"`, `"Thinking:"`, `"<Think>"`, `"response"` and `"<Response>"` all
+ * collapse to their plain word.
+ */
+function markerWord(line: string): string {
+  return line.trim().toLowerCase().replace(/[<>]/g, "").replace(/:.*$/, "").trim();
+}
+
+/**
+ * Peel a leaked chain-of-thought preamble off the model's raw text. Reasoning
+ * models (DeepSeek-R1 distill et al.) that are called with a plain prompt — not
+ * a scaled chat message list — render their internal template INSIDE `response`:
+ *
+ *   thinking
+ *   <the model's internal CoT>
+ *   response
+ *   <the actual deliverable>
+ *
+ * Because that preamble sits at the very start of the reply, it also swallows
+ * the tool-call JSON: `PROTO_ANNOUNCE_RE` never matches (no `TOOL:`/`ANSWER:`
+ * prefix) so a `{url,action}` block is treated as prose and never executed —
+ * the model then re-announces the same JSON every turn (the "I'll open the
+ * browser... let me know if you'd like me to proceed" loop). Stripping the
+ * preamble up front fixes both the tool parsing and the answer cleanliness.
+ *
+ * Safe by construction: we only strip when the FIRST line is exactly a
+ * "thinking"-style marker AND a later line is a "response"-style marker. Any
+ * other reply is returned untouched.
+ */
+function stripReasoningPreamble(text: string): { answer: string; reasoning?: string } {
+  if (!text) return { answer: text };
+  const lines = text.trimStart().split("\n");
+  const first = markerWord(lines[0] ?? "");
+  if (first !== "think" && first !== "thinking") return { answer: text };
+  let respIdx = -1;
+  for (let k = 1; k < lines.length; k++) {
+    const w = markerWord(lines[k]);
+    if (w === "response" || w === "answer") {
+      respIdx = k;
+      break;
+    }
+  }
+  if (respIdx < 0) return { answer: text };
+  const reasoning = lines.slice(1, respIdx).join("\n").trim();
+  const answer = lines.slice(respIdx + 1).join("\n").trimStart();
+  return { reasoning, answer };
+}
+
+/**
+ * Recognize a call to an unknown tool when the model emitted a bare JSON object
+ * as the reply (no `TOOL:` prefix) — e.g. DeepSeek-R1's leaked preamble ends
+ * with `response\n{"url":..., "action":"goto", "live_view": true}`. We map the
+ * JSON back to a tool by strong signals first (action ⇒ browser, query ⇒
+ * web_search), then by the first tool whose declared schema covers every key —
+ * we never route a JSON whose keys a tool can't accept. Returns [] when the
+ * reply has no leading JSON object or doesn't map to a known tool.
+ */
+function extractBareJsonCalls(
+  text: string,
+  toolMap: Record<string, ToolDef>,
+): Array<{ name: string; args: Record<string, unknown>; raw: string }> {
+  const t = text.trimStart();
+  if (!t.startsWith("{")) return [];
+  const balanced = extractBalanced(t);
+  if (!balanced) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(balanced);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+  const args = parsed as Record<string, unknown>;
+  const keys = Object.keys(args);
+  if (!keys.length) return [];
+  let name: string | null = null;
+  if (keys.includes("action") && toolMap.browser) name = "browser";
+  else if (keys.includes("query") && toolMap.web_search) name = "web_search";
+  else if (keys.includes("method") && toolMap.http_request) name = "http_request";
+  if (!name) {
+    for (const [candidate, def] of Object.entries(toolMap)) {
+      if (def.kind === "callable" || !Array.isArray(def.schema) || !def.schema.length) continue;
+      if (def.schema.every((p) => keys.includes(p.name))) {
+        name = candidate;
+        break;
+      }
+    }
+  }
+  if (!name) return [];
+  return [{ name, args, raw: balanced }];
+}
+
+/**
+ * Split a model reply into its (possibly multiple, glued) `TOOL:` calls.
+ * We never trust the model to emit exactly one clean call: a weak model glues
+ * `}TOOL:` calls together, so instead of a greedy "rest of the string" regex we
+ * locate every `TOOL:<name>` and take, for each, its brace-balanced JSON object
+ * (or the remainder up to the next call). Each call runs in order.
+ */
+function extractToolCalls(text: string): Array<{ name: string; args: Record<string, unknown>; raw: string }> {
+  const anchors: Array<{ index: number; end: number; name: string }> = [];
+  const re = new RegExp(TOOL_NAME_RE.source, "gi");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    anchors.push({ index: m.index, end: re.lastIndex, name: m[1] });
+  }
+  const calls: Array<{ name: string; args: Record<string, unknown>; raw: string }> = [];
+  for (let i = 0; i < anchors.length; i++) {
+    const anchor = anchors[i];
+    const chunkEnd = i + 1 < anchors.length ? anchors[i + 1].index : text.length;
+    const chunk = text.slice(anchor.end, chunkEnd).trim();
+    let raw = chunk;
+    let args: Record<string, unknown> = {};
+    if (chunk.startsWith("{") || chunk.startsWith("[")) {
+      const balanced = extractBalanced(chunk);
+      raw = balanced;
+      try {
+        const parsed = JSON.parse(balanced);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+      } catch {
+        // Keep `{}`; the executor will validate required fields and error back.
+      }
+    }
+    calls.push({ name: anchor.name, args, raw });
+  }
+  return calls;
+}
+
+/** Brace-balanced slice from the first `{` to its matching `}`, honoring strings. */
+function extractBalanced(s: string): string {
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let start = -1;
+  for (let k = 0; k < s.length; k++) {
+    const c = s[k];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') {
+      inStr = true;
+      if (start < 0) start = k;
+      continue;
+    }
+    if (c === "{") {
+      depth++;
+      if (start < 0) start = k;
+    } else if (c === "}") {
+      depth--;
+      if (depth === 0) return s.slice(start, k + 1);
+    }
+  }
+  return start >= 0 ? s.slice(start) : "";
+}
 
 /**
  * Agent executor: a reason → tool → observe loop. Model-agnostic — it uses a
@@ -121,6 +324,10 @@ export const agentExecutor = (
       const memoryKey = resolveMemoryScope(field<string>(config, "memoryKey", "session"), input.globals);
       const maxSteps = Math.max(1, Math.min(10, field<number>(config, "maxSteps", 5)));
       const toolMap = resolveToolMap(config);
+      // Effective output budget: a per-node `maxOutputTokens` override (0/absent
+      // = model default) is clamped by the model's own maximum via the shared
+      // MODEL_MAX_OUTPUTS table, so the provider cap always wins.
+      const maxOutputTokens = resolveMaxOutputTokens(model, field<number>(config, "maxOutputTokens", 0));
 
       if (!adapter) {
         throw new Error("AI adapter not configured — the agent block needs the AI resource before it can reason");
@@ -156,7 +363,11 @@ export const agentExecutor = (
       // model's real in-context window; when it would overflow we drop the
       // OLDEST history turns until it fits. Large-context models get more
       // turns, small ones get fewer — never a hardcoded count.
-      const modelBudget = contextWindowFor(model) - OUTPUT_RESERVE_TOKENS;
+      // The intake budget is sized AFTER reserving the intended output
+      // (`maxOutputTokens`), so the trim and the request's `max_tokens` agree:
+      // output + input ≤ context − reserve. This is the same math the adapter
+      // enforces (budgetMaxTokens) — the two halves can't disagree.
+      const modelBudget = contextWindowFor(model) - OUTPUT_RESERVE_TOKENS - maxOutputTokens;
       const keepWithin = (turnsList: MemoryTurn[]): MemoryTurn[] => {
         const result: MemoryTurn[] = [];
         let used = estimateTokens(system);
@@ -180,15 +391,53 @@ export const agentExecutor = (
       let finalText = "";
       let reasoningBuf = "";
       let loggedReasoning = false;
-      const emit = input.emit;
-      // Streaming is enabled by default but can be turned off via the run-level
+      // True when the provider stream ended with finish=length (output cap hit).
+      // Prevents a mid-sentence reply from being silently committed as complete.
+      let truncated = false;
+const emit = input.emit;
+    // Protocol-echo suppression: the model's working text (e.g. `TOOL: browser\n{…}`)
+    // or leaked `<<agent>>` markers is ReAct protocol, never the answer. We buffer
+    // the step's opening so we can tell protocol from prose: if it announces
+    // protocol we drop the whole step from the user's streaming bubble (only the
+    // tool cards render); once it's clearly prose we flush live and stream on.
+    let pendingProto = "";
+    let liveMode = false;
+    let suppressed = false;
+    const flushStream = (delta: string): void => {
+      if (!streaming) return;
+      if (liveMode) {
+        emit?.({ type: "stream", delta });
+        return;
+      }
+      if (suppressed) return;
+      pendingProto += delta;
+      if (PROTO_ANNOUNCE_RE.test(pendingProto)) {
+        suppressed = true;
+        pendingProto = "";
+        return;
+      }
+      if (pendingProto.length >= 7 || pendingProto.includes("\n")) {
+        emit?.({ type: "stream", delta: pendingProto });
+        pendingProto = "";
+        liveMode = true;
+      }
+    };
+    // Streaming is enabled by default but can be turned off via the run-level
       // `streaming` global (derived from chat_output's "Stream response" config).
       const streaming = (input.globals?.streaming ?? true) !== false;
       for (let i = 0; i < maxSteps; i++) {
+        // Each step restarts the protocol-suppression state (a protocol step in
+        // one turn must not silence the answer prose in the next).
+        pendingProto = "";
+        liveMode = false;
+        suppressed = false;
         const conversation = [
           `<<system>>\n${system}`,
           ...keepWithin([...history, ...sessionTurns]).map((t) => `<<${t.role}>>\n${t.content}`),
         ].join("\n\n");
+
+        // eslint-disable-next-line no-console
+        console.log(`[agent] step=${i} promptChars=${conversation.length} promptTokens≈${estimateTokens(conversation)} histIn=${history.length} turnIn=${sessionTurns.length} budget=${contextWindowFor(model) - OUTPUT_RESERVE_TOKENS - maxOutputTokens}`);
 
         if (streaming) emit?.({ type: "status", status: "thinking" });
 
@@ -200,13 +449,19 @@ export const agentExecutor = (
           if (streaming && adapter.generateStream) {
             let acc = "";
             let got = false;
+            let streamError: Error | null = null;
             try {
-              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, signal: input.signal })) {
+              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, maxOutputTokens, signal: input.signal })) {
+                if (chunk.finish === "length") {
+                  truncated = true;
+                  // eslint-disable-next-line no-console
+                  console.log(`[agent] stream finish=length step=${i} → reply capped at model max, not committed as complete`);
+                }
                 const delta = chunk.delta ?? (chunk.text ? chunk.text.slice(acc.length) : "");
                 if (delta) {
                   acc += delta;
                   got = true;
-                  emit?.({ type: "stream", delta });
+                  flushStream(delta);
                 }
                 // Reasoning (chain-of-thought) streams in a separate field —
                 // surface it faded so the user sees the model's working, but keep
@@ -228,63 +483,116 @@ export const agentExecutor = (
                   emit?.({ type: "reasoning", delta: rdelta });
                 }
               }
-            } catch {
+            } catch (err) {
               // Streaming not supported (e.g. BYOK provider or gateway quirk) —
-              // ignore and fall through to a one-shot generate below.
+              // log the cause then fall through to a one-shot generate below.
+              // Remember the failure so we never silently commit a truncated prefix.
+              streamError = err instanceof Error ? err : new Error(String(err));
+              console.log(`[agent] streaming unavailable, falling back to one-shot. provider=${provider} model=${model} error=${streamError.message}`);
               got = false;
             }
             if (!got) {
-              const out = await adapter.generate({ provider, model, prompt: conversation, signal: input.signal });
+              // The stream produced nothing (either it errored, or it yielded no
+              // text). Fall back to a complete one-shot generate so the durable
+              // result is never a truncated/partial stream.
+              const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, signal: input.signal });
               if (out.text) {
-                if (streaming) emit?.({ type: "stream", delta: out.text });
+                flushStream(out.text);
                 return out.text;
               }
+              // Both streaming AND the one-shot fallback failed to produce text.
+              // Surface the original stream failure rather than committing a
+              // partial prefix (or empty) as a silent "success" — a green lie.
+              if (streamError) throw streamError;
+            }
+            // eslint-disable-next-line no-console
+            console.log(`[agent] stream done step=${i} accChars=${acc.length} accTokens≈${estimateTokens(acc)}`);
+            // Flush any short prose that never crossed the suppression threshold
+            // (e.g. terse answers shorter than the announce prefix).
+            if (pendingProto && !suppressed) {
+              emit?.({ type: "stream", delta: pendingProto });
+              pendingProto = "";
             }
             return acc;
           }
-          const out = await adapter.generate({ provider, model, prompt: conversation, signal: input.signal });
+          const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, signal: input.signal });
           const full = out.text;
-          if (streaming) emit?.({ type: "stream", delta: full });
+          // eslint-disable-next-line no-console
+          console.log(`[agent] one-shot done step=${i} outChars=${(full ?? "").length} outTokens≈${estimateTokens(full ?? "")}`);
+          if (streaming) flushStream(full);
           return full;
         }).then((t) => t.trim());
 
-        const toolMatch = text.match(TOOL_RE);
-        if (toolMatch && toolMatch[1] in toolMap) {
-          const name = toolMatch[1];
-          let args: Record<string, unknown> = {};
-          try {
-            args = JSON.parse(toolMatch[2] || "{}");
-          } catch {
-            args = {};
-          }
-          const def = toolMap[name];
-          if (streaming) emit?.({ type: "status", status: "tool", name });
+        // Reasoning-capable models sometimes leak their CoT template into the
+        // reply (`thinking\n…\nresponse\n…` — see `stripReasoningPreamble`). Parse
+        // and act on the REAL deliverable, and surface the peeled reasoning.
+        const { answer: replyBody, reasoning: peeledReasoning } = stripReasoningPreamble(text);
+        if (peeledReasoning && !loggedReasoning) {
+          loggedReasoning = true;
+          emit?.({ type: "reasoning", delta: peeledReasoning });
+        }
+        const calls = !/ANSWER\s*:/i.test(replyBody) && PROTO_ANNOUNCE_RE.test(replyBody.trimStart())
+          ? extractToolCalls(replyBody)
+          : !/ANSWER\s*:/i.test(replyBody)
+            ? extractBareJsonCalls(replyBody, toolMap)
+            : [];
+        if (calls.length) {
+          // Run every glued call in order and feed each result back as an
+          // observation, so the model advances in its own next turn. Unknown
+          // tools and thrown errors come back as explicit observations with the
+          // fix available (valid action values / tool names), instead of the
+          // executor silently falling through to another action.
           let result: unknown;
-          if (def.kind === "callable") {
-            // User callable function: run the saved sub-flow via `callFlow` and
-            // feed its outputs back as the tool observation.
-            if (!input.callFlow) {
-              result = { error: "callFlow unavailable for callable" };
+          for (let c = 0; c < calls.length; c++) {
+            const { name, args } = calls[c];
+            const def = toolMap[name];
+            const id = `${name}-${i}-${c}`;
+            if (!def) {
+              result = { error: `Unknown tool "${name}". Available tools: ${Object.keys(toolMap).join(", ")}` };
+              const errMsg = result && typeof result === "object" ? String((result as Record<string, unknown>).error ?? "") : "";
+              if (streaming) emit?.({ type: "tool", id, name, args, status: "error", error: errMsg.slice(0, 400) });
             } else {
-              const r = await input.callFlow({ id: def.subFlow, inputs: args });
-              result = r.all;
+              if (streaming) emit?.({ type: "tool", id, name, args, status: "running" });
+              try {
+                if (def.kind === "callable") {
+                  // User callable function: run the saved sub-flow via `callFlow`
+                  // and feed its outputs back as the tool observation.
+                  if (!input.callFlow) throw new Error("callFlow unavailable for callable");
+                  const r = await input.callFlow({ id: def.subFlow, inputs: args });
+                  result = r.all;
+                } else {
+                  result = input.toolRunner ? await input.toolRunner(name, args) : {};
+                }
+              } catch (err) {
+                result = { error: err instanceof Error ? err.message : String(err) };
+              }
+              const ok = !(result && typeof result === "object" && "error" in (result as Record<string, unknown>) && (result as Record<string, unknown>).error);
+              if (streaming) {
+                emit?.({
+                  type: "tool",
+                  id,
+                  name,
+                  args,
+                  status: ok ? "ok" : "error",
+                  summary: summarizeToolResult(result),
+                  ...(ok ? {} : { error: (result as Record<string, unknown>).error }),
+                });
+              }
             }
-          } else {
-            result = input.toolRunner ? await input.toolRunner(name, args) : {};
+            sessionTurns.push({ role: "assistant", content: calls.length === 1 ? calls[0].raw : replyBody });
+            sessionTurns.push({ role: "tool", content: `${name} result: ${JSON.stringify(result)}` });
           }
-          sessionTurns.push({ role: "assistant", content: text });
-          sessionTurns.push({ role: "tool", content: `${name} result: ${JSON.stringify(result)}` });
           continue;
         }
 
-        const answerMatch = text.match(ANSWER_RE);
+        const answerMatch = replyBody.trimStart().match(ANSWER_RE);
         // Prefer a clean `ANSWER:` block; otherwise strip leaked ReAct protocol
-        // (<<...>> markers, TOOL:/ANSWER: lines, trailing tool echoes) so internal
-        // reasoning never reaches the end user. Keeps even weak models from
-        // exposing the transcript.
-        finalText = answerMatch ? answerMatch[1].trim() : sanitizeFinal(text);
+        // (<<...>> markers, TOOL:/ANSWER: lines, trailing tool echoes, a leading
+        // {json} tool block) so internal reasoning/working never reaches the end
+        // user. Keeps even weak models from exposing the transcript.
+        finalText = answerMatch ? answerMatch[1].trim() : sanitizeFinal(replyBody);
         sessionTurns.push({ role: "assistant", content: finalText });
-        if (streaming) emit?.({ type: "status", status: "complete" });
+        if (streaming) emit?.({ type: "status", status: truncated ? "truncated" : "complete" });
         break;
       }
 
@@ -292,12 +600,38 @@ export const agentExecutor = (
         await memory.append(key, sessionTurns.filter((t) => t.role !== "tool"));
       }
 
-      if (streaming) emit?.({ type: "status", status: "complete" });
+      if (streaming) emit?.({ type: "status", status: truncated ? "truncated" : "complete" });
 
-      return { text: finalText, fallback: false };
+      return { text: finalText, fallback: false, ...(truncated ? { truncated: true } : {}) };
     });
   };
 };
+
+/**
+ * Compact human-readable summary of a tool result for the chat tool cards.
+ * The full result still feeds back to the model as the observation; this is
+ * only what the card's collapsed line shows.
+ */
+function summarizeToolResult(result: unknown): string {
+  const slice = (s: string): string => s.replace(/\s+/g, " ").trim().slice(0, 180);
+  if (result === null || result === undefined) return "completed";
+  if (typeof result === "string") return slice(result) || "completed";
+  if (typeof result === "number" || typeof result === "boolean") return String(result);
+  if (Array.isArray(result)) return `${result.length} item${result.length === 1 ? "" : "s"}`;
+  if (typeof result === "object") {
+    const o = result as Record<string, unknown>;
+    if (o.error) return `error: ${slice(String(o.error))}`;
+    if (o.ok === false && o.message) return slice(String(o.message));
+    if (o.summary) return slice(String(o.summary));
+    if (o.text && typeof o.text === "string") return slice(o.text);
+    if (o.data !== undefined) return summarizeToolResult(o.data);
+    if (o.url) return `saved: ${String(o.url)}`;
+    const keys = Object.keys(o);
+    if (keys.length) return `result (${keys.slice(0, 4).join(", ")}${keys.length > 4 ? ", …" : ""})`;
+    return "completed";
+  }
+  return slice(JSON.stringify(result)) || "completed";
+}
 
 /**
  * Defensive sanitizer for agent text that did not start with a clean `ANSWER:`.
@@ -317,7 +651,13 @@ function sanitizeFinal(raw: string): string {
     return [answerBody, ...lines.slice(lastAnswerIdx + 1)].join("\n").trim();
   }
   return lines
-    .map((l) => l.replace(/^<{2}[^>]*>{2}\s*/i, "").replace(/^\s*(?:TOOL|ANSWER):.*$/i, "").trim())
+    .map((l) => {
+      const stripped = l.replace(/^<{2}[^>]*>{2}\s*/i, "").replace(/^\s*(?:TOOL|ANSWER):.*$/i, "").trim();
+      // Drop a standalone JSON tool block (a model that wrapped `TOOL: browser
+      // {…}` as raw JSON in the reply — see `extractBareJsonCalls`).
+      if (stripped.startsWith("{") && stripped.endsWith("}")) return "";
+      return stripped;
+    })
     .filter(Boolean)
     .join("\n")
     .trim();

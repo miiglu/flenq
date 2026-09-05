@@ -3,7 +3,9 @@
  * entry in apps/engine/wrangler.jsonc.
  *
  *   AGENT_WORKFLOW  — the installed-agent Workflow (one instance per agent)
- *   INBOUND_QUEUE   — Connectors' inbound buffer; consumed by `queue()` here
+ *   CHAT_QUEUE      — inbound chat/message events (interactive class)
+ *   TRIGGER_QUEUE   — cron + data_change trigger events (noisy class)
+ *   WEBHOOK_QUEUE   — webhook/approval events
  *   AI              — Workers AI / AI Gateway binding for AI blocks (§5.6)
  *   BROWSER         — Browser Run binding backing the Browser block via Stagehand
  *   DB              — D1 relational store (journals, agent instances)
@@ -68,6 +70,12 @@ export interface ChatSessionStub {
     messageId?: string;
     [k: string]: unknown;
   }): Promise<void>;
+  /** Human-in-the-loop decision mailbox: a chat-side Approve/Deny writes here so
+   *  a running browser handoff can read it while it also waits on the native
+   *  `Cloudflare.handoffComplete` event. Read-and-clear semantics. */
+  setHandoffDecision(action: "approve" | "deny", source?: string): Promise<void>;
+  getHandoffDecision(): Promise<{ action: "approve" | "deny"; at: number; source?: string } | undefined>;
+  clearHandoffDecision(): Promise<void>;
   fetch(request: Request): Promise<Response>;
 }
 export interface ChatSessionBinding {
@@ -100,7 +108,9 @@ export interface PollTriggerBinding {
 
 /** Per-trigger scheduler Durable Object (`trigger_scheduler`, docs §7/§9). */
 export interface SchedulerTriggerStub {
-  provision(cfg: SchedulerTriggerConfig): Promise<{ ok: boolean; reason?: string }>;
+  provision(cfg: SchedulerTriggerConfig & { instanceMode?: "test" | "deploy" }): Promise<{ ok: boolean; reason?: string }>;
+  pause(): Promise<{ ok: true }>;
+  start(): Promise<{ ok: true; nextFireAt: number | null }>;
   dispose(): Promise<{ ok: true }>;
 }
 export interface SchedulerTriggerBinding {
@@ -123,7 +133,12 @@ export interface MemoryDoBinding {
 
 export interface Env {
   AGENT_WORKFLOW: Workflow<AgentParams>;
-  INBOUND_QUEUE: Queue<unknown>;
+  /** Chat/message inbound events — isolated so trigger floods can't starve chat. */
+  CHAT_QUEUE: Queue<unknown>;
+  /** Cron + data_change trigger events (the noisy class). */
+  TRIGGER_QUEUE: Queue<unknown>;
+  /** Webhook/approval events. */
+  WEBHOOK_QUEUE: Queue<unknown>;
   AI: Ai;
   BROWSER: BrowserRun;
   DB: D1Database;

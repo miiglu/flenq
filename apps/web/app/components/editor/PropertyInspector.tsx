@@ -179,6 +179,14 @@ export function PropertyInspector({
             />
             <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: "0.25rem 0 0" }}>Optional — shown on the canvas. Leave blank for default.</p>
           </div>
+          {node.type === "trigger_scheduler" && (
+            <div style={{ padding: "0.5rem 0.625rem", background: "var(--cds-layer-accent)", borderLeft: "3px solid var(--cds-border-inverse)", borderRadius: 4, fontSize: "0.75rem", color: "var(--cds-text-secondary)", lineHeight: 1.4 }}>
+              <strong style={{ color: "var(--cds-text-primary)", display: "block", marginBottom: "0.125rem" }}>Run behavior</strong>
+              Trigger keeps running when deployed (continuous cron).
+              <br />
+              In canvas / test mode it fires once and stops — so previews never leave a lingering schedule behind.
+            </div>
+          )}
           {(node.type === "chat_input" || node.type === "chat_output") && ((node.config.channel as string | undefined) ?? "web-chat") === "web-chat" && onOpenChat && (
             <Button kind="primary" size="sm" onClick={onOpenChat} style={{ width: "100%" }}>
               Open Chat

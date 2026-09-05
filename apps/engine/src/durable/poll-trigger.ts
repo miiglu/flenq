@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { createLogger, errorFields } from "@flenq/shared";
 import type { Env } from "../env";
+import { instanceIsTerminal } from "../instance-status";
 import { apiSecretsResolver, dataAdapter, ResolverError } from "../adapters/data";
 import {
   DELTA_LIMIT,
@@ -55,6 +56,16 @@ export class PollTrigger extends DurableObject<Env> {
     const cfg = await this.ctx.storage.get<PollConfig>("cfg");
     if (cfg) this.log = this.log.withTrace(cfg.id).child({ instanceId: cfg.instanceId, connection: cfg.connection, table: cfg.table });
     if (!cfg) return;
+    // A poll firing at a terminal instance only produces dropped events —
+    // self-dispose instead of re-arming forever (same guard as SchedulerTrigger).
+    if (await instanceIsTerminal(this.env, cfg.instanceId)) {
+      this.log.warn("poll.terminal", "target instance terminal — disposing poll", {
+        trace: cfg.id,
+        instanceId: cfg.instanceId,
+      });
+      await this.dispose();
+      return;
+    }
     const watermark = watermarkColumn(cfg);
 
     const resolver = apiSecretsResolver(this.env, this.env.DB, cfg.ownerId);
@@ -117,7 +128,7 @@ export class PollTrigger extends DurableObject<Env> {
       watermark,
     };
     const eventId = crypto.randomUUID();
-    await this.env.INBOUND_QUEUE.send({
+    await this.env.TRIGGER_QUEUE.send({
       event_id: eventId,
       instance_id: cfg.instanceId,
       type: "data_change",

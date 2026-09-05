@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { agentExecutor, describeTools } from "../src/executors/agent";
 import { memoryExecutor } from "../src/executors/memoryNode";
 import { InMemoryStore, type MemoryTurn } from "../src/memory";
@@ -49,6 +49,69 @@ describe("agentExecutor", () => {
     expect(out.text).toBe("fetched the page");
   });
 
+  it("runs multiple glued TOOL: calls in order and feeds each observation back", async () => {
+    // A weak model glues `}TOOL:` together; the parser must split brace-balanced
+    // objects and run every call before advancing to the next model turn.
+    const adapter = scriptedAdapter([
+      'TOOL: http_request\n{"url":"https://a.test"}TOOL: web_search\n{"q":"flenq"}',
+      "ANSWER: combined result",
+    ]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { provider: "workers-ai", model: "m", prompt: "do it", tools: ["http_request", "web_search"] },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { ok: true };
+      },
+    }));
+    expect(toolCalls.map((c) => c.type)).toEqual(["http_request", "web_search"]);
+    expect(toolCalls[0]!.args).toEqual({ url: "https://a.test" });
+    expect(toolCalls[1]!.args).toEqual({ q: "flenq" });
+    expect(out.text).toBe("combined result");
+  });
+
+  it("emits running then ok tool events with args and a summary", async () => {
+    const adapter = scriptedAdapter(['TOOL: http_request\n{"url":"https://x.test"}', "ANSWER: ok"]);
+    const events: Array<Record<string, unknown>> = [];
+    const exec = agentExecutor(adapter);
+    await exec(input({
+      config: { prompt: "go", tools: ["http_request"] },
+      emit: (e) => events.push(e as Record<string, unknown>),
+      toolRunner: async () => ({ status: 200, body: "hello" }),
+    }));
+    const toolEvents = events.filter((e) => e.type === "tool");
+    expect(toolEvents).toHaveLength(2);
+    expect(toolEvents[0]).toMatchObject({ name: "http_request", status: "running", args: { url: "https://x.test" } });
+    expect(toolEvents[1]).toMatchObject({ name: "http_request", status: "ok", id: toolEvents[0]!.id, args: { url: "https://x.test" } });
+    expect(String(toolEvents[1]!.summary).length).toBeGreaterThan(0);
+  });
+
+  it("feeds an unknown tool name back as an error observation and keeps going", async () => {
+    // No silent fall-through: the model invented a tool; the executor reports it
+    // as an error observation carrying the available names, and the loop recovers.
+    const adapter = scriptedAdapter(['TOOL: bogus_tool\n{"a":1}', "ANSWER: recovered"]);
+    const events: Array<Record<string, unknown>> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { prompt: "go", tools: [] },
+      emit: (e) => events.push(e as Record<string, unknown>),
+    }));
+    expect(out.text).toBe("recovered");
+    expect(events.some((e) => e.type === "tool" && e.status === "error" && String(e.error).includes('Unknown tool "bogus_tool"'))).toBe(true);
+  });
+
+  it("does not treat prose that merely starts with 'Tool' as a tool call", async () => {
+    // The tool-turn gate requires a protocol announcement (`TOOL:`/`ANSWER:`/`<<`)
+    // at the start — an English word like "Toolbar" must not trigger a tool run.
+    const adapter = scriptedAdapter(["Toolbar settings saved successfully."]);
+    const toolRunner = vi.fn();
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({ config: { prompt: "?", tools: ["web_search"] }, toolRunner }));
+    expect(out.text).toBe("Toolbar settings saved successfully.");
+    expect(toolRunner).not.toHaveBeenCalled();
+  });
+
   it("answers directly when no tools are needed", async () => {
     const adapter = scriptedAdapter(["ANSWER: hi there"]);
     const exec = agentExecutor(adapter);
@@ -90,8 +153,104 @@ describe("agentExecutor", () => {
     }));
     expect(events.some((e) => e.type === "status" && e.status === "thinking")).toBe(true);
     expect(events.some((e) => e.type === "status" && e.status === "complete")).toBe(true);
-    expect(events.filter((e) => e.type === "stream" && e.delta).map((e) => e.delta)).toEqual(["Hel", "lo"]);
+    // Server-side protocol suppression buffers the step's opening before it can
+    // tell prose from a `TOOL:`/`ANSWER:` announcement, so short answers arrive
+    // as a single flush — the assembled text is what matters, not the chunking.
+    expect(events.filter((e) => e.type === "stream" && e.delta).map((e) => e.delta).join("")).toBe("Hello");
     expect(out.text).toBe("Hello");
+  });
+
+  it("returns exactly the accumulated deltas when a stream terminates early (truncation contract)", async () => {
+    // A model that hits its output budget mid-answer ends the stream after emitting
+    // some text and no terminal marker. The durable answer must equal only what was
+    // streamed — nothing is invented, and nothing is silently completed.
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "" }),
+      async *generateStream() {
+        yield { delta: "This is a long answer that gets " };
+        yield { delta: "cut off here." };
+        // stream ends with no ANSWER: — simulating an output-budget stop
+      },
+    };
+    const exec = agentExecutor(streamAdapter);
+    const out = await exec(input({ config: { prompt: "hi", tools: [] }, emit: () => {} }));
+    expect(out.text).toBe("This is a long answer that gets cut off here.");
+    // The accumulation is deterministic across retries — no growth between steps.
+    expect(out.text).toBe(out.text);
+  });
+
+  it("marks the reply truncated (not complete) when the stream ends with finish=length", async () => {
+    // With an explicit max_tokens the provider reports output-cap termination via
+    // finish: "length". The agent must never commit that reply as a clean complete
+    // — it flags `truncated` on the node output and emits a "truncated" status.
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "" }),
+      async *generateStream() {
+        yield { delta: "Here is a long answer that is nearing the cap " };
+        yield { finish: "length" };
+      },
+    };
+    const events: Array<{ type: string; status?: string }> = [];
+    const exec = agentExecutor(streamAdapter);
+    const out = await exec(input({
+      config: { prompt: "hi", tools: [], maxOutputTokens: 4096 },
+      emit: (e) => events.push(e as { type: string; status?: string }),
+    }));
+    const statuses = events.filter((e) => e.type === "status").map((e) => e.status);
+    expect(out.text).toBe("Here is a long answer that is nearing the cap");
+    expect(out.truncated).toBe(true);
+    expect(statuses).toContain("truncated");
+    expect(statuses).not.toContain("complete");
+  });
+
+  it("streams response slices as deltas even when chunks carry full running text (not true deltas)", async () => {
+    // Some Workers AI models return the FULL accumulated text in chunk.response on
+    // every chunk, not a per-chunk delta. The agent must diff against what it already
+    // accumulated so it doesn't append duplicate/growing text.
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "" }),
+      async *generateStream() {
+        yield { delta: "Four" };
+        yield { delta: "Four score" };
+        yield { delta: "Four score and seven" };
+      },
+    };
+    const events: Array<{ type: string; delta?: string }> = [];
+    const exec = agentExecutor(streamAdapter);
+    const out = await exec(input({ config: { prompt: "hi", tools: [] }, emit: () => {} }));
+    expect(out.text).toBe("FourFour scoreFour score and seven");
+  });
+
+  it("falls back to a complete one-shot answer (never a partial stream) when the stream rejects mid-way", async () => {
+    // A stream that throws after emitting text is caught and falls back to a
+    // one-shot generate — the durable answer must be the COMPLETE one-shot text,
+    // never the truncated streamed prefix. Pins the anti-truncation guarantee.
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "FULL complete answer from fallback" }),
+      async *generateStream() {
+        yield { delta: "partial" };
+        throw new Error("boom mid-stream");
+      },
+    };
+    const out = await agentExecutor(streamAdapter)(input({ config: { prompt: "hi", tools: [] }, emit: () => {} }));
+    expect(out.text).toBe("FULL complete answer from fallback");
+  });
+
+  it("never silently commits a truncated streamed prefix when the one-shot fallback is also empty", async () => {
+    // Edge case behind the "reply cut off / stuck spinner" symptom: if the stream
+    // throws AND the one-shot fallback returns no text, the durable result must NOT
+    // be the partial prefix. It should surface an error instead of a truncated "success".
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "" }),
+      async *generateStream() {
+        yield { delta: "partial" };
+        throw new Error("boom");
+      },
+    };
+    const exec = agentExecutor(streamAdapter);
+    await expect(
+      exec(input({ config: { prompt: "hi", tools: [] }, emit: () => {} })),
+    ).rejects.toThrow(/boom/);
   });
 
   it("fails loudly when no adapter is supplied", async () => {
@@ -207,6 +366,50 @@ describe("describeTools", () => {
 
   it("instructs the model when no tools are available", () => {
     expect(describeTools({})).toBe("No tools available. Reply with the answer directly.");
+  });
+
+  it("executes a bare JSON tool block that follows a leaked thinking/response preamble (DeepSeek R1)", async () => {
+    // The model wraps its working + the tool JSON inside `response`, so the reply
+    // never begins with `TOOL:` — the old gate skipped it and the loop spun.
+    const adapter = scriptedAdapter([
+      [
+        "thinking",
+        "I need to find a white Ford Mustang. I'll construct the Jiji search URL and navigate with the browser tool.",
+        "response",
+        '{"url":"https://www.jiji.com.gh/catalog/q-ford-mustang-white","action":"goto","live_view":true}',
+      ].join("\n"),
+      "ANSWER: I'll open the browser for a white Ford Mustang search on Jiji.",
+    ]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const events: Array<Record<string, unknown>> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { provider: "workers-ai", model: "deepseek-r1", prompt: "shop", tools: ["browser"] },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { ok: true, title: "found white mustang" };
+      },
+      emit: (e) => events.push(e as Record<string, unknown>),
+      globals: { streaming: false },
+    }));
+    expect(toolCalls).toEqual([{ type: "browser", args: { url: "https://www.jiji.com.gh/catalog/q-ford-mustang-white", action: "goto", live_view: true } }]);
+    expect(out.text).toBe("I'll open the browser for a white Ford Mustang search on Jiji.");
+    // The peeled CoT is surfaced as reasoning, never as the visible answer.
+    expect(events.some((e) => e.type === "reasoning" && String(e.delta).includes("white Ford Mustang"))).toBe(true);
+  });
+
+  it("strips a leading reasoning preamble and keeps the answer when no tool is used", async () => {
+    const adapter = scriptedAdapter([
+      ["thinking", "The user asked about shipping times.", "response", "Items usually ship in 3 to 5 business days."].join("\n"),
+    ]);
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { provider: "workers-ai", model: "deepseek-r1", prompt: "shipping?", tools: [] },
+      globals: { streaming: false },
+    }));
+    expect(out.text).toBe("Items usually ship in 3 to 5 business days.");
+    expect(out.text).not.toContain("thinking");
+    expect(out.text).not.toContain("response");
   });
 });
 

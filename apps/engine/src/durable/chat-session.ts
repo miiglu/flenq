@@ -11,6 +11,13 @@ interface ChatMessage {
 }
 
 const SESSION_KEY = "session_id";
+const HANDOFF_KEY = "handoff_decision";
+
+interface HandoffDecision {
+  action: "approve" | "deny";
+  at: number;
+  source?: string;
+}
 
 /**
  * Per-session chat Durable Object (architecture §7.11, spec §3.9).
@@ -39,6 +46,12 @@ export class ChatSession extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    // Client-heartbeat auto-response: the browser cannot send raw WebSocket ping
+    // frames, so the client sends an application-level text `"ping"` every ~30s
+    // to keep the edge's idle timeout from closing the connection. The runtime
+    // answers `"pong"` here without waking this DO (hibernation-friendly) —
+    // inbound "ping"/"pong" are ignored by handleInbound.
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     // Restore sockets that survived an eviction (hibernation). The runtime keeps
     // these connections open across evictions; we must re-attach handlers and
     // re-add them to the broadcast set so send() still reaches them.
@@ -100,7 +113,7 @@ export class ChatSession extends DurableObject<Env> {
     await this.store(stored);
     this.broadcast(JSON.stringify({ type: "message", ...stored, sender: "User", timestamp: new Date(stored.ts).toISOString() }));
     try {
-      await this.env.INBOUND_QUEUE.send(chatMessageToEvent(session, trimmed));
+      await this.env.CHAT_QUEUE.send(chatMessageToEvent(session, trimmed));
       console.log(`[chat] enqueued for ${session}`);
       return true;
     } catch (err) {
@@ -110,14 +123,60 @@ export class ChatSession extends DurableObject<Env> {
   }
 
   private handleInbound(data: string): void {
+    // Heartbeat traffic is answered by setWebSocketAutoResponse — never treat it
+    // as a visitor message.
+    if (data === "ping" || data === "pong") return;
     let text = data;
+    let control: Record<string, unknown> | null = null;
     try {
-      const parsed = JSON.parse(data) as { text?: unknown };
-      if (typeof parsed?.text === "string") text = parsed.text;
+      const parsed = JSON.parse(data) as Record<string, unknown>;
+      if (typeof parsed?.text === "string") {
+        text = parsed.text;
+      } else if (parsed && typeof parsed === "object" && parsed.kind === "handoff") {
+        // Chat-side Approve/Deny control frame — not a chat message. Store it in
+        // the decision mailbox so a blocking browser handoff can consume it.
+        control = parsed;
+      }
     } catch {
       // plain text message
     }
+    if (control) {
+      void this.applyHandoffControl(control);
+      return;
+    }
     void this.ingest(text);
+  }
+
+  /** Persist a chat Approve/Deny and broadcast an ack to every connected client. */
+  private async applyHandoffControl(control: Record<string, unknown>): Promise<void> {
+    if (control.action !== "approve" && control.action !== "deny") return;
+    const action = control.action;
+    await this.setHandoffDecision(action, "chat");
+    console.log(`[chat] handoff decision=${action} session=${await this.sessionId()} clients=${this.clients.size}`);
+    this.broadcast(JSON.stringify({ type: "handoff", status: "decided", action, ts: Date.now() }));
+  }
+
+  /**
+   * Human-in-the-loop decision mailbox. A chat Approve/Deny writes a decision;
+   * the engine's browser handoff polls `getHandoffDecision` (read-and-clear)
+   * in parallel with Cloudflare's native `Cloudflare.handoffComplete` event —
+   * whichever resolves first wins the race.
+   */
+  async setHandoffDecision(action: "approve" | "deny", source = "chat"): Promise<void> {
+    await this.ctx.storage.put(HANDOFF_KEY, { action, at: Date.now(), source } satisfies HandoffDecision);
+  }
+
+  async getHandoffDecision(): Promise<HandoffDecision | undefined> {
+    const stored = await this.ctx.storage.get<HandoffDecision>(HANDOFF_KEY);
+    if (!stored) return undefined;
+    // Read-and-clear: a decision is consumed exactly once, so a stale answer
+    // from an earlier handoff can never auto-trigger the next one.
+    await this.ctx.storage.delete(HANDOFF_KEY);
+    return stored;
+  }
+
+  async clearHandoffDecision(): Promise<void> {
+    await this.ctx.storage.delete(HANDOFF_KEY);
   }
 
   /** Hibernation event: an inbound client message arrived on a hibernated socket. */

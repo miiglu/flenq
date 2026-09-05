@@ -87,8 +87,11 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   each trigger's machinery from a shared graph scan (`@flenq/shared` `collectTriggerWiring`):
   PollTrigger DOs (poll), DataStore DO watches (platform), public `POST /webhooks/{path}`
   routes (webhook, registered by the API), and `SchedulerTrigger` DOs for `trigger_scheduler`
-  (cron / fireAt alarm fire path). Remaining: **teardown on instance delete** + webhook
-  secrets (see docs/events-and-wait-v1.md §8).
+  (cron / fireAt alarm fire path). **Scheduler test-vs-deploy lifecycle done (2026-09-04, spec
+  §3.12):** `instanceMode` (`"test"` fires-once-then-destroys vs `"deploy"` recurring) threaded
+  from API `createInstanceService`; `pause/start/dispose` verbs + `PATCH /scheduler-triggers`
+  controlled by API `controlInstanceService`. Remaining: teardown on instance delete for
+  poll/platform/webhook triggers + webhook secrets (see docs/events-and-wait-v1.md §8).
 
 ---
 
@@ -139,7 +142,8 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   passthrough.
 - `interpreter.ts` — `runTool` (runs another block type inline) + memory resolution via the
   incoming `memory` edge.
-- **77 engine tests pass** (agent loop, memory, wire resolution, data, web search, …).
+- **135 engine tests pass** (agent loop, memory, wire resolution, data, web search, browser
+  handoff/sessionId, …) across 6 files; `apps/engine` **143/143** across 11 files.
 
 ---
 
@@ -224,7 +228,8 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   `workflow.ts`. **Inbound now wired too**: `ChatSession` enqueues visitor messages (`ws.onmessage` +
   `POST /message`) as `InboundEvent`s on `INBOUND_QUEUE` (fires the parked instance); engine proxy
   route `POST|WS /chat/<sessionId>` → DO. Pure event builder (`chat-inbound.ts`) + proxy tests.
-  Frontend WS client still deferred. (Architecture §7.11, spec §3.9.)
+  Frontend WS client shipped in **ChatPanel** (`apps/web/app/components/editor/ChatPanel.tsx` —
+  auto-reconnect, tool-card + handoff + heartbeat event handling). (Architecture §7.11, spec §3.9.)
 - 🔮 **IoT / device channels (envisioned)** — IoT is a connector+trigger extension, not a new runtime:
   Cloudflare **Pub/Sub (MQTT)** for device telemetry ingress, `DataStoreDO` per-device state, `device_command`
   as the actuation analog of `chat_output`, agent+vision+memory for intelligence. Documented in spec §3.10,
@@ -288,6 +293,26 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   SchedulerTrigger DOs from the shared graph scan; remaining gaps are teardown-on-delete +
   webhook secrets. (`docs/events-and-wait-v1.md` §7/§8).
 - ⬜ **AI-assisted builder** (prompt → streamed flow onto canvas) — design agreed, not built.
+- 🟡 **AI stream truncation fix + Browser Live View/HITL (design record)** — `docs/browser-live-view-and-stream-v1.md`, locked into spec §3.13:
+  Workstream A = `MODEL_MAX_OUTPUTS`/`max_tokens` on the Workers AI path + `finish:"length"` detection (can't silently
+  commit a capped reply); Workstream B = `Cloudflare.getLiveView` + `Cloudflare.handoff`, emit `{type:"browser"}`, editor
+  card with live iframe + AI transcript. Engine decision recorded: **Chromium (Browser Run) stays default; Kitesurf not
+  adopted** (stateless → no Live View/HITL, beta, WPT gaps). **Workstream A shipped (2026-09-05)**: per-model
+  `MODEL_MAX_OUTPUTS` table + `maxOutputTokensFor`/`resolveMaxOutputTokens`, `max_tokens` always sent on Workers AI +
+  BYOK, `finish:"length"` → reply marked `truncated` / status "truncated", agent `maxOutputTokens` prop, engine 122/122,
+  api 83/83. **Workstream B shipped end-to-end (2026-09-05)**: browser action **registry rewrite** (per-action params
+  schemas → real `describeTools` tools; aliases `navigate/agent/ai_extract/input/type/search`; unknown-action hard errors)
+  + **Quick Actions** (`content/markdown/links/json/pdf/snapshot/scrape/scroll_to` via adapter `quickAction()` +
+  `capText`/`capJson`) + real `act()`/click/fill via Stagehand; **agent-loop hardening** (balanced multi-TOOL parsing,
+  unknown-tool recovery observations, `flushStream` protocol suppression); structured **`{type:"tool"}` events**
+  replacing legacy `status:"tool"`; adapter `liveView()` auto-mint + `handoff()` + `keep_alive`; editor **LiveViewOverlay
+  redesign** (portrait bottom-right dock, full-width live iframe + slim bottom AI-activity console with KIND_DOTs, header
+  LIVE pill) + **ChatPanel tool cards** + chat-side **Approve/Deny** via a **handoff decision mailbox on the ChatSession
+  DO** (race native `handoffComplete` vs 1s mailbox poll vs timeout; `sessionId` threaded from `input.globals`); **WS
+  heartbeat** (client 30s "ping" + DO `setWebSocketAutoResponse`); `type:"tool"` plus control frames routed in
+  `handleInbound`. Tests: `packages/engine` **135/135** (handoff sessionId), `apps/engine` **143/143** (3 new mailbox
+  tests + `cloudflare:workers` vitest stub), web `tsc --noEmit` clean. Runtime verification = **redeploy engine+web**
+  (user has a deployed staging env; pending harnessed test after deploy).
 - ⬜ **Official Carbon theming migration** (currently `theme === "white" ? Moon : Sun`).
 
 ---
@@ -441,6 +466,75 @@ one living instance per flow (or per chat session). Decisions recorded in this s
   secret/env mismatch between `flenq-engine-staging` and `flenq-api-staging`.
 - `callFlow: no flow resolved for e31fba6e-…` — token header added; verify function exists for
   the owner (API `users` table empty in staging).
+
+---
+
+## 6b. Session log — 2026-09-05 (browser Live View + tool cards + chat handoff)
+
+> Full design record: `docs/browser-live-view-and-stream-v1.md` §1–§3b. Everything below is
+> **built and unit-tested**; pending = **redeploy** of engine + web to the staging env.
+
+### Browser executor rewrite (registry + Quick Actions)
+- `packages/engine/src/executors/browser.ts` — action **registry** (each action declares
+  `params`/`optionalParams`/`displayName`); `describeTools` emits real parameter schemas so the
+  model stops guessing args. **Aliases**: `navigate→goto`, `agent→agentic`, `ai_extract→extract`,
+  `input/type→fill`, `search→google_search`, scroll variants. **Unknown action** → hard
+  `{ok:false,error}` observation. **Quick Actions**: `content`/`markdown`/`links`/`json`/`pdf`/
+  `snapshot`/`scrape`/`scroll_to`/scroll — deterministic, offloaded from the weak 3B model.
+- `apps/engine/src/adapters/browser.ts` — `quickAction()` (+ `capText`/`capJson` bounded) +
+  `keep_alive`. Catalog `browser` action options extended (`packages/shared`).
+
+### Agent-loop hardening
+- Balanced multi-TOOL parsing, whitespace + `[TOOL]`/`(tool)`/`tool:` variants, empty→continue.
+- Unknown tool → `「tool X is not available; choose from […]」` observation, loop retries.
+- `flushStream` suppresses raw `TOOL:`/`ANSWER:` protocol text from the visible reply.
+
+### Structured tool events (`type:"tool"`, replaces `status:"tool"`)
+- Agent executor emits `{type:"tool", id, name, args, status:"running"|"ok"|"error", summary?,
+  error?}` via `emit`; threaded through `runTool`/callable dispatch. Consumed by ChatPanel cards
+  + LiveViewOverlay console. Ephemeral (not persisted in history).
+
+### Chat-side Approve/Deny (HITL, + native Live View controls)
+- Rationale: CF Workflows delivers `sendEvent` only at `waitForEvent`, never mid-step → the chat
+  button can't interrupt `handoff()`. Built a **decision mailbox on the ChatSession DO**
+  (`handoff_decision`): WS control frame `{kind:"handoff", action}` → `applyHandoffControl`
+  (store + broadcast `status:"decided"`) → adapter `handoff()` **races** native
+  `Cloudflare.handoffComplete` vs 1s poll of `getHandoffDecision()` (read-and-clear) vs timeout.
+  Approve→`approved-by-chat`, Deny→`denied-by-chat`. `sessionId` from `input.globals?.sessionId`
+  passes through adapter/started-emit. `env.ts` `ChatSessionStub` gained
+  `set/get/clearHandoffDecision`. UI: "Human review needed" card + Approve/Deny buttons in
+  `ChatPanel.tsx`; LiveViewOverlay keeps native CDP Done/Failed.
+
+### Live View overlay redesign (user feedback)
+v1 (desktop-wide, short) → v2 portrait **bottom-right dock** (`width:min(480px,100vw-48px)`,
+`height:min(720px,100vh-160px)`): full-width live iframe + slim 148px bottom "AI activity"
+console (`KIND_DOT`s: running/ok/error) + header **LIVE pill** (green dot = connected live).
+Minimized → corner pill; `InlineLoading` retained for minimized/handoff/waiting states.
+
+### WS stability — heartbeat
+- `apps/web/app/components/editor/heartbeat.ts` — 30s client `"ping"`; ChatSession DO
+  `setWebSocketAutoResponse` + inbound guards. Prevention only (no reconnect/backoff).
+
+### Comms correctness + web typecheck
+- ChatPanel/LiveViewOverlay WS handler: `type:"tool"` / `type:"handoff"` / heartbeat guarded;
+  legacy `status:"tool"` branch removed from both (status branch = complete/thinking/truncated).
+- Web: full `pnpm typecheck` blocked by Node v22.18.0 vs react-router >22.22.0; workaround
+  `./node_modules/.bin/tsc --noEmit -p tsconfig.json` clean (route types in `.react-router/types`).
+
+### Tests + harness
+- `packages/engine` **135/135**: new "passes the chat sessionId into handoff" (handoff called
+  with `expect.objectContaining({sessionId:"sess-42"})`, started emit includes it).
+- `apps/engine` **143/143**: 3 new mailbox tests (`tests/chat-session.test.ts`); new
+  `tests/stubs/cloudflare-workers.ts` (inert DO/WorkflowEntrypoint + type exports +
+  `WebSocketRequestResponsePair` polyfill) aliased in `vitest.config.ts`.
+- Rebuilds required after any `packages/engine` change (apps consume dist).
+
+### Open runtime items
+- **Redeploy engine + web** (staging env exists) → harnessed run: live-view minting, handoff
+  from both surfaces, Quick Actions, WS uptime over an idle minute; watch `wrangler tail`.
+- Model bump `llama-3.2-3b-instruct` → `llama-3.3-70b-instruct-fp8-fast` awaiting user approval.
+- Deferred (user): chat **image/media** handling (AI returns images + product details +
+  automation), **stop/cancel generation** UX, deploy-state viewer (post-deploy workstream).
 
 ---
 

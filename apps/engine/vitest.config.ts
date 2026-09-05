@@ -1,3 +1,4 @@
+import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
@@ -22,6 +23,13 @@ export default defineConfig({
         statements: 80,
         branches: 75,
       },
+    },
+  },
+  resolve: {
+    alias: {
+      // The Workers runtime module is unavailable in Node; the stub provides the
+      // base classes DurableObject / WorkflowEntrypoint for DO unit tests.
+      "cloudflare:workers": fileURLToPath(new URL("./tests/stubs/cloudflare-workers.ts", import.meta.url)),
     },
   },
 });

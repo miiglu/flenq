@@ -10,6 +10,7 @@ import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { computeBindSources } from "~/components/editor/property-renderers/bindings";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
+import { LiveViewOverlay } from "~/components/editor/LiveViewOverlay";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
 import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, streamJournals, testNode } from "~/lib/api";
 import type { JournalRecord } from "~/lib/api";
@@ -1322,6 +1323,7 @@ export default function Editor() {
                 );
               }}
             />
+            <LiveViewOverlay sessionId={chatSessionId} visible={!!hasWebChat} />
           </div>
 
           {consoleOpen && (

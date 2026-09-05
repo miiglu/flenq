@@ -29,7 +29,17 @@ function makeEnv(overrides: Record<string, unknown> = {}) {
   const resumes: RecordedResume[] = [];
   const env = {
     FLENQ_ENV: "development",
-    INBOUND_QUEUE: {
+    CHAT_QUEUE: {
+      send: vi.fn(async (msg: unknown) => {
+        sends.push(msg);
+      }),
+    },
+    TRIGGER_QUEUE: {
+      send: vi.fn(async (msg: unknown) => {
+        sends.push(msg);
+      }),
+    },
+    WEBHOOK_QUEUE: {
       send: vi.fn(async (msg: unknown) => {
         sends.push(msg);
       }),

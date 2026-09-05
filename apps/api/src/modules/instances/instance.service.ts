@@ -47,7 +47,7 @@ export async function createInstanceService(
         const req = new Request("http://engine/instances", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create" }),
+          body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create", instanceMode: "deploy" }),
         }) as unknown as never;
         const res = (await env.ENGINE.fetch(req as never)) as Response;
         if (!res.ok) {
@@ -70,7 +70,7 @@ export async function createInstanceService(
         const req = new Request("http://engine/instances", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create" }),
+          body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create", instanceMode: "deploy" }),
         }) as unknown as never;
         const res = (await env.ENGINE.fetch(req as never)) as Response;
         if (!res.ok) {
@@ -132,7 +132,7 @@ export async function createInstanceService(
     const req = new Request("http://engine/instances", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create" }),
+      body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create", instanceMode: mode === "create" ? "test" : "deploy" }),
     }) as unknown as never;
     const res = (await env.ENGINE.fetch(req as never)) as Response;
     if (!res.ok) {
@@ -224,6 +224,42 @@ export async function controlInstanceService(
     return repo.updateInstance(db, id, { active: true });
   }
 
+  // Keep per-trigger scheduler DOs in lock-step with instance lifecycle:
+  //   pause     → pause each SchedulerTrigger (drop alarm, keep config)
+  //   resume    → start each SchedulerTrigger (re-arm)
+  //   terminate → dispose each SchedulerTrigger (destroy alarm + config)
+  const graph = inst.flowGraph as unknown;
+  const parsed = FlowGraph.safeParse(graph);
+  const schedulerAction = action === "pause" ? "pause" : action === "resume" ? "start" : action === "terminate" ? "dispose" : undefined;
+  const controlSchedulers = async () => {
+    if (schedulerAction === undefined || !parsed.success) return;
+    const wiring = collectTriggerWiring(parsed.data, { instanceId: id, agentId: inst.agentId, ownerId: inst.ownerId });
+    if (!wiring.schedules.length) return;
+    for (const schedule of wiring.schedules) {
+      try {
+        const ctrl = new Request(
+          `http://engine/scheduler-triggers?id=${encodeURIComponent(schedule.triggerKey)}${schedulerAction === "start" || schedulerAction === "pause" ? `&action=${schedulerAction}` : ""}`,
+          schedulerAction === "dispose" ? { method: "DELETE" } : { method: "PATCH" },
+        ) as unknown as never;
+        const sres = (await env.ENGINE.fetch(ctrl as never)) as Response;
+        if (!sres.ok) {
+          log.warn("instance.scheduler.control.failed", undefined, {
+            trace: id, instanceId: id, action, triggerKey: schedule.triggerKey, status: sres.status,
+          });
+        }
+      } catch (e) {
+        log.warn("instance.scheduler.control.error", undefined, {
+          trace: id, instanceId: id, action, triggerKey: schedule.triggerKey, error: String(e),
+        });
+      }
+    }
+  };
+
+  // On terminate we must dispose scheduler DOs even if the engine 409s (the
+  // instance already finished, so there is nothing left to control) — otherwise
+  // the SchedulerTriggers survive and keep firing a dead instance.
+  if (action === "terminate") await controlSchedulers();
+
   const req = new Request(`http://engine/instances/${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
@@ -232,7 +268,13 @@ export async function controlInstanceService(
   const res = (await env.ENGINE.fetch(req as never)) as Response;
   if (!res.ok) {
     const text = await res.text().catch(() => "");
+    // A 409 on terminate means the instance already completed — it is terminal,
+    // so treat the request as idempotent success rather than an error.
+    if (action === "terminate" && res.status === 409) return { ok: true, alreadyComplete: true };
     throw new HttpError(502, `Engine instance ${action} failed: ${res.status} ${text}`);
   }
+
+  if (action !== "terminate") await controlSchedulers();
+
   return res.json();
 }

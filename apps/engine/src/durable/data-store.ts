@@ -95,7 +95,7 @@ export class DataStoreV2 extends DurableObject<Env> {
     const events = planWatchEvents(watches, req.tableName, operation, row);
     for (const event of events) {
       try {
-        await this.env.INBOUND_QUEUE.send({
+        await this.env.TRIGGER_QUEUE.send({
           event_id: crypto.randomUUID(),
           instance_id: event.instanceId,
           type: "data_change",

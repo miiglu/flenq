@@ -536,7 +536,10 @@ primitive, exposed in Flenq as a block or agent tool (spec §3.9).
   `gemma-3-12b-it`, `mistral-small-3.1-24b`, `glm-5.3-flash`) or AI Gateway→Claude. New `vision`
   block (planned) → image + prompt → text; powers document/screen understanding.
 - **Web computer-use** — **Browser Run** + Stagehand (`browser` block, built). Navigation/click/
-  screenshot. Kitesurf (agent browser engine) is a lighter backend.
+  screenshot, plus **Live View + human-in-the-loop** (`Cloudflare.getLiveView` / `handoff`). **Chromium
+  is the locked default engine; Kitesurf (agent-first, stateless engine) is not adopted** — stateless ⇏
+  Live View/HITL, unverified Stagehand compat, beta, fails bot challenges (spec §3.13). Optional future:
+  per-node `engine` routing flag for cheap bulk extraction/screenshots.
 - **Local compute / files / shell** — **`@cloudflare/computer`** (early preview, Aug 2026): a durable
   `Workspace` (SQLite FS on a DO) + `exec()` across an isolate (just-bash/Dynamic Worker) and
   Cloudflare Containers (full Linux, FUSE). New `computer`/`code` block (planned) targets this for

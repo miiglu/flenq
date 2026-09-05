@@ -175,12 +175,22 @@ See `apps/engine/src/triggers.ts`, `packages/shared/src/flow/triggers.ts`, the e
   then re-arms for the following occurrence (cron) or deactivates (fireAt). A schedule that
   can never fire again (past fireAt / invalid cron) is left dormant, never hammered. Queue
   failure still advances the schedule rather than stranding the alarm chain.
+- **Test vs deploy (2026-09-04, spec §3.12):** each `SchedulerTrigger` stores an `instanceMode`
+  (`"test"` for editor Run/Test, `"deploy"` for deployed) threaded from the API
+  (`createInstanceService` sends `instanceMode` on every `/instances` POST). In **test** mode
+  the DO fires **once then destroys itself** — an editor preview never leaves a recurring alarm
+  behind — while **deploy** re-arms per config. It also gained control verbs `pause()` /
+  `start()` / `dispose()` (dropping vs re-arming the alarm, gated by `enabled`), driven by the
+  engine `PATCH /scheduler-triggers?id=…&action=pause|start|dispose` and the API
+  `controlInstanceService` per schedule trigger (resolved from the flow graph via
+  `collectTriggerWiring`).
 - **Instance creation order:** DB row → engine /instances (Workflow + poll/platform/scheduler
   wiring) → webhook route registration (only after engine success, so no orphaned routes).
-- **Remaining gap:** trigger **teardown on instance delete** (no `dispose()` call path yet —
-  PollTrigger / SchedulerTrigger / DataStore watches / webhook routes all live until
-  re-provisioned or deployment reset) and **webhook secrets** (`x-flenq-signature`
-  verification). Both are planned before the trigger family ships to production customers.
+- **Remaining gap:** trigger **teardown on instance delete** — the scheduler triggers now have
+  a full `pause/start/dispose` path (spec §3.12), but **poll / platform / webhook** triggers
+  still have no `dispose()` call path (they live until re-provisioned or deployment reset) and
+  **webhook secrets** (`x-flenq-signature` verification) are still future work. Both are planned
+  before the trigger family ships to production customers.
 - **`postgres-house-webhook` parser quirk:** the engine's BYOD pg bridge is end-to-end
   transactional (BEGIN … COMMIT in the same VARCHAR input string). Later SQL segments
   re-declare labels, so a parser that inlines the whole multi-statement input (e.g. some

@@ -131,6 +131,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       resolveFlow: apiFlowResolver(this.env, ownerId),
       secrets,
       turn,
+      log: (msg) => console.log(`[interpret] ${msg}`),
       onNodeStart: (info) => void this.journalStart(info, db, instanceId, turn),
       onNode: (r) => void this.journal(r, db, instanceId),
       // Live streaming sink: progressive events (thinking status, stream deltas)

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { conditionExecutor, delayExecutor, switchExecutor, waitForInboundExecutor } from "../src/executors/logic";
 import { httpExecutor } from "../src/executors/http";
-import { aiExecutor } from "../src/executors/ai";
+import { aiExecutor, budgetMaxTokens, parseContextOverflow, resolveMaxOutputTokens } from "../src/executors/ai";
 import { browserExecutor } from "../src/executors/browser";
 import { dataExecutor } from "../src/executors/data";
 import { chatInputExecutor, chatOutputExecutor } from "../src/executors/chat";
@@ -103,6 +103,64 @@ describe("aiExecutor", () => {
   });
 });
 
+describe("prompt-aware model budget (8007 fix)", () => {
+  const _70B = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+  const MISTRAL = "@cf/mistralai/mistral-small-3.1-24b-instruct";
+
+  it("clamps output to context − input − reserve so 70b's full-context maxOutput can never overflow", () => {
+    // Realistic concierge prompt (~2911 chars ≈ 728 tokens). The old static
+    // table sent max_tokens=24000 (the whole window) — the exact 8007 trigger.
+    const prompt = "x".repeat(2911);
+    const b = budgetMaxTokens(_70B, resolveMaxOutputTokens(_70B, 0), prompt);
+    expect(b.maxTokens).toBeLessThan(24_000);
+    expect(b.maxTokens).toBe(24_000 - 2_048 - Math.ceil(2911 / 4));
+    expect(b.inputTokens).toBe(Math.ceil(2911 / 4));
+    expect(b.roomLeft).toBe(b.maxTokens);
+    expect(b.roomLeft).toBeGreaterThan(0);
+  });
+
+  it("never exceeds the catalog output ceiling for small prompts", () => {
+    // llama-3.2-3b: catalog maxOutput 4096 wins over a huge request.
+    const b = budgetMaxTokens("@cf/meta/llama-3.2-3b-instruct", 99_999, "hi");
+    expect(b.maxTokens).toBe(4_096);
+  });
+
+  it("honors a per-node intent smaller than the model default", () => {
+    const b = budgetMaxTokens(_70B, 1000, "hi");
+    expect(b.maxTokens).toBe(1000);
+  });
+
+  it("throws a clear error when the prompt alone exceeds the window", () => {
+    expect(() => budgetMaxTokens(_70B, resolveMaxOutputTokens(_70B, 0), "x".repeat(90_000))).toThrow(/no room for output/i);
+    expect(() => budgetMaxTokens(MISTRAL, undefined, "x".repeat(600_000))).toThrow(/no room for output/i);
+  });
+
+  it("respects a provider-enforced context override (stale-manifest self-correction)", () => {
+    // gemma docs claimed 256K but enforcement is 131072 — an override must win.
+    const b = budgetMaxTokens("@cf/google/gemma-4-26b-a4b-it", 16_000, "hi", 131_072);
+    expect(b.maxTokens).toBe(16_000);
+    // A tiny window with a normal prompt still clamps + reports room correctly.
+    const tiny = budgetMaxTokens(_70B, undefined, "hi", 24_000);
+    expect(tiny.maxTokens).toBe(24_000 - 2_048 - 1);
+  });
+
+  it("parses the real 70b 8007 enforcer message", () => {
+    const msg =
+      '{"error":{"message":"This model\'s maximum context length is 24000 tokens. However, you requested 24000 output tokens and your prompt contains 2911 characters (more than 0 characters, which is the upper bound for 0 input tokens). Please reduce the length of the input prompt or the number of requested output tokens."}}';
+    expect(parseContextOverflow(msg)).toEqual({ context: 24_000, inputTokens: 2911 });
+  });
+
+  it("parses the gemma enforcer message (docs drift: 256K vs enforced 131072)", () => {
+    const msg = "This model's maximum context length is 131072 tokens. However, you requested 16000 output tokens and your prompt contains at least 115073 input tokens, for a total of at least 131073 tokens. Please reduce the length of the input prompt or reduce max_tokens.";
+    expect(parseContextOverflow(msg)).toEqual({ context: 131_072, inputTokens: 115_073 });
+  });
+
+  it("returns null for unrelated errors", () => {
+    expect(parseContextOverflow("Missing required property url")).toBeNull();
+    expect(parseContextOverflow(new Error("stream timeout"))).toBeNull();
+  });
+});
+
 describe("browserExecutor", () => {
   it("fails loudly without an adapter", async () => {
     await expect(browserExecutor(undefined)(input({ config: { url: "https://x" } }))).rejects.toThrow(/adapter not configured/i);
@@ -144,6 +202,164 @@ describe("browserExecutor", () => {
         config: { url: "https://x", action: "screenshot", saveToStorage: true },
       })),
     ).rejects.toThrow(/no screenshot support/i);
+  });
+
+  it("clicks via the browser LM when action is click", async () => {
+    const click = vi.fn().mockResolvedValue({ ok: true, message: "clicked #submit" });
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), click })(input({
+      config: { url: "https://x", action: "click", selector: "#submit" },
+    }));
+    expect(out.ok).toBe(true);
+    expect(click).toHaveBeenCalledWith(expect.objectContaining({ url: "https://x", selector: "#submit" }));
+  });
+
+  it("fills with the text property via the browser LM", async () => {
+    const fill = vi.fn().mockResolvedValue({ ok: true });
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), fill })(input({
+      config: { url: "https://x", action: "fill", selector: "#email", text: "a@b.c" },
+    }));
+    expect(out.ok).toBe(true);
+    expect(fill).toHaveBeenCalledWith(expect.objectContaining({ url: "https://x", value: "a@b.c", selector: "#email" }));
+  });
+
+  it("runs agentic tasks via adapter.act when action is agentic", async () => {
+    const act = vi.fn().mockResolvedValue({ ok: true, message: "done" });
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), act })(input({
+      config: { url: "https://x", action: "agentic", prompt: "book a seat" },
+    }));
+    expect(out.ok).toBe(true);
+    expect(act).toHaveBeenCalledWith(expect.objectContaining({ prompt: "book a seat" }));
+  });
+
+  it("mints a live view and emits { type: browser } without requiring a url", async () => {
+    const emit = vi.fn();
+    const liveView = vi.fn().mockResolvedValue({ url: "https://live.browser.run/x", targetId: "t1", mode: "tab" });
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), liveView })(input({
+      config: { action: "live_view" },
+      emit,
+    }));
+    expect(out.url).toBe("https://live.browser.run/x");
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "browser", url: "https://live.browser.run/x", targetId: "t1" }));
+  });
+
+  it("runs handoff, emits start + complete, and reports success/reason", async () => {
+    const emit = vi.fn();
+    const handoff = vi.fn().mockResolvedValue({ success: true, reason: "completed", handoffId: "h1" });
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), handoff })(input({
+      config: { action: "handoff", instructions: "click confirm", timeoutMs: 60000 },
+      emit,
+    }));
+    expect(out.success).toBe(true);
+    expect(out.reason).toBe("completed");
+    expect(emit).toHaveBeenNthCalledWith(1, expect.objectContaining({ type: "handoff", status: "started", instructions: "click confirm" }));
+    expect(emit).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: "handoff", status: "complete", success: true, reason: "completed" }));
+  });
+
+  it("passes the chat sessionId into handoff so a chat Approve/Deny can resolve it", async () => {
+    const emit = vi.fn();
+    const handoff = vi.fn().mockResolvedValue({ success: true, reason: "approved-by-chat", handoffId: "h2" });
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), handoff })(input({
+      config: { action: "handoff", instructions: "approve the checkout", timeoutMs: 30000 },
+      globals: { sessionId: "sess-42" },
+      emit,
+    }));
+    expect(out.success).toBe(true);
+    expect(out.reason).toBe("approved-by-chat");
+    expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "sess-42" }));
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "handoff", status: "started", sessionId: "sess-42" }));
+  });
+
+  it("throws when click is not implemented", async () => {
+    await expect(
+      browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }) })(input({
+        config: { url: "https://x", action: "click" },
+      })),
+    ).rejects.toThrow(/no click support/i);
+  });
+
+  it("auto-mints a live view and emits after a page-loading action when adapter.liveView exists", async () => {
+    const emit = vi.fn();
+    const liveView = vi.fn().mockResolvedValue({ url: "https://live.browser.run/goto", targetId: "t1", mode: "tab" });
+    const nav = vi.fn().mockResolvedValue({ ok: true });
+    const out = await browserExecutor({ navigate: nav, extract: async () => ({ data: {} }), liveView })(input({
+      config: { url: "https://x", action: "goto" },
+      emit,
+    }));
+    expect(out.ok).toBe(true);
+    expect(nav).toHaveBeenCalled();
+    expect(liveView).toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "browser", url: "https://live.browser.run/goto", targetId: "t1" }));
+  });
+
+  it("emits a live view alongside a handoff so the human can watch", async () => {
+    const emit = vi.fn();
+    const liveView = vi.fn().mockResolvedValue({ url: "https://live.browser.run/h", targetId: "t2", mode: "tab" });
+    const handoff = vi.fn().mockResolvedValue({ success: true, reason: "completed" });
+    await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), liveView, handoff })(input({
+      config: { action: "handoff", instructions: "approve" },
+      emit,
+    }));
+    expect(liveView).toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "browser", url: "https://live.browser.run/h" }));
+  });
+
+  it("never breaks the action when auto-mint fails (best-effort)", async () => {
+    const emit = vi.fn();
+    const liveView = vi.fn().mockRejectedValue(new Error("add-on not enabled"));
+    const nav = vi.fn().mockResolvedValue({ ok: true });
+    const out = await browserExecutor({ navigate: nav, extract: async () => ({ data: {} }), liveView })(input({
+      config: { url: "https://x", action: "goto" },
+      emit,
+    }));
+    expect(out.ok).toBe(true);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("routes quick actions to adapter.quickAction and returns the payload", async () => {
+    const quickAction = vi.fn().mockResolvedValue({ ok: true, data: { title: "Cloudflare" } });
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), quickAction })(input({
+      config: { url: "https://x", action: "markdown" },
+    }));
+    expect(out.ok).toBe(true);
+    expect(out.data).toEqual({ title: "Cloudflare" });
+    expect(quickAction).toHaveBeenCalledWith(expect.objectContaining({ kind: "markdown", url: "https://x" }));
+  });
+
+  it("quick actions require a url", async () => {
+    const quickAction = vi.fn().mockResolvedValue({ ok: true });
+    await expect(
+      browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), quickAction })(input({
+        config: { action: "json", prompt: "price" },
+      })),
+    ).rejects.toThrow(/Missing required property "url"/);
+    expect(quickAction).not.toHaveBeenCalled();
+  });
+
+  it("surfaces an unknown action as an error result instead of silently extracting", async () => {
+    const extract = vi.fn();
+    const out = await browserExecutor({ navigate: async () => ({ ok: true }), extract })(input({
+      config: { url: "https://x", action: "hover" },
+    }));
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/Unknown browser action "hover"/);
+    expect(extract).not.toHaveBeenCalled();
+  });
+
+  it("normalizes sloppy model aliases onto real actions", async () => {
+    const nav = vi.fn().mockResolvedValue({ ok: true });
+    const out = await browserExecutor({ navigate: nav, extract: async () => ({ data: {} }), quickAction: async () => ({ ok: true, data: {} }) })(input({
+      config: { url: "https://x", action: "open" },
+    }));
+    expect(out.ok).toBe(true);
+    expect(nav).toHaveBeenCalled();
+  });
+
+  it("throws when quickAction is not implemented", async () => {
+    await expect(
+      browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }) })(input({
+        config: { url: "https://x", action: "content" },
+      })),
+    ).rejects.toThrow(/no Quick Action/i);
   });
 });
 

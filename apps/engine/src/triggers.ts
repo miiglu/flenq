@@ -24,6 +24,7 @@ export async function provisionTriggers(
   graph: unknown,
   env: Env,
   ctx: TriggerWiringContext,
+  opts?: { instanceMode?: "test" | "deploy" },
 ): Promise<void> {
   const parsed = FlowGraph.safeParse(graph);
   if (!parsed.success) return;
@@ -57,6 +58,9 @@ export async function provisionTriggers(
 
   for (const schedule of wiring.schedules) {
     if (!env.SCHEDULER_TRIGGER) continue;
-    await env.SCHEDULER_TRIGGER.get(env.SCHEDULER_TRIGGER.idFromName(schedule.triggerKey)).provision(schedule);
+    await env.SCHEDULER_TRIGGER.get(env.SCHEDULER_TRIGGER.idFromName(schedule.triggerKey)).provision({
+      ...schedule,
+      instanceMode: opts?.instanceMode ?? "deploy",
+    });
   }
 }

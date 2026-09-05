@@ -15,7 +15,7 @@ import { InboundEvent, createLogger, errorFields } from "@flenq/shared";
 import { and, asc, desc, eq, gt } from "drizzle-orm";
 import { createEngineDb } from "./db/client";
 import { journals } from "./db/schema";
-import { INBOUND_EVENT_TYPE } from "./inbound";
+import { INBOUND_EVENT_TYPE, routeInboundEvent } from "./inbound";
 import type { AgentParams } from "./params";
 import type { PollConfig } from "./poll/poll-core";
 import { provisionTriggers } from "./triggers";
@@ -79,6 +79,7 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     const body = (await request.json()) as Partial<AgentParams> & {
       mode?: "create" | "resume_or_create";
       sessionId?: string;
+      instanceMode?: "test" | "deploy";
     };
     if (!body.agentId || !body.graph || !body.instanceId) {
       return new Response(JSON.stringify({ error: "agentId, graph, instanceId required" }), { status: 400 });
@@ -88,6 +89,10 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     // and deliver the initial input as an event instead of spawning a duplicate.
     // Editor Run passes `mode: "create"` for a fresh testing instance.
     const mode = body.mode ?? "create";
+    // Test vs deploy: the API passes the authoritative instanceMode (it knows the
+    // editor Run mode). Fall back to deriving from `mode` when absent — editor Run
+    // ("create") is a canvas test; everything else is a deploy.
+    const instanceMode: "test" | "deploy" = body.instanceMode ?? (mode === "create" ? "test" : "deploy");
     let resumed = false;
     if (mode === "resume_or_create") {
       let existing: Awaited<ReturnType<Env["AGENT_WORKFLOW"]["get"]>> | null = null;
@@ -111,7 +116,7 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
             instanceId: body.instanceId,
             agentId: body.agentId,
             ownerId: body.ownerId,
-          });
+          }, { instanceMode });
         }
         // Deliver the initial input as an inbound event so a resumed instance
         // wakes and runs the new input through the graph.
@@ -153,7 +158,7 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
           instanceId: body.instanceId,
           agentId: body.agentId,
           ownerId: body.ownerId,
-        });
+        }, { instanceMode });
       }
     }
     log.info(resumed ? "instance.resumed" : "instance.created", undefined, {
@@ -212,7 +217,7 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     if ("error" in event) {
       return new Response(JSON.stringify({ error: event.error }), { status: 400 });
     }
-    await env.INBOUND_QUEUE.send(event);
+    await routeInboundEvent(env, event);
     return new Response(JSON.stringify({ ok: true, event_id: event.event_id }), { status: 202 });
   }
 
@@ -265,6 +270,32 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
       await stub.dispose();
       return new Response(JSON.stringify({ ok: true, id }), { status: 200 });
     }
+  }
+
+  // Scheduler-trigger control (`trigger_scheduler` cron/fireAt). Pauses, starts
+  // (re-arms), or disposes the per-trigger SchedulerTrigger Durable Object — the
+  // engine half of instance pause/resume/terminate, addressed by triggerKey.
+  // Mirrors the /poll-triggers control route above.
+  if (url.pathname === "/scheduler-triggers") {
+    const id = url.searchParams.get("id");
+    const action = request.method === "PATCH" ? url.searchParams.get("action") : undefined;
+    if (!id || !env.SCHEDULER_TRIGGER) {
+      return new Response(JSON.stringify({ error: "id query param + SCHEDULER_TRIGGER binding required" }), { status: 400 });
+    }
+    const stub = env.SCHEDULER_TRIGGER.get(env.SCHEDULER_TRIGGER.idFromName(id));
+    if (request.method === "DELETE" || action === "dispose") {
+      await stub.dispose();
+      return new Response(JSON.stringify({ ok: true, id }), { status: 200 });
+    }
+    if (request.method === "PATCH" && action === "pause") {
+      await stub.pause();
+      return new Response(JSON.stringify({ ok: true, id, action: "pause" }), { status: 200 });
+    }
+    if (request.method === "PATCH" && action === "start") {
+      const r = await stub.start();
+      return new Response(JSON.stringify({ ok: true, id, action: "start", nextFireAt: r.nextFireAt }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ error: "unsupported action; use DELETE or PATCH ?action=pause|start|dispose" }), { status: 400 });
   }
 
   // Proxied media read: serves R2 objects written by the Media adapter
@@ -353,9 +384,11 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     const { dataAdapter, apiSecretsResolver } = await import("./adapters/data");
     const { apiFlowResolver } = await import("./adapters/flow");
     const { workersAiAdapter } = await import("./adapters/ai");
+    const { memoryStore } = await import("./adapters/memory");
     const registry = buildRegistry({
       ai: env.AI ? workersAiAdapter(env.AI, env.FLENQ_AI_GATEWAY) : undefined,
       data: dataAdapter({ db: env.DB, dataStore: env.DATA_STORE, secretsResolver: apiSecretsResolver(env, env.DB, ownerId) }),
+      memory: memoryStore(env, ownerId),
     } as never);
     const resolveFlow = apiFlowResolver(env, ownerId);
     const inlineStep: unknown = async (_id: string, fn: () => Promise<unknown>) => fn();

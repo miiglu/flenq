@@ -2,59 +2,189 @@ import type { Executor, ExecutorInput } from "../types";
 import { runExecutor, field } from "./util";
 
 /**
- * In-context window (tokens) per text-generation model, sourced from each
- * provider's catalog. The agent executor uses this to budget how many
- * conversation turns fit before the model's window is exceeded (avoids
- * 5021/context-limit errors), and is sized per model so large-context models
- * aren't under-utilized. Unknown models fall back to a safe default. Kept in
- * the engine library so the interpreter and callers share one source of truth.
+ * Single source of truth for per-model token limits: `context` (in-context
+ * window — input + output must fit) and `maxOutput` (the provider's schema
+ * ceiling for `max_tokens`; may equal the full context window, e.g. the 70b and
+ * mistral entries).
+ *
+ * ⚠️ A catalog `maxOutput` equal to the context window is NEVER usable with a
+ * non-empty prompt — the enforcer requires `input + output ≤ context`. Sending
+ * `max_tokens = context` (as the old static `MODEL_MAX_OUTPUTS` did) leaves a
+ * 0-token input budget and every call fails with AiError 8007. The request-time
+ * budget (`budgetMaxTokens`) is what makes these ceilings safe: it clamps output
+ * to `context − input − reserve` at the call boundary.
+ *
+ * Values verified against the Cloudflare Workers AI catalog and models.dev
+ * registry (2026-09-05). Docs are NOT trusted here: e.g. the gemma docs claimed
+ * a 256K window but the API enforces 131,072 (cloudflare-docs#29731) — that is
+ * why the manifest is verified data plus a runtime self-correction from the
+ * enforcer's own 8007 error (see `parseContextOverflow`), never a doc copy.
  */
-export const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
-  // Workers AI (Cloudflare catalog)
-  "@cf/meta/llama-3.2-1b-instruct": 60_000,
-  "@cf/meta/llama-3.2-3b-instruct": 80_000,
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": 24_000,
-  "@cf/google/gemma-4-26b-a4b-it": 256_000,
-  "@cf/mistralai/mistral-small-3.1-24b-instruct": 128_000,
-  "@cf/qwen/qwen3-30b-a3b-fp8": 32_768,
-  "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": 80_000,
-  "@cf/openai/gpt-oss-20b": 128_000,
-  "@cf/openai/gpt-oss-120b": 128_000,
+export interface ModelMetrics {
+  context: number;
+  maxOutput: number;
+}
+
+export const MODEL_METRICS: Record<string, ModelMetrics> = {
+  // Workers AI (Cloudflare catalog). maxOutput = the catalog output ceiling.
+  "@cf/meta/llama-3.2-1b-instruct": { context: 60_000, maxOutput: 4_096 },
+  "@cf/meta/llama-3.2-3b-instruct": { context: 80_000, maxOutput: 4_096 },
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { context: 24_000, maxOutput: 24_000 },
+  "@cf/google/gemma-4-26b-a4b-it": { context: 131_072, maxOutput: 16_384 }, // enforced 131072, not the docs' 262144
+  "@cf/mistralai/mistral-small-3.1-24b-instruct": { context: 128_000, maxOutput: 128_000 },
+  "@cf/qwen/qwen3-30b-a3b-fp8": { context: 32_768, maxOutput: 8_192 },
+  // Reasoning models spend part of the output budget on chain-of-thought, so
+  // give them headroom or the visible answer gets truncated mid-sentence.
+  "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": { context: 80_000, maxOutput: 64_000 },
+  "@cf/openai/gpt-oss-20b": { context: 128_000, maxOutput: 16_384 },
+  "@cf/openai/gpt-oss-120b": { context: 128_000, maxOutput: 16_384 },
   // Anthropic Claude (current lineup per platform.claude.com)
-  "claude-haiku-4-5": 200_000,
-  "claude-haiku-4-5-20251001": 200_000,
-  "claude-sonnet-5": 1_000_000,
-  "claude-opus-5": 1_000_000,
-  "claude-fable-5-1": 1_000_000,
+  "claude-haiku-4-5": { context: 200_000, maxOutput: 8_192 },
+  "claude-haiku-4-5-20251001": { context: 200_000, maxOutput: 8_192 },
+  "claude-sonnet-5": { context: 1_000_000, maxOutput: 64_000 },
+  "claude-opus-5": { context: 1_000_000, maxOutput: 64_000 },
+  "claude-fable-5-1": { context: 1_000_000, maxOutput: 64_000 },
   // OpenAI (current lineup per developers.openai.com)
-  "gpt-5.6-sol": 1_050_000,
-  "gpt-5.6-terra": 1_050_000,
-  "gpt-5.6-luna": 1_050_000,
-  "gpt-5.5": 1_000_000,
-  "gpt-5.5-pro": 1_050_000,
-  "gpt-5.4-mini": 400_000,
+  "gpt-5.6-sol": { context: 1_050_000, maxOutput: 64_000 },
+  "gpt-5.6-terra": { context: 1_050_000, maxOutput: 64_000 },
+  "gpt-5.6-luna": { context: 1_050_000, maxOutput: 64_000 },
+  "gpt-5.5": { context: 1_000_000, maxOutput: 64_000 },
+  "gpt-5.5-pro": { context: 1_050_000, maxOutput: 64_000 },
+  "gpt-5.4-mini": { context: 400_000, maxOutput: 32_768 },
   // Google Gemini (current lineup per ai.google.dev)
-  "gemini-2.5-flash": 1_000_000,
-  "gemini-2.5-pro": 1_000_000,
-  "gemini-3.7-flash": 1_000_000,
-  "gemini-3.6-flash": 1_000_000,
-  "gemini-3.1-pro-preview": 1_000_000,
+  "gemini-2.5-flash": { context: 1_000_000, maxOutput: 8_192 },
+  "gemini-2.5-pro": { context: 1_000_000, maxOutput: 8_192 },
+  "gemini-3.7-flash": { context: 1_000_000, maxOutput: 8_192 },
+  "gemini-3.6-flash": { context: 1_000_000, maxOutput: 8_192 },
+  "gemini-3.1-pro-preview": { context: 1_000_000, maxOutput: 8_192 },
 };
 
-const DEFAULT_CONTEXT_WINDOW = 128_000;
+/** Derived in-context window table (kept for backward-compatible exports). */
+export const MODEL_CONTEXT_WINDOWS: Record<string, number> = Object.fromEntries(
+  Object.entries(MODEL_METRICS).map(([m, v]) => [m, v.context]),
+);
+
+/** Derived output-ceiling table (kept for backward-compatible exports). */
+export const MODEL_MAX_OUTPUTS: Record<string, number> = Object.fromEntries(
+  Object.entries(MODEL_METRICS).map(([m, v]) => [m, v.maxOutput]),
+);
+
+const DEFAULT_METRICS: ModelMetrics = { context: 128_000, maxOutput: 4_096 };
 /** Rules-of-thumb headroom so the model can still emit its output + system/tool text. */
 export const OUTPUT_RESERVE_TOKENS = 2_048;
 
+/** Safe output-cap default when a model isn't in the table. */
+export const DEFAULT_MAX_OUTPUT_TOKENS = DEFAULT_METRICS.maxOutput;
+
+/** Resolve a model's metric set; falls back to a safe default. */
+export function modelMetricsFor(model: string | undefined): ModelMetrics {
+  if (!model) return DEFAULT_METRICS;
+  return MODEL_METRICS[model] ?? DEFAULT_METRICS;
+}
+
+/** Resolve a model's maximum output tokens; falls back to a safe default. */
+export function maxOutputTokensFor(model: string | undefined): number {
+  return modelMetricsFor(model).maxOutput;
+}
+
+/**
+ * Compose the effective output cap: a per-node override (0/absent = none) is
+ * clamped by the model's own maximum, so the model default always wins.
+ */
+export function resolveMaxOutputTokens(
+  model: string | undefined,
+  nodeOverride: number | undefined,
+): number {
+  const modelMax = maxOutputTokensFor(model);
+  if (!nodeOverride || nodeOverride <= 0) return modelMax;
+  return Math.min(nodeOverride, modelMax);
+}
+
 /** Resolve a model's in-context window in tokens; falls back to a safe default. */
 export function contextWindowFor(model: string | undefined): number {
-  if (!model) return DEFAULT_CONTEXT_WINDOW;
-  return MODEL_CONTEXT_WINDOWS[model] ?? DEFAULT_CONTEXT_WINDOW;
+  return modelMetricsFor(model).context;
 }
 
 /** Cheap token estimate (~4 chars/token). Good enough for budget decisions. */
 export function estimateTokens(text: string | undefined): number {
   if (!text) return 0;
   return Math.ceil(text.length / 4);
+}
+
+export interface MaxTokensBudget {
+  /** The `max_tokens` to actually send — never exceeds `context − input − reserve`. */
+  maxTokens: number;
+  inputTokens: number;
+  /** Headroom left after this request's input + output (negative ⇒ the prompt alone overflows). */
+  roomLeft: number;
+}
+
+/**
+ * THE prompt-aware budget — the single worth the call boundary trusts.
+ *
+ * Workers AI (and every provider here) enforces `input_tokens + max_tokens ≤
+ * context_window`. A static per-model output cap breaks the moment the prompt
+ * grows big enough to out-muscle it (the AiError 8007 that the concierge hit:
+ * 70b/mistral maxOutput == full context ⇒ 0-token input budget). Budgeting the
+ * OUTPUT from the actual PROMPT — not from a fixed table — is the only safe rule:
+ *
+ *   maxTokens = min(requested, catalog maxOutput, context − estimateTokens(prompt) − reserve)
+ *
+ * `requested` is the executor's *intent* (node override or model default); the
+ * adapter enforces this ceiling. When the prompt alone exceeds the window
+ * (`roomLeft ≤ 0`) we throw a clear, actionable error instead of sending a
+ * doomed request and letting the provider cough up 8007. `contextOverride`
+ * lets a run-time self-correction (parsed from a past 8007 error) take
+ * precedence over stale manifest data.
+ */
+export function budgetMaxTokens(
+  model: string | undefined,
+  requested: number | undefined,
+  prompt: string | undefined,
+  contextOverride?: number,
+): MaxTokensBudget {
+  const base = modelMetricsFor(model);
+  const context = contextOverride && contextOverride > 0 ? contextOverride : base.context;
+  const inputTokens = estimateTokens(prompt);
+  const roomLeft = context - inputTokens - OUTPUT_RESERVE_TOKENS;
+  if (roomLeft <= 0) {
+    const name = model || "this model";
+    throw new Error(
+      `${name} context is ${context} tokens but the prompt is already ~${inputTokens} tokens (${prompt?.length ?? 0} chars), leaving no room for output` +
+        (contextOverride ? " (per the provider's enforced limit)" : "") +
+        `. Reduce input (less memory/history/tool output) or pick a model with a larger context window.`,
+    );
+  }
+  const requestedSafe = requested && requested > 0 ? Math.min(requested, base.maxOutput) : base.maxOutput;
+  return { maxTokens: Math.max(1, Math.min(requestedSafe, roomLeft)), inputTokens, roomLeft };
+}
+
+/**
+ * Parse the provider's OWN enforcement error. When a request still overflows —
+ * stale manifest, docs drift (gemma 256K vs enforced 131072), a model added
+ * since — the 8007 / 400 body carries the true numbers. Callers use this to
+ * correct the budget in-memory and retry once. Returns null when the message
+ * isn't a recognizable context-limit error.
+ *
+ * Matches both observed shapes:
+ *   "...maximum context length is 24000 tokens. However, you requested 24000
+ *    output tokens and your prompt contains 2911 characters (more than 0
+ *    characters, which is the upper bound for 0 input tokens)..."
+ *   "...maximum context length is 131072 tokens. However, you requested 16000
+ *    output tokens and your prompt contains at least 115073 input tokens, for a
+ *    total of at least 131073 tokens..."
+ */
+export function parseContextOverflow(
+  message: string | unknown,
+): { context: number; inputTokens?: number } | null {
+  const m = String(message ?? "");
+  const ctx = m.match(/maximum context length is\s+([\d,]+)/i);
+  if (!ctx) return null;
+  const input = m.match(/prompt contains(?: at least)?\s+([\d,]+)\s+(?:input tokens?|characters?)/i);
+  return {
+    context: Number(ctx[1]!.replace(/,/g, "")),
+    ...(input ? { inputTokens: Number(input[1]!.replace(/,/g, "")) } : {}),
+  };
 }
 
 /** The model-call egress boundary (spec §5.6). Wired to the AI worker later. */
@@ -64,6 +194,8 @@ export interface AiAdapter {
     model: string;
     prompt: string;
     temperature?: number;
+    /** Output budget. Senders must set `max_tokens` from this (see `maxOutputTokensFor`). */
+    maxOutputTokens?: number;
     signal?: AbortSignal;
   }): Promise<{ text: string; usage?: { inputTokens?: number; outputTokens?: number } }>;
   /**
@@ -78,8 +210,17 @@ export interface AiAdapter {
     model: string;
     prompt: string;
     temperature?: number;
+    /** Output budget. Senders must set `max_tokens` from this (see `maxOutputTokensFor`). */
+    maxOutputTokens?: number;
     signal?: AbortSignal;
-  }): AsyncIterable<{ delta?: string; text?: string; reasoning?: string; reasoningDelta?: string }>;
+  }): AsyncIterable<{
+    delta?: string;
+    text?: string;
+    reasoning?: string;
+    reasoningDelta?: string;
+    /** Terminal finish signal from the provider: "stop" (clean end) or "length" (output capped → reply truncated). */
+    finish?: string;
+  }>;
 }
 
 /**

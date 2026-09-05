@@ -196,6 +196,23 @@ describe("instance.service", () => {
     expect(JSON.parse(await req.text())).toEqual({ action: "terminate" });
   });
 
+  it("control terminate tolerates a 409 from the engine (instance already complete)", async () => {
+    repo.getInstance.mockResolvedValue(instance);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: "no event to process" }), { status: 409 }));
+    await service.controlInstanceService({} as ApiDb, fakeEnv(fetchMock), { id: "u1", role: "user" }, "i1", "terminate");
+    const req = fetchMock.mock.calls[0][0] as Request;
+    expect(req.method).toBe("PATCH");
+    expect(req.url).toContain("/instances/i1");
+  });
+
+  it("control throws 502 when engine control fails on pause", async () => {
+    repo.getInstance.mockResolvedValue(instance);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("boom", { status: 500 }));
+    await expect(
+      service.controlInstanceService({} as ApiDb, fakeEnv(fetchMock), { id: "u1", role: "user" }, "i1", "pause"),
+    ).rejects.toMatchObject({ status: 502 });
+  });
+
   it("control throws 403 for non-owner without read:all", async () => {
     repo.getInstance.mockResolvedValue({ ...instance, ownerId: "someone-else" });
     await expect(

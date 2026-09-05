@@ -13,8 +13,8 @@ export type {
 export { buildRegistry, type Adapters } from "./registry";
 export { conditionExecutor, delayExecutor } from "./executors/logic";
 export { httpExecutor } from "./executors/http";
-export { aiExecutor, type AiAdapter, MODEL_CONTEXT_WINDOWS, contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS } from "./executors/ai";
-export { browserExecutor, type BrowserAdapter } from "./executors/browser";
+export { aiExecutor, type AiAdapter, MODEL_CONTEXT_WINDOWS, MODEL_MAX_OUTPUTS, MODEL_METRICS, type ModelMetrics, contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, maxOutputTokensFor, resolveMaxOutputTokens, modelMetricsFor, budgetMaxTokens, parseContextOverflow, type MaxTokensBudget, DEFAULT_MAX_OUTPUT_TOKENS } from "./executors/ai";
+export { browserExecutor, type BrowserAdapter, type QuickActionKind } from "./executors/browser";
 export { dataExecutor, type DataAdapter } from "./executors/data";
 export { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
 export { mediaExecutor, type MediaAdapter } from "./executors/media";

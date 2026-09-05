@@ -18,14 +18,20 @@
     }
   ],
 
-  // Inbound buffer: Connectors publish InboundEvents here; this Worker consumes
-  // them and resumes the matching agent via sendEvent (spec §5.3).
+  // Inbound fan-out: Connectors publish InboundEvents on class-isolated queues
+  // (chat / trigger / webhook); this Worker consumes all three and resumes the
+  // matching agent via sendEvent (spec §5.3). Splitting by class means a cron or
+  // data_change flood only saturates its own lane, never interactive chat.
   "queues": {
     "producers": [
-      { "queue": "flenq-inbound", "binding": "INBOUND_QUEUE" }
+      { "queue": "flenq-inbound-chat", "binding": "CHAT_QUEUE" },
+      { "queue": "flenq-inbound-trigger", "binding": "TRIGGER_QUEUE" },
+      { "queue": "flenq-inbound-webhook", "binding": "WEBHOOK_QUEUE" }
     ],
     "consumers": [
-      { "queue": "flenq-inbound", "max_batch_size": 10, "max_retries": 3 }
+      { "queue": "flenq-inbound-chat", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
+      { "queue": "flenq-inbound-trigger", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
+      { "queue": "flenq-inbound-webhook", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 }
     ]
   },
 
@@ -94,7 +100,8 @@
   // spec §3.8). MemoryDO (SQLite) is the source of truth; VECTORIZE is the retrieval
   // index. The index's `dimension` (768) + `metric` (cosine) are set at creation and
   // must match @cf/baai/bge-base-en-v1.5. Queues + vectorize indexes are account-level
-  // resources with per-env names: dev `flenq-inbound`/`flenq-memory`, staging
+  // resources with per-env names: dev `flenq-inbound-{chat,trigger,webhook}`,
+  // `flenq-memory`, staging `...-staging`, production `...-prod`. Create each
   // `...-staging`, production `...-prod`. Create each remote index before its first
   // deploy, e.g.:
   //   npx wrangler vectorize create flenq-memory --dimensions 768 --metric cosine
@@ -138,10 +145,14 @@
       ],
       "queues": {
         "producers": [
-          { "queue": "flenq-inbound-staging", "binding": "INBOUND_QUEUE" }
+          { "queue": "flenq-inbound-chat-staging", "binding": "CHAT_QUEUE" },
+          { "queue": "flenq-inbound-trigger-staging", "binding": "TRIGGER_QUEUE" },
+          { "queue": "flenq-inbound-webhook-staging", "binding": "WEBHOOK_QUEUE" }
         ],
         "consumers": [
-          { "queue": "flenq-inbound-staging", "max_batch_size": 10, "max_retries": 3 }
+          { "queue": "flenq-inbound-chat-staging", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
+          { "queue": "flenq-inbound-trigger-staging", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
+          { "queue": "flenq-inbound-webhook-staging", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 }
         ]
       },
       "browser": { "binding": "BROWSER" },
@@ -181,10 +192,14 @@
       ],
       "queues": {
         "producers": [
-          { "queue": "flenq-inbound-prod", "binding": "INBOUND_QUEUE" }
+          { "queue": "flenq-inbound-chat-prod", "binding": "CHAT_QUEUE" },
+          { "queue": "flenq-inbound-trigger-prod", "binding": "TRIGGER_QUEUE" },
+          { "queue": "flenq-inbound-webhook-prod", "binding": "WEBHOOK_QUEUE" }
         ],
         "consumers": [
-          { "queue": "flenq-inbound-prod", "max_batch_size": 10, "max_retries": 3 }
+          { "queue": "flenq-inbound-chat-prod", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
+          { "queue": "flenq-inbound-trigger-prod", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
+          { "queue": "flenq-inbound-webhook-prod", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 }
         ]
       },
       "browser": { "binding": "BROWSER" },

@@ -105,6 +105,7 @@ export class Interpreter {
       step: this.step,
       log: this.log,
       signal: this.signal,
+      emit: this.emit,
     });
   }
 
