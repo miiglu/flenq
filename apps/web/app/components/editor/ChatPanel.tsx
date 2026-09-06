@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, InlineLoading, InlineNotification, Tile } from "@carbon/react";
-import { Send, Chat, Renew, Warning, Copy, Checkmark, Share, Document, Download, Attachment, Close, ErrorOutline } from "@carbon/icons-react";
+import { Send, Stop, Chat, Renew, Warning, Copy, Checkmark, Share, Document, Download, Attachment, Close, ErrorOutline } from "@carbon/icons-react";
 import { currentUser } from "~/lib/auth";
 import { FormattedText } from "./FormattedText";
 import { startHeartbeat } from "./heartbeat";
@@ -22,6 +22,8 @@ export type ChatMessage = {
   at: string;
   error?: string;
   media?: ChatMedia[];
+  /** Spec §8 — the assistant reply was stopped by the user; text is a partial. */
+  stoppedByUser?: boolean;
 };
 
 // An attachment being uploaded before it's attached to a send. Mirrors the
@@ -306,10 +308,19 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
   const [connected, setConnected] = useState(false);
   const [thinking, setThinking] = useState<string | null>(null);
   const [live, setLive] = useState<{ id: string; text: string } | null>(null);
+  // Mirror of the live bubble's text for handlers that run in stale closures.
+  const liveTextRef = useRef("");
   const [reasoning, setReasoning] = useState("");
   const [reasoningComplete, setReasoningComplete] = useState(false);
   const [tools, setTools] = useState<ToolCard[]>([]);
   const [handoff, setHandoff] = useState<HandoffState | null>(null);
+  // Send→Stop (spec §8): a turn is "running" from dispatch until its final
+  // message lands (or a cancel completes) — the composer swaps Send for Stop.
+  const [running, setRunning] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  // Messages typed while a turn runs are queued and auto-sent on completion.
+  const queued = useRef<Array<{ text: string; media: ChatMedia[] }>>([]);
+  const [queuedCount, setQueuedCount] = useState(0);
   const [reconnectKey, setReconnectKey] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -382,7 +393,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
           const data = JSON.parse(raw) as Record<string, unknown>;
           const t = (data as { type?: string }).type;
           if (t === "history") {
-            const hist = ((data as { messages?: unknown }).messages ?? []) as Array<{ text?: string; messageId?: string; ts?: number; timestamp?: string; sender?: string; role?: string }>;
+            const hist = ((data as { messages?: unknown }).messages ?? []) as Array<{ text?: string; messageId?: string; ts?: number; timestamp?: string; sender?: string; role?: string; stoppedByUser?: boolean }>;
             if (hist.length) {
               setMessages((prev) => {
                 const byText = new Set(prev.map((m) => `${m.role}:${m.text}`));
@@ -393,6 +404,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
                     role: roleOf(m),
                     text: String(m.text),
                     at: m.timestamp ?? (m.ts ? new Date(m.ts).toISOString() : new Date().toISOString()),
+                    ...(m.stoppedByUser ? { stoppedByUser: true } : {}),
                   }));
                 return add.length ? [...prev, ...add] : prev;
               });
@@ -417,9 +429,29 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
           // Flenqing status: reasoning about a question.
           if (t === "status") {
             const status = String((data as { status?: unknown }).status ?? "");
-            if (status === "thinking") setThinking("Flenqing…");
-            else if (status === "complete" || status === "truncated") {
+            if (status === "thinking") {
+              setThinking("Flenqing…");
+              setRunning(true);
+            } else if (status === "complete" || status === "truncated") {
               setThinking(null);
+              // Agent finished its loop. For flows with a chat_output the final
+              // message lands right after; for flows without one this is the
+              // turn end — either way the composer unlocks (Send→Stop on next).
+              setRunning(false);
+            }
+            return;
+          }
+          // Send→Stop (spec §8): `accepted` flips the Stop button to a spinner
+          // (the engine picked the cancel up); `complete` means the turn
+          // stopped — keep whatever was streamed and unlock the composer.
+          if (t === "cancel") {
+            const status = String((data as { status?: unknown }).status ?? "");
+            if (status === "accepted") {
+              setCancelling(true);
+            } else if (status === "complete") {
+              setCancelling(false);
+              setThinking(null);
+              setRunning(false);
             }
             return;
           }
@@ -459,6 +491,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
             const delta = String((data as { delta?: unknown }).delta ?? "");
             const id = String((data as { messageId?: unknown }).messageId ?? "live");
             if (delta) {
+              liveTextRef.current += delta;
               setLive((prev) => ({ id: prev?.id ?? id, text: (prev?.text ?? "") + delta }));
             }
             return;
@@ -472,17 +505,24 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
             const timestamp = (data as { timestamp?: string }).timestamp ?? (ts ? new Date(ts).toISOString() : new Date().toISOString());
             const mid = String((data as { messageId?: string }).messageId ?? "");
             const media = (data as { media?: ChatMedia[] }).media ?? [];
+            const stoppedByUser = (data as { stoppedByUser?: unknown }).stoppedByUser === true;
             setMessages((prev) => {
               if (prev.some((m) => m.role === role && m.text === text)) {
                 // Re-broadcast of a bubble we already rendered (e.g. optimistic user) —
                 // just make sure any media is attached.
-                return prev.map((m) => (m.role === role && m.text === text && media.length ? { ...m, media } : m));
+                return prev.map((m) => (m.role === role && m.text === text && (media.length || stoppedByUser) ? { ...m, media: media.length ? media : m.media, ...(stoppedByUser ? { stoppedByUser: true } : {}) } : m));
               }
-              return [...prev, { id: `m-${Date.now()}-${mid}`, role, text, at: timestamp, media: media.length ? media : undefined }];
+              return [...prev, { id: `m-${Date.now()}-${mid}`, role, text, at: timestamp, media: media.length ? media : undefined, ...(stoppedByUser ? { stoppedByUser: true } : {}) }];
             });
             setLive(null);
+            liveTextRef.current = "";
             setThinking(null);
             setReasoningComplete(true);
+            // The assistant's final message ends the turn (user broadcasts don't).
+            if (role === "assistant") {
+              setRunning(false);
+              setCancelling(false);
+            }
           }
         } catch {
           // ignore malformed
@@ -596,7 +636,82 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     });
   }, []);
 
-  const send = useCallback(async () => {
+  const dispatch = useCallback(
+    async (text: string, ready: ChatMedia[]) => {
+      if (!sessionId) return;
+      setSendError(null);
+      setReasoning("");
+      setReasoningComplete(false);
+      setTools([]);
+      setHandoff(null);
+      const optimistic: ChatMessage = {
+        id: `opt-${Date.now()}`,
+        role: "user",
+        text,
+        at: new Date().toISOString(),
+        media: ready.length ? ready : undefined,
+      };
+      setMessages((prev) => [...prev, optimistic]);
+      setInput("");
+      liveTextRef.current = "";
+
+      // eslint-disable-next-line no-console
+      console.log("[ChatPanel] send try", { sessionId, text: text.slice(0, 80), media: ready.length, wsOpen: wsRef.current?.readyState === WebSocket.OPEN });
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        setRunning(true);
+        try {
+          ws.send(JSON.stringify({ text, media: ready.length ? ready : undefined }));
+          setSending(false);
+          return;
+        } catch (e) {
+          console.error("[ChatPanel] ws send failed, fallback http", e);
+        }
+      }
+      setRunning(false);
+
+      // Fallback HTTP POST /chat/<session> → API proxies to engine DO → INBOUND_QUEUE.
+      const base = chatBase();
+      const url = base ? `${base}/chat/${encodeURIComponent(sessionId)}` : `/chat/${encodeURIComponent(sessionId)}`;
+      // eslint-disable-next-line no-console
+      console.log("[ChatPanel] send via http", { url, sessionId });
+      const user = (() => {
+        try {
+          return currentUser();
+        } catch {
+          return null;
+        }
+      })();
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (user) {
+        headers["x-user-id"] = user.id;
+        headers["x-user-role"] = user.role;
+      }
+      try {
+        setSending(true);
+        const res = await fetch(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ text, media: ready.length ? ready : undefined, sessionId, channel: "web-chat" }),
+        });
+        if (!res.ok) {
+          const t = await res.text().catch(() => "");
+          throw new Error(t || `Send failed ${res.status}`);
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setSendError(msg);
+        setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? { ...m, error: msg } : m)));
+      } finally {
+        setSending(false);
+      }
+    },
+    [sessionId],
+  );
+
+  // Send→Stop (spec §8): queue messages typed while a turn runs, dispatch when
+  // the composer unlocks.
+  const send = useCallback(() => {
     const text = input.trim();
     const ready = drafts
       .filter((d) => d.status === "done" && d.url)
@@ -609,74 +724,39 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
         kind: d.kind,
       }));
     if ((!text && !ready.length) || drafts.some((d) => d.status === "uploading") || !sessionId) return;
-    setSending(true);
-    setSendError(null);
-    setReasoning("");
-    setReasoningComplete(false);
-    setTools([]);
-    setHandoff(null);
-    const optimistic: ChatMessage = {
-      id: `opt-${Date.now()}`,
-      role: "user",
-      text,
-      at: new Date().toISOString(),
-      media: ready.length ? ready : undefined,
-    };
-    setMessages((prev) => [...prev, optimistic]);
-    setInput("");
+    // Clear the drafts; on the queued path they're carried inside the queue entry.
     setDrafts((prev) => {
       for (const d of prev) if (d.preview) URL.revokeObjectURL(d.preview);
       return [];
     });
+    if (running) {
+      queued.current.push({ text, media: ready });
+      setQueuedCount(queued.current.length);
+      setInput("");
+      return;
+    }
+    void dispatch(text, ready);
+  }, [input, drafts, sessionId, running, dispatch]);
 
-    // eslint-disable-next-line no-console
-    console.log("[ChatPanel] send try", { sessionId, text: text.slice(0, 80), media: ready.length, wsOpen: wsRef.current?.readyState === WebSocket.OPEN });
+  // Auto-send the next queued message once the current turn completes.
+  useEffect(() => {
+    if (running) return;
+    if (queued.current.length) {
+      const next = queued.current.shift()!;
+      setQueuedCount(queued.current.length);
+      void dispatch(next.text, next.media);
+    }
+  }, [running, dispatch]);
+
+  const stop = useCallback(() => {
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(JSON.stringify({ text, media: ready.length ? ready : undefined }));
-        setSending(false);
-        return;
-      } catch (e) {
-        console.error("[ChatPanel] ws send failed, fallback http", e);
-      }
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setSendError("A live connection is required to stop the current run.");
+      return;
     }
-
-    // Fallback HTTP POST /chat/<session> → API proxies to engine DO → INBOUND_QUEUE.
-    const base = chatBase();
-    const url = base ? `${base}/chat/${encodeURIComponent(sessionId)}` : `/chat/${encodeURIComponent(sessionId)}`;
-    // eslint-disable-next-line no-console
-    console.log("[ChatPanel] send via http", { url, sessionId });
-    const user = (() => {
-      try {
-        return currentUser();
-      } catch {
-        return null;
-      }
-    })();
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    if (user) {
-      headers["x-user-id"] = user.id;
-      headers["x-user-role"] = user.role;
-    }
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ text, media: ready.length ? ready : undefined, sessionId, channel: "web-chat" }),
-      });
-      if (!res.ok) {
-        const t = await res.text().catch(() => "");
-        throw new Error(t || `Send failed ${res.status}`);
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setSendError(msg);
-      setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? { ...m, error: msg } : m)));
-    } finally {
-      setSending(false);
-    }
-  }, [input, drafts, sessionId]);
+    ws.send(JSON.stringify({ kind: "cancel" }));
+    setCancelling(true);
+  }, []);
 
   const sendHandoffDecision = (action: "approve" | "deny") => {
     const ws = wsRef.current;
@@ -688,10 +768,15 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
   const clearChat = useCallback(() => {
     setMessages([]);
     setLive(null);
+    liveTextRef.current = "";
     setThinking(null);
     setReasoning("");
     setTools([]);
     setHandoff(null);
+    setRunning(false);
+    setCancelling(false);
+    queued.current = [];
+    setQueuedCount(0);
   }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -861,7 +946,9 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
                 style={{ alignSelf: "flex-start", maxWidth: "92%", color: "var(--cds-text-primary)", fontSize: "0.875rem", lineHeight: 1.5, wordBreak: "break-word", whiteSpace: "pre-wrap" }}
               >
                 <FormattedText text={live.text} />
-                <span className="flenq-caret" style={{ display: "inline-block", width: "0.5rem", height: "1rem", background: "currentColor", animation: "flenqBlink 0.9s step-end infinite", opacity: 0.7, verticalAlign: "text-bottom", marginLeft: 1 }} />
+                {!cancelling && (
+                  <span className="flenq-caret" style={{ display: "inline-block", width: "0.5rem", height: "1rem", background: "currentColor", animation: "flenqBlink 0.9s step-end infinite", opacity: 0.7, verticalAlign: "text-bottom", marginLeft: 1 }} />
+                )}
               </div>
             )}
             {thinking && (
@@ -1012,7 +1099,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
                 }
               }}
               disabled={sending || drafts.some((d) => d.status === "uploading")}
-              placeholder={connected ? (drafts.some((d) => d.status === "uploading") ? "Uploading…" : "Message…") : "Reconnecting… Message will send via HTTP"}
+              placeholder={cancelling ? "Stopping…" : connected ? (drafts.some((d) => d.status === "uploading") ? "Uploading…" : running ? "Type to queue — sends when the reply lands" : "Message…") : "Reconnecting… Message will send via HTTP"}
               style={{
                 flex: 1,
                 border: "none",
@@ -1025,45 +1112,83 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
                 minWidth: 0,
               }}
             />
-            {/* Circular send button — appears once there is something to send */}
-            <span
-              style={{
-                display: "inline-flex",
-                width: 34,
-                height: 34,
-                flexShrink: 0,
-                borderRadius: "50%",
-                alignItems: "center",
-                justifyContent: "center",
-                background: canSend ? "#0f62fe" : "var(--cds-layer-02)",
-                color: canSend ? "var(--cds-text-on-color)" : "var(--cds-text-disabled)",
-                cursor: canSend ? "pointer" : "default",
-                border: "none",
-                opacity: canSend ? 1 : 0,
-                transform: canSend ? "scale(1)" : "scale(0.6)",
-                transition: "opacity 0.18s ease, transform 0.18s ease, background 0.15s ease",
-                boxShadow: canSend ? "0 1px 4px rgba(0,0,0,0.25)" : "none",
-              }}
-              role="button"
-              tabIndex={canSend ? 0 : -1}
-              aria-label="Send"
-              title="Send"
-              onClick={() => {
-                if (canSend) void send();
-              }}
-              onKeyDown={(e) => {
-                if ((e.key === "Enter" || e.key === " ") && canSend) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-            >
-              <Send size={16} style={{ pointerEvents: "none" }} />
-            </span>
+            {/* Send⇄Stop (spec §8): Send appears when there's something to send
+                and no turn is running; a running turn swaps it for Stop. */}
+            {running || cancelling ? (
+              <span
+                style={{
+                  display: "inline-flex",
+                  width: 34,
+                  height: 34,
+                  flexShrink: 0,
+                  borderRadius: "50%",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: cancelling ? "var(--cds-layer-02)" : "#da1e28",
+                  color: cancelling ? "var(--cds-text-secondary)" : "var(--cds-text-on-color)",
+                  cursor: cancelling ? "default" : "pointer",
+                  border: "none",
+                  opacity: 1,
+                  boxShadow: cancelling ? "none" : "0 1px 4px rgba(0,0,0,0.25)",
+                }}
+                role="button"
+                tabIndex={cancelling ? -1 : 0}
+                aria-label={cancelling ? "Stopping…" : "Stop current run"}
+                title={cancelling ? "Stopping…" : "Stop current run"}
+                onClick={() => {
+                  if (!cancelling) stop();
+                }}
+                onKeyDown={(e) => {
+                  if ((e.key === "Enter" || e.key === " ") && !cancelling) {
+                    e.preventDefault();
+                    stop();
+                  }
+                }}
+              >
+                {cancelling ? <InlineLoading size={16} style={{ pointerEvents: "none" }} /> : <Stop size={16} style={{ pointerEvents: "none" }} />}
+              </span>
+            ) : (
+              <span
+                style={{
+                  display: "inline-flex",
+                  width: 34,
+                  height: 34,
+                  flexShrink: 0,
+                  borderRadius: "50%",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: canSend ? "#0f62fe" : "var(--cds-layer-02)",
+                  color: canSend ? "var(--cds-text-on-color)" : "var(--cds-text-disabled)",
+                  cursor: canSend ? "pointer" : "default",
+                  border: "none",
+                  opacity: canSend ? 1 : 0,
+                  transform: canSend ? "scale(1)" : "scale(0.6)",
+                  transition: "opacity 0.18s ease, transform 0.18s ease, background 0.15s ease",
+                  boxShadow: canSend ? "0 1px 4px rgba(0,0,0,0.25)" : "none",
+                }}
+                role="button"
+                tabIndex={canSend ? 0 : -1}
+                aria-label="Send"
+                title="Send"
+                onClick={() => {
+                  if (canSend) void send();
+                }}
+                onKeyDown={(e) => {
+                  if ((e.key === "Enter" || e.key === " ") && canSend) {
+                    e.preventDefault();
+                    void send();
+                  }
+                }}
+              >
+                <Send size={16} style={{ pointerEvents: "none" }} />
+              </span>
+            )}
           </div>
         </div>
         <div style={{ fontSize: "0.68rem", color: "var(--cds-text-helper)", padding: "0 0 0.5rem" }}>
           {connected ? "Live" : "Reconnecting"} · Session {sessionId.slice(0, 8)} · Enter to send · attach / paste / drop files
+          {running ? (cancelling ? " · Stopping…" : " · Stop cancels the current reply") : ""}
+          {queuedCount > 0 ? ` · ${queuedCount} queued` : ""}
         </div>
       </div>
     </div>
@@ -1156,6 +1281,12 @@ function MessageBubble({ message }: { message: ChatMessage }) {
               }}
             >
               <FormattedText text={message.text} />
+            </div>
+          )}
+          {message.stoppedByUser && (
+            <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", fontSize: "0.68rem", color: "var(--cds-text-secondary)", marginTop: "0.25rem" }}>
+              <Stop size={11} />
+              <span>Stopped by you — this reply is incomplete.</span>
             </div>
           )}
           {hasMedia && (

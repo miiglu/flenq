@@ -505,6 +505,11 @@ export const agentExecutor = (
       let finalText = "";
       let reasoningBuf = "";
       let loggedReasoning = false;
+      // True when the user stopped the turn (spec §8 — Send→Stop). Cooperative:
+      // checked only between ReAct iterations, so the run keeps whatever was
+      // streamed so far, marks the reply `stoppedByUser`, and never commits the
+      // partial as a complete/final answer (memory/context append is skipped).
+      let stoppedByUser = false;
       // True when the provider stream ended with finish=length (output cap hit).
       // Prevents a mid-sentence reply from being silently committed as complete.
       let truncated = false;
@@ -549,6 +554,14 @@ export const agentExecutor = (
         pendingProto = "";
         liveMode = false;
         suppressed = false;
+        // Send→Stop (spec §8): stop at the iteration boundary. Whatever text
+        // was already streamed stays visible; the reply is marked stopped and
+        // never treated as a complete answer.
+        if (await input.cancelCheck?.()) {
+          stoppedByUser = true;
+          emit?.({ type: "cancel", status: "complete" });
+          break;
+        }
         const conversation = [
           `<<system>>\n${system}`,
           ...keepWithin([...history, ...sessionTurns]).map((t) => `<<${t.role}>>\n${t.content}`),
@@ -719,16 +732,19 @@ export const agentExecutor = (
         break;
       }
 
-      if (key && memory) {
+      // Never commit a stopped run into durable memory — the partial is not a
+      // completed answer and would poison the next turn's recall with fragments.
+      if (!stoppedByUser && key && memory) {
         await memory.append(key, sessionTurns.filter((t) => t.role !== "tool"));
       }
 
-      if (streaming) emit?.({ type: "status", status: truncated ? "truncated" : "complete" });
+      if (streaming && !stoppedByUser) emit?.({ type: "status", status: truncated ? "truncated" : "complete" });
 
       return {
         text: finalText,
         fallback: false,
-        ...(truncated ? { truncated: true } : {}),
+        ...(truncated && !stoppedByUser ? { truncated: true } : {}),
+        ...(stoppedByUser ? { stoppedByUser: true } : {}),
         ...(carriedMedia.length ? { media: dedupeMedia(carriedMedia) } : {}),
       };
     });

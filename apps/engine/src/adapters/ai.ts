@@ -129,6 +129,150 @@ export function r2MediaResolver(bucket: R2Bucket): MediaResolver {
   };
 }
 
+// ---- Image generation (spec §4) ---------------------------------------------
+
+/**
+ * Decode a (possibly `data:`-URI-prefixed) base64 string into raw bytes.
+ * Some generators (e.g. FLUX.1) emit `data:image/jpeg;charset=utf-8;base64,<…>`;
+ * stripping the prefix before `atob` keeps every shape decodable.
+ */
+function b64ToBytes(b64: string): Uint8Array {
+  const raw = stripDataPrefix(b64);
+  const binary = atob(raw);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Base64 payload (validating charset + a minimum length so `"false"`-like
+ *  short strings never decode into junk image bytes). A `data:` URI prefix (e.g.
+ *  `data:image/jpeg;charset=utf-8;base64,<…>`) is tolerated via `stripDataPrefix`. */
+function isLikelyB64(value: string): boolean {
+  const raw = stripDataPrefix(value);
+  return raw.length >= 8 && /^[A-Za-z0-9+/=\s]+$/.test(raw);
+}
+
+/** Turn a base64 string (data URI or raw bytes) into a decoded image. */
+function b64ToImage(b64: string): { bytes: ArrayBuffer; contentType: string } {
+  const mime = mimeFromDataUri(b64) ?? "image/png";
+  return { bytes: b64ToBytes(b64).buffer as ArrayBuffer, contentType: mime };
+}
+
+/** Drain a ReadableStream into one ArrayBuffer (SDXL's binary output). */
+async function streamToArrayBuffer(stream: ReadableStream): Promise<ArrayBuffer> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer as ArrayBuffer;
+}
+
+/**
+ * Recursively salvage a base64-encoded image out of ANY binding/API result
+ * shape: `{ image }` (FLUX.1/FLUX.2), `{ image_base64 }` (legacy), OpenAI's
+ * `{ data: [{ b64_json }] }`, Gemini `inlineData`, and Imagen-style
+ * `predictions[].bytesBase64Encoded`. Depth-capped so cyclic JSON can't loop.
+ */
+function parseB64Image(value: unknown, depth: number): { bytes: ArrayBuffer; contentType: string } | null {
+  if (value == null || depth > 4) return null;
+  if (typeof value === "string") {
+    return isLikelyB64(value) ? b64ToImage(value) : null;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const found = parseB64Image(entry, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    for (const key of ["image", "image_base64", "b64_json", "result", "bytesBase64Encoded"]) {
+      const v = o[key];
+      if (typeof v === "string" && isLikelyB64(v)) return b64ToImage(v);
+    }
+    // OpenAI edits/generations: `data` may be `[{ b64_json | url }]`.
+    const data = o.data;
+    if (Array.isArray(data)) {
+      const found = parseB64Image(data, depth + 1);
+      if (found) return found;
+    }
+    // Gemini `candidates[].content.parts[].inlineData.{mimeType,data}`
+    for (const key of Object.keys(o)) {
+      const found = parseB64Image(o[key], depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/** Normalize a Workers AI generator binding result into image bytes. */
+async function bytesFromGenResult(result: unknown, model: string): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  if (result instanceof ArrayBuffer) return { bytes: result, contentType: "image/png" };
+  if (result instanceof Uint8Array) return { bytes: result.buffer as ArrayBuffer, contentType: "image/png" };
+  // SDXL-Lightning returns a binary ReadableStream from the binding.
+  if (result instanceof ReadableStream) {
+    return { bytes: await streamToArrayBuffer(result), contentType: "image/png" };
+  }
+  if (result instanceof Blob) {
+    return { bytes: await result.arrayBuffer(), contentType: result.type || "image/png" };
+  }
+  if (typeof (result as { arrayBuffer?: unknown })?.arrayBuffer === "function") {
+    return {
+      bytes: await (result as Response).arrayBuffer(),
+      contentType: (result as Response).headers?.get?.("content-type") ?? "image/png",
+    };
+  }
+  const salvaged = parseB64Image(result, 0);
+  if (salvaged) return salvaged;
+  throw new Error(`Image generator '${model}' returned an unexpected response format`);
+}
+
+/** Convert a resolved reference image into a multipart form-data Blob. */
+async function b64ToBlob(ref: MediaRef, mediaResolver?: MediaResolver): Promise<Blob> {
+  const { b64, mime } = await toBase64(ref, mediaResolver);
+  return new Blob([new Uint8Array(b64ToBytes(b64))], { type: mime });
+}
+
+/**
+ * Build the FLUX.2 [dev/klein] multipart form-data payload. This model family
+ * REQUIRES multipart input even for a prompt-only request, and accepts up to 4
+ * reference images as `input_image_0..3` (the `AI` binding repackages the form
+ * as a `{ body: ReadableStream, contentType }` pair).
+ */
+async function flux2Multipart(
+  prompt: string,
+  images: MediaRef[] | undefined,
+  mediaResolver?: MediaResolver,
+): Promise<{ body: ReadableStream; contentType: string }> {
+  const form = new FormData();
+  form.append("prompt", prompt);
+  if (images) {
+    const refs = images.slice(0, 4);
+    for (let i = 0; i < refs.length; i++) {
+      form.append(`input_image_${i}`, await b64ToBlob(refs[i]!, mediaResolver), `ref${i}`);
+    }
+  }
+  const formRequest = new Request("https://flenq.invalid/flux2", { method: "POST", body: form });
+  return {
+    body: formRequest.body as ReadableStream,
+    contentType: formRequest.headers.get("content-type") ?? "multipart/form-data",
+  };
+}
+
 /** OpenAI content blocks: image_url entries then a trailing text block. */
 async function openAiUserContent(prompt: string, images?: MediaRef[], mediaResolver?: MediaResolver): Promise<unknown> {
   if (!images || images.length === 0) return prompt;
@@ -219,29 +363,48 @@ export function workersAiAdapter(
         });
       });
     },
-    async generateImage({ model, prompt, negativePrompt, signal }) {
+    async generateImage({ model, prompt, negativePrompt, images, signal, apiKey }) {
       const provider = model.split("/")[0];
-      if (provider === "openai" || provider === "claude" || provider === "gemini" || provider === "replicate") {
-        throw new Error(`Image generation only supported on Platform (Workers AI) — provider '${provider}' needs its image API, not this binding`);
+      if (provider === "openai" || provider === "gemini") {
+        if (!apiKey) {
+          throw new Error(
+            `BYOK image provider '${provider}' requires an API key — pick the block's "API key" field in the inspector (Settings -> Secrets), or add it as ${provider.toUpperCase()}_API_KEY`,
+          );
+        }
+        const byok = byokAdapter(apiKey, { mediaResolver: options.mediaResolver });
+        return byok.generateImage!({ model, prompt, negativePrompt, images, signal });
       }
-      const result = (await ai.run(model, {
-        prompt,
-        ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
-      } as never, {
+      if (provider === "claude" || provider === "replicate") {
+        throw new Error(`Image generation unsupported for BYOK provider '${provider}' — use openai or gemini`);
+      }
+      const opts = {
         ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
         ...(signal ? { signal } : {}),
-      })) as unknown;
-      if (result instanceof ArrayBuffer) return { bytes: result, contentType: "image/png" };
-      if (result instanceof Uint8Array) return { bytes: result.buffer as ArrayBuffer, contentType: "image/png" };
-      // Some image models return an OpenAI-shaped reading object; salvage what
-      // we can before giving up so a bad cast fails loudly instead of silently.
-      const maybe = result as { image_base64?: string; image?: string };
-      if (typeof maybe.image_base64 === "string") {
-        const bin = atob(maybe.image_base64);
-        const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-        return { bytes: bytes.buffer as ArrayBuffer, contentType: "image/png" };
+      };
+      // FLUX.2 [dev / klein-4b / klein-9b]: multipart form-data input (required
+      // even for a prompt-only request). Reference images ride along as
+      // `input_image_0..3`. Output is `{ image: base64 }`.
+      if (model.includes("flux-2")) {
+        const multipart = await flux2Multipart(prompt, images, options.mediaResolver);
+        const result = (await ai.run(model, { multipart } as never, opts)) as unknown;
+        return bytesFromGenResult(result, model);
       }
-      throw new Error(`Image generator '${model}' returned an unexpected response format`);
+      // SDXL Lightning: JSON input; img2img via `image_b64`; the binding hands
+      // back a binary ReadableStream (not a JSON object).
+      if (model.includes("stable-diffusion-xl")) {
+        const payload: Record<string, unknown> = { prompt };
+        if (negativePrompt) payload.negative_prompt = negativePrompt;
+        if (images && images.length > 0) {
+          const { b64 } = await toBase64(images[0]!, options.mediaResolver);
+          payload.image_b64 = b64;
+        }
+        const result = (await ai.run(model, payload as never, opts)) as unknown;
+        return bytesFromGenResult(result, model);
+      }
+      // FLUX.1 Schnell: JSON `{ prompt, seed }` → `{ image: base64 }` (JPEG).
+      // No negative_prompt field, and reference images are unsupported.
+      const result = (await ai.run(model, { prompt, seed: Math.floor(Math.random() * 2_147_483_647) } as never, opts)) as unknown;
+      return bytesFromGenResult(result, model);
     },
     async *generateStream({ model, prompt, temperature, maxOutputTokens, images, visionModel, signal }) {
       if (!model) throw new Error("AI block requires a model");
@@ -350,7 +513,131 @@ export function byokAdapter(apiKey: string, options: { mediaResolver?: MediaReso
         throw new Error(`Streaming unsupported for BYOK provider '${provider}' — use openai, claude, or gemini`);
       }
     },
+    async generateImage({ model, prompt, images, signal }) {
+      if (!model) throw new Error("BYOK requires a model");
+      const provider = model.split("/")[0];
+      if (provider === "openai") {
+        return generateOpenAiImage(model.replace(/^openai\//, ""), prompt, images, apiKey, mediaResolver, signal);
+      }
+      if (provider === "gemini") {
+        return generateGeminiImage(model.replace(/^gemini\//, ""), prompt, images, apiKey, mediaResolver, signal);
+      }
+      throw new Error(`BYOK image generation unsupported for provider '${provider}' — use openai or gemini`);
+    },
   };
+}
+
+/**
+ * OpenAI `gpt-image-*` generation (spec §4, BYOK). Text-only → the images
+ * `generations` endpoint (JSON); with reference images → the `edits` endpoint
+ * (multipart form-data, one `image` file per reference). Both return
+ * `{ data: [{ b64_json }] }`; URLs (rare) are downloaded as a fallback.
+ */
+async function generateOpenAiImage(
+  model: string,
+  prompt: string,
+  images: MediaRef[] | undefined,
+  apiKey: string,
+  mediaResolver: MediaResolver | undefined,
+  signal?: AbortSignal,
+): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  if (!images || images.length === 0) {
+    const res = await fetch("https://api.openai.com/v1/images/generations", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model, prompt, n: 1 }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`OpenAI images ${res.status}: ${await res.text()}`);
+    const data = (await res.json()) as unknown;
+    return openAiImageFromData(data, model);
+  }
+  const form = new FormData();
+  form.append("model", model);
+  form.append("prompt", prompt);
+  form.append("n", "1");
+  for (let i = 0; i < images.length; i++) {
+    const { b64, mime } = await toBase64(images[i]!, mediaResolver);
+    form.append("image", new Blob([new Uint8Array(b64ToBytes(b64))], { type: mime }), `ref${i}`);
+  }
+  const res = await fetch("https://api.openai.com/v1/images/edits", {
+    method: "POST",
+    headers: { authorization: `Bearer ${apiKey}` },
+    body: form,
+    signal,
+  });
+  if (!res.ok) throw new Error(`OpenAI images edit ${res.status}: ${await res.text()}`);
+  const data = (await res.json()) as unknown;
+  return openAiImageFromData(data, model);
+}
+
+/** Pull the first generated image out of an OpenAI Images response. */
+async function openAiImageFromData(data: unknown, model: string): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  const entries = Array.isArray((data as { data?: unknown })?.data) ? (data as { data: unknown[] }).data : [];
+  for (const entry of entries) {
+    if (entry && typeof entry === "object") {
+      const b64 = (entry as Record<string, unknown>).b64_json;
+      if (typeof b64 === "string" && isLikelyB64(b64)) {
+        return { bytes: b64ToBytes(b64).buffer as ArrayBuffer, contentType: "image/png" };
+      }
+    }
+  }
+  for (const entry of entries) {
+    if (entry && typeof entry === "object") {
+      const url = (entry as Record<string, unknown>).url;
+      if (typeof url === "string") {
+        const res = await fetch(url, { redirect: "follow" });
+        if (!res.ok) throw new Error(`OpenAI image download ${res.status}`);
+        return { bytes: await res.arrayBuffer(), contentType: res.headers.get("content-type") ?? "image/png" };
+      }
+    }
+  }
+  throw new Error(`OpenAI image model '${model}' returned no image data`);
+}
+
+/**
+ * Gemini Nano Banana image generation (spec §4, BYOK). One `generateContent`
+ * call with `responseModalities: ["IMAGE"]`; reference images are inline_data
+ * parts (up to the model's multi-image budget) so a reference image = edit.
+ * Output lives in `candidates[0].content.parts[].inlineData.{mimeType,data}`.
+ */
+async function generateGeminiImage(
+  model: string,
+  prompt: string,
+  images: MediaRef[] | undefined,
+  apiKey: string,
+  mediaResolver: MediaResolver | undefined,
+  signal?: AbortSignal,
+): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  const parts: unknown[] = [];
+  if (images) {
+    for (const ref of images) {
+      const { b64, mime } = await toBase64(ref, mediaResolver);
+      parts.push({ inline_data: { mime_type: mime, data: b64 } });
+    }
+  }
+  parts.push({ text: prompt });
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ parts }],
+      generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "1:1" } },
+    }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Gemini image ${res.status}: ${await res.text()}`);
+  const data = (await res.json()) as { candidates?: { content?: { parts?: { inlineData?: { mimeType?: string; data?: string }; text?: string }[] } }[] };
+  const partsOut = data.candidates?.[0]?.content?.parts ?? [];
+  const imagePart = partsOut.find((p) => p?.inlineData?.data);
+  if (imagePart?.inlineData?.data) {
+    return {
+      bytes: b64ToBytes(imagePart.inlineData.data).buffer as ArrayBuffer,
+      contentType: imagePart.inlineData.mimeType ?? "image/png",
+    };
+  }
+  const text = partsOut.map((p) => p.text).filter(Boolean).join(" ");
+  throw new Error(`Gemini image model '${model}' returned no image${text ? ` — model said: ${text.slice(0, 300)}` : ""}`);
 }
 
 /**

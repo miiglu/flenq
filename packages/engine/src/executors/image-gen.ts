@@ -1,7 +1,7 @@
 import type { Executor, ExecutorInput } from "../types";
 import { runExecutor, field, requireField } from "./util";
 import type { MediaAdapter } from "./media";
-import type { AiAdapter } from "./ai";
+import type { AiAdapter, MediaRef } from "./ai";
 
 /**
  * Image generation boundary (spec §4). `image_gen` calls a gen provider then
@@ -21,6 +21,8 @@ export const imageGenExecutor = (ai: AiAdapter | undefined, media: MediaAdapter 
       const model = field<string>(config, "model", "@cf/black-forest-labs/flux-1-schnell");
       const prompt = field<string | undefined>(config, "prompt", undefined);
       const negativePrompt = field<string | undefined>(config, "negativePrompt", undefined);
+      const imageUrl = field<string | undefined>(config, "image", undefined);
+      const apiKey = field<string | undefined>(config, "apiKey", undefined);
       const { instanceId, sessionId } = contextOf(input);
 
       if (!ai?.generateImage) {
@@ -29,10 +31,16 @@ export const imageGenExecutor = (ai: AiAdapter | undefined, media: MediaAdapter 
       requireField(config, "prompt");
 
       return step<Record<string, unknown>>("image_gen", async () => {
+        // Optional reference image (spec §4): a `/media/{key}` ref or any https
+        // URL, passed to edit/img2img-capable models (FLUX.2, SDXL, gpt-image,
+        // Nano Banana). Text-only generators (FLUX.1) ignore it.
+        const images: MediaRef[] | undefined = imageUrl ? [{ url: imageUrl }] : undefined;
         const { bytes, contentType } = await ai.generateImage!({
           model,
           prompt: prompt as string,
           negativePrompt,
+          ...(images ? { images } : {}),
+          ...(apiKey ? { apiKey } : {}),
           signal: input.signal,
         });
         if (!media) {

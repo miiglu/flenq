@@ -248,6 +248,180 @@ describe("byokAdapter.generate (vision)", () => {
   });
 });
 
+describe("image_generation (spec §4) — Workers AI", () => {
+  const FLUX1 = "@cf/black-forest-labs/flux-1-schnell";
+  const FLUX2 = "@cf/black-forest-labs/flux-2-klein-4b";
+  const SDXL = "@cf/bytedance/stable-diffusion-xl-lightning";
+  const PNG_B64 = Buffer.from("imgdata").toString("base64"); // aW1nZGF0YQ==
+
+  async function collectStream(stream: ReadableStream): Promise<Uint8Array> {
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) chunks.push(value);
+    }
+    const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+    let at = 0;
+    for (const c of chunks) {
+      out.set(c, at);
+      at += c.byteLength;
+    }
+    return out;
+  }
+
+  it("FLUX.1 Schnell: JSON prompt payload (no negative_prompt) and decodes { image }", async () => {
+    const ai = fakeAi(async (model, inputs) => {
+      expect(model).toBe(FLUX1);
+      expect(inputs.prompt).toBe("a cyberpunk lizard");
+      expect(inputs.seed).toEqual(expect.any(Number));
+      expect(inputs.negative_prompt).toBeUndefined();
+      return { image: `data:image/jpeg;base64,${PNG_B64}` };
+    });
+    const out = await workersAiAdapter(ai).generateImage({ model: FLUX1, prompt: "a cyberpunk lizard", negativePrompt: "blurry" });
+    expect(out.contentType).toBe("image/jpeg");
+    expect(new Uint8Array(out.bytes)).toEqual(new Uint8Array(Buffer.from("imgdata")));
+  });
+
+  it("FLUX.2: multipart payload even with no reference image; decodes { image }", async () => {
+    const ai = fakeAi(async (_model, inputs) => {
+      const mp = (inputs as { multipart?: { body?: ReadableStream; contentType?: string } }).multipart;
+      expect(mp?.contentType).toMatch(/^multipart\/form-data; /);
+      const body = await collectStream(mp!.body!);
+      const text = Buffer.from(body).toString("utf8");
+      expect(text).toContain('name="prompt"');
+      expect(text).toContain("a sunset with a dog");
+      return { image: PNG_B64 };
+    });
+    const out = await workersAiAdapter(ai).generateImage({ model: FLUX2, prompt: "a sunset with a dog", negativePrompt: "blurry" });
+    expect(out.contentType).toBe("image/png");
+    expect(new Uint8Array(out.bytes)).toEqual(new Uint8Array(Buffer.from("imgdata")));
+  });
+
+  it("FLUX.2: reference image becomes input_image_0 in the multipart body", async () => {
+    const ai = fakeAi(async (_model, inputs) => {
+      const body = await collectStream((inputs as { multipart?: { body?: ReadableStream } }).multipart!.body!);
+      const text = Buffer.from(body).toString("utf8");
+      expect(text).toContain('name="input_image_0"');
+      expect(text).toContain('filename="ref0"');
+      return { image: PNG_B64 };
+    });
+    const out = await workersAiAdapter(ai).generateImage({
+      model: FLUX2,
+      prompt: "place the dog beside the woman",
+      images: [{ base64: PNG_B64, mimeType: "image/png" }],
+    });
+    expect(new Uint8Array(out.bytes).byteLength).toBeGreaterThan(0);
+  });
+
+  it("SDXL: JSON with negative_prompt and image_b64; consumes a binary ReadableStream", async () => {
+    const ai = fakeAi(async (model, inputs) => {
+      expect(model).toBe(SDXL);
+      expect(inputs.prompt).toBe("p");
+      expect(inputs.negative_prompt).toBe("blurry");
+      expect(inputs.image_b64).toBe(PNG_B64);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(Buffer.from("imgdata")));
+          controller.close();
+        },
+      });
+      return stream;
+    });
+    const out = await workersAiAdapter(ai).generateImage({
+      model: SDXL,
+      prompt: "p",
+      negativePrompt: "blurry",
+      images: [{ base64: PNG_B64, mimeType: "image/png" }],
+    });
+    expect(new Uint8Array(out.bytes)).toEqual(new Uint8Array(Buffer.from("imgdata")));
+  });
+
+  it("SDXL: no image_b64 when no reference image is supplied", async () => {
+    const ai = fakeAi(async (_model, inputs) => {
+      expect((inputs as { image_b64?: string }).image_b64).toBeUndefined();
+      return new ReadableStream<Uint8Array>({ start(c) { c.close(); } });
+    });
+    await workersAiAdapter(ai).generateImage({ model: SDXL, prompt: "p" });
+  });
+
+  it("throws a descriptive error for an unrecognized result shape", async () => {
+    const ai = fakeAi(() => ({ ok: true }));
+    await expect(workersAiAdapter(ai).generateImage({ model: FLUX1, prompt: "p" })).rejects.toThrow(/unexpected response format/);
+  });
+
+  it("rejects BYOK providers on the Workers AI binding when no key is set", async () => {
+    const ai = fakeAi(() => ({ image: PNG_B64 }));
+    await expect(workersAiAdapter(ai).generateImage({ model: "openai/gpt-image-2", prompt: "p" })).rejects.toThrow(/requires an API key/);
+  });
+
+  it("routes a BYOK keyed image-gen call through the OpenAI path (from the block's apiKey field / Vault)", async () => {
+    const ai = fakeAi(() => ({ image: PNG_B64 }));
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [{ b64_json: PNG_B64 }] }) }) as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const out = await workersAiAdapter(ai).generateImage({ model: "openai/gpt-image-2", prompt: "ppp", apiKey: "sk-test" });
+      expect(new Uint8Array(out.bytes)).toEqual(new Uint8Array(Buffer.from("imgdata")));
+      const url = fetchMock.mock.calls[0]?.[0] as string;
+      expect(url).toBe("https://api.openai.com/v1/images/generations");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("byokAdapter.generateImage", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const PNG_B64 = Buffer.from("imgdata").toString("base64");
+
+  it("OpenAI generations (no reference) → { data: [{ b64_json }] }", async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [{ b64_json: PNG_B64 }] }) }) as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await byokAdapter("k").generateImage({ model: "openai/gpt-image-2", prompt: "a red mug" });
+    expect(new Uint8Array(out.bytes)).toEqual(new Uint8Array(Buffer.from("imgdata")));
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.openai.com/v1/images/generations");
+  });
+
+  it("OpenAI edits (reference image) → multipart form to /images/edits", async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [{ b64_json: PNG_B64 }] }) }) as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await byokAdapter("k").generateImage({ model: "openai/gpt-image-2", prompt: "make it a winter scene", images: [{ base64: PNG_B64, mimeType: "image/png" }] });
+    expect(new Uint8Array(out.bytes)).toEqual(new Uint8Array(Buffer.from("imgdata")));
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.openai.com/v1/images/edits");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
+  });
+
+  it("Gemini generateContent with responseModalities IMAGE → inlineData bytes", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({ ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: PNG_B64 } }] } }] }) }) as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await byokAdapter("k").generateImage({ model: "gemini/gemini-3.1-flash-image", prompt: "a robot" });
+    expect(out.contentType).toBe("image/png");
+    expect(new Uint8Array(out.bytes)).toEqual(new Uint8Array(Buffer.from("imgdata")));
+    expect(fetchMock.mock.calls[0]?.[0]).toContain("generateContent");
+  });
+
+  it("Gemini: reference image rides as an inline_data part", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse((init?.body as string) ?? "{}");
+      expect(body.generationConfig.responseModalities).toEqual(["IMAGE"]);
+      expect(body.contents[0].parts[0]).toEqual({ inline_data: { mime_type: "image/png", data: PNG_B64 } });
+      expect(body.contents[0].parts[1]).toEqual({ text: "edit it" });
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: PNG_B64 } }] } }] }) } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await byokAdapter("k").generateImage({ model: "gemini/gemini-3.1-flash-image", prompt: "edit it", images: [{ base64: PNG_B64, mimeType: "image/png" }] });
+    expect(new Uint8Array(out.bytes)).toEqual(new Uint8Array(Buffer.from("imgdata")));
+  });
+
+  it("throws for a provider without image generation", async () => {
+    await expect(byokAdapter("k").generateImage({ model: "claude/claude-haiku-4-5", prompt: "p" })).rejects.toThrow(/unsupported/);
+  });
+});
+
 describe("generateStream", () => {
   const collect = async (
       ai: Ai,

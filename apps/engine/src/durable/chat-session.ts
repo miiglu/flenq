@@ -8,11 +8,15 @@ interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   media?: MediaAttachment[];
+  /** True when an assistant reply was stopped by the user (spec §8) — the
+   *  partial text is preserved but never treated as a completed answer. */
+  stoppedByUser?: boolean;
   ts: number;
 }
 
 const SESSION_KEY = "session_id";
 const HANDOFF_KEY = "handoff_decision";
+const CANCEL_KEY = "cancel_requested";
 
 interface HandoffDecision {
   action: "approve" | "deny";
@@ -104,6 +108,9 @@ export class ChatSession extends DurableObject<Env> {
       return false;
     }
     const trimmed = text.trim();
+    // A fresh user message starts a new turn — clear any cancel request from a
+    // previous turn so a stale flag can never stop the one just sent.
+    await this.ctx.storage.delete(CANCEL_KEY);
     // Persist the user message so the full transcript (user + assistant) survives
     // close/reopen, and broadcast it so every connected client sees it live.
     const stored: ChatMessage = {
@@ -148,16 +155,46 @@ export class ChatSession extends DurableObject<Env> {
       } else if (parsed && typeof parsed === "object" && parsed.kind === "handoff") {
         // Chat-side Approve/Deny control frame — not a chat message. Store it in
         // the decision mailbox so a blocking browser handoff can consume it.
-        control = parsed;
+        control = { kind: "handoff", ...parsed };
+      } else if (parsed && typeof parsed === "object" && parsed.kind === "cancel") {
+        // Send→Stop (spec §8): a control frame, not a chat message. Sets the
+        // cancel flag the running engine polls between ReAct iterations.
+        control = { kind: "cancel" };
       }
     } catch {
       // plain text message
     }
     if (control) {
-      void this.applyHandoffControl(control);
+      if (control.kind === "cancel") {
+        void this.applyCancelControl();
+      } else {
+        void this.applyHandoffControl(control);
+      }
       return;
     }
     void this.ingest(text, media);
+  }
+
+  /**
+   * Send→Stop (spec §8): set the cancel flag the running engine polls between
+   * ReAct iterations, and broadcast `accepted` so the composer flips its Stop
+   * button to a "stopping…" state. The flag is cleared when the run finishes
+   * (`clearCancelRequested()`) or when a new user message starts a turn.
+   */
+  private async applyCancelControl(): Promise<void> {
+    await this.ctx.storage.put(CANCEL_KEY, true);
+    console.log(`[chat] cancel requested session=${await this.sessionId()} clients=${this.clients.size}`);
+    this.broadcast(JSON.stringify({ type: "cancel", status: "accepted", ts: Date.now() }));
+  }
+
+  /** Read-only poll for the running engine (spec §8). */
+  async cancelRequested(): Promise<boolean> {
+    return (await this.ctx.storage.get<boolean>(CANCEL_KEY)) === true;
+  }
+
+  /** Called by the engine once the stopped turn has finished unwinding. */
+  async clearCancelRequested(): Promise<void> {
+    await this.ctx.storage.delete(CANCEL_KEY);
   }
 
   /** Persist a chat Approve/Deny and broadcast an ack to every connected client. */
@@ -219,6 +256,7 @@ export class ChatSession extends DurableObject<Env> {
         role: "assistant",
         text: msg.text ?? "",
         media: msg.media,
+        ...(msg.stoppedByUser === true ? { stoppedByUser: true } : {}),
         ts: Date.now(),
       };
       await this.store(stored);

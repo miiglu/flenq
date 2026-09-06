@@ -14,8 +14,9 @@ export const BINDING_RE = /^\s*\{\{\s*(?:step|globals|secret)\.[\[\]\w.-]+\s*\}\
 export const STEP_BINDING_RE = /^\s*\{\{\s*step\.([\w-]+)(?:\.([\[\]\w.-]+))?\s*\}\}\s*$/;
 /** Run-global reference: `{{globals.<path>}}` (e.g. `{{globals.runId}}`, `{{globals._input.x}}`). */
 export const GLOBALS_BINDING_RE = /^\s*\{\{\s*globals\.([\[\]\w.-]+)\s*\}\}\s*$/;
-/** Vault secret reference: `{{secret.<name>}}` (e.g. `{{secret.brave_api_key}}`). */
-export const SECRET_BINDING_RE = /^\s*\{\{\s*secret\.([\w.-]+)\s*\}\}\s*$/;
+/** Vault secret reference: `{{secret.<name>}}` (dot) or `{{secret:<name>}}`
+ *  (colon — the form the inspector's secret picker writes). */
+export const SECRET_BINDING_RE = /^\s*\{\{\s*secret[:.]([\w.-]+)\s*\}\}\s*$/;
 
 export type ValueMap = Record<string, Record<string, unknown>>;
 
@@ -80,7 +81,7 @@ export function resolveBinding(value: unknown, opts: ResolveOptions): unknown {
 
 const EMBEDDED_STEP_RE = /\{\{\s*step\.([\w-]+)(?:\.([\[\]\w.-]+))?\s*\}\}/g;
 const EMBEDDED_GLOBALS_RE = /\{\{\s*globals\.([\[\]\w.-]+)\s*\}\}/g;
-const EMBEDDED_SECRET_RE = /\{\{\s*secret\.([\w.-]+)\s*\}\}/g;
+const EMBEDDED_SECRET_RE = /\{\{\s*secret[:.]([\w.-]+)\s*\}\}/g;
 
 /** Resolve every value in a node config against the outputs map. Handles both exact `{{ }}` and embedded `hello {{ step... }}` bindings. */
 export function resolveNodeConfig(

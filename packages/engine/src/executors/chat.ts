@@ -11,6 +11,9 @@ export interface ChatAdapter {
     text: string;
     messageId?: string;
     media?: MediaAttachment[];
+    /** True when the turn was stopped by the user (spec §8) — deliver the
+     *  partial as an explicitly incomplete reply, never a complete answer. */
+    stoppedByUser?: boolean;
   }): Promise<{ messageId: string; delivered?: boolean; noop?: string }>;
   /**
    * Push a progressive/live event (status, stream delta, etc.) to the session's
@@ -72,13 +75,20 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined): Executor =
         (input.globals?.instanceId as string | undefined) ??
         ((typeof inboundSession === "string" && inboundSession) || undefined);
       const media = resolveMedia(config) ?? mediaFromUpstream(input.outputs);
+      // Send→Stop (spec §8): when the user cancelled this turn, deliver the
+      // partial as a `stoppedByUser` reply instead of a complete answer — and if
+      // nothing was streamed at all, skip delivery entirely (nothing to show).
+      const stoppedByUser = !!(await input.cancelCheck?.());
+      if (stoppedByUser && !text.trim()) {
+        return { channel, stoppedByUser: true, media: media ?? [] };
+      }
       if (!adapter) {
         throw new Error(`Chat adapter not configured — no chat transport for channel "${channel}"`);
       }
       const out = await step<{ messageId?: string; delivered?: boolean; noop?: string }>(`chat:${channel}`, () =>
-        adapter.send({ channel, sessionId, text, media }),
+        adapter.send({ channel, sessionId, text, media, ...(stoppedByUser ? { stoppedByUser: true } : {}) }),
       );
-      return { channel, ...out, media: media ?? [] };
+      return { channel, ...out, media: media ?? [], ...(stoppedByUser ? { stoppedByUser: true } : {}) };
     });
   };
 };

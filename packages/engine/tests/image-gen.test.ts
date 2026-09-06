@@ -80,6 +80,45 @@ describe("imageGenExecutor", () => {
     expect(out.key).toBe("media/i1/s1/gen.png");
   });
 
+  it("forwards a bindable reference image to edit/img2img-capable models", async () => {
+    let seen: { model?: string; images?: { url: string }[] };
+    const exec = imageGenExecutor(
+      fakeAi(async (p) => {
+        seen = p;
+        return { bytes: new ArrayBuffer(4), contentType: "image/png" };
+      }),
+      fakeMedia(),
+    );
+    await exec(input({ config: { prompt: "place the dog beside the woman", model: "@cf/black-forest-labs/flux-2-klein-4b", image: "/media/media/i1/s1/gen.png" } }));
+    expect(seen).toMatchObject({ model: "@cf/black-forest-labs/flux-2-klein-4b", images: [{ url: "/media/media/i1/s1/gen.png" }] });
+  });
+
+  it("omits a reference image when none is configured", async () => {
+    let seen: { images?: unknown } = {};
+    const exec = imageGenExecutor(
+      fakeAi(async (p) => {
+        seen = p as { images?: unknown };
+        return { bytes: new ArrayBuffer(4), contentType: "image/png" };
+      }),
+      fakeMedia(),
+    );
+    await exec(input({ config: { prompt: "plain generation" } }));
+    expect(seen.images).toBeUndefined();
+  });
+
+  it("forwards the inspector's apiKey (Vault secret) for BYOK model providers", async () => {
+    let seen: { apiKey?: string } = {};
+    const exec = imageGenExecutor(
+      fakeAi(async (p) => {
+        seen = p as { apiKey?: string };
+        return { bytes: new ArrayBuffer(4), contentType: "image/png" };
+      }),
+      fakeMedia(),
+    );
+    await exec(input({ config: { prompt: "banner", model: "openai/gpt-image-2", apiKey: "{{ secret:openai_key }}" } }));
+    expect(seen.apiKey).toBe("{{ secret:openai_key }}");
+  });
+
   it("rejects a run without a prompt", async () => {
     const exec = imageGenExecutor(fakeAi(async () => ({ bytes: new ArrayBuffer(2), contentType: "image/png" })), fakeMedia());
     await expect(exec(input({ config: {} }))).rejects.toThrow(/prompt/i);

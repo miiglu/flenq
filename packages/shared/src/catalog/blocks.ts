@@ -325,6 +325,7 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
       { type: "string", name: "apiKey", displayName: "API key", placeholder: "sk-... or {{ secret:openai_key }}", description: "Required for OpenAI or Gemini. Use {{ secret:name }} from Vault." },
       { type: "options", name: "model", displayName: "Model (image generation)", loadOptionsMethod: "imageGenModels", defaultValue: "@cf/black-forest-labs/flux-1-schnell", description: "Image-generation models for the selected provider — the dedicated list, never mixed with text or vision models. Cost varies per model." },
       { type: "code", name: "prompt", displayName: "Prompt (bindable)", language: "js", placeholder: "a neon hummingbird, studio lighting, 4k" },
+      { type: "string", name: "image", displayName: "Reference image (bindable)", placeholder: "A chat attachment, stored file, or https image URL — optional", description: "Optional input image for edit/img2img models (FLUX.2, SDXL, gpt-image, Nano Banana). Reference it like {{ step.<chat_input>.media[0].url }}. FLUX.1 Schnell generates from text only — leave empty to start from a prompt." },
       { type: "string", name: "negativePrompt", displayName: "Negative prompt", placeholder: "blurry, low quality", description: "Things to avoid in the image (optional)." },
     ],
     executor: "image_gen",

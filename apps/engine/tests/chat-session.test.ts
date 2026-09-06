@@ -49,3 +49,42 @@ describe("ChatSession handoff decision mailbox", () => {
     expect(d?.action).toBe("deny");
   });
 });
+
+describe("ChatSession cancel flag (spec §8 Send→Stop)", () => {
+  it("cancelRequested reflects a set flag and survives multiple reads", async () => {
+    const map = new Map<string, unknown>();
+    const ctx = {
+      storage: {
+        get: async (k: string) => map.get(k),
+        put: async (k: string, v: unknown) => {
+          map.set(k, v);
+        },
+        delete: async (k: string) => {
+          map.delete(k);
+        },
+      },
+      getWebSockets: () => [],
+      setWebSocketAutoResponse: () => {},
+    };
+    const session = new ChatSession(ctx as never, {} as never);
+    expect(await session.cancelRequested()).toBe(false);
+    map.set("cancel_requested", true);
+    expect(await session.cancelRequested()).toBe(true);
+    expect(await session.cancelRequested()).toBe(true);
+    await session.clearCancelRequested();
+    expect(await session.cancelRequested()).toBe(false);
+  });
+
+  it("stoppedByUser messages persist the flag in history", async () => {
+    const ctx = fakeState() as never;
+    const session = new ChatSession(ctx, {} as never);
+    await session.send({ type: "message", text: "partial", stoppedByUser: true });
+    const hist = (await session.history()) as Array<{ stoppedByUser?: boolean }>;
+    expect(hist).toHaveLength(1);
+    expect(hist[0]!.stoppedByUser).toBe(true);
+    // A normal (complete) message never carries the flag.
+    await session.send({ type: "message", text: "full" });
+    const after = (await session.history()) as Array<{ stoppedByUser?: boolean }>;
+    expect(after[1]!.stoppedByUser).toBeUndefined();
+  });
+});

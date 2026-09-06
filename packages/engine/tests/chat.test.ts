@@ -102,4 +102,42 @@ describe("chatOutputExecutor", () => {
     const arg = sent.mock.calls[0]![0];
     expect(arg.media![0]).toMatchObject({ url: "/media/media/a.png" });
   });
+
+  it("flags a cancelled turn's reply as stoppedByUser (spec §8)", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    const out = await chatOutputExecutor(adapter)(input({
+      nodeType: "chat_output",
+      config: { text: "partial answer" },
+      cancelCheck: async () => true,
+    }));
+    const arg = sent.mock.calls[0]![0];
+    expect(arg.stoppedByUser).toBe(true);
+    expect(out.stoppedByUser).toBe(true);
+  });
+
+  it("skips delivery entirely when a cancelled turn produced no text (spec §8)", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    const out = await chatOutputExecutor(adapter)(input({
+      nodeType: "chat_output",
+      config: { text: "" },
+      cancelCheck: async () => true,
+    }));
+    expect(sent).not.toHaveBeenCalled();
+    expect(out.stoppedByUser).toBe(true);
+  });
+
+  it("does not flag the reply when no cancel is requested", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    const out = await chatOutputExecutor(adapter)(input({
+      nodeType: "chat_output",
+      config: { text: "full answer" },
+      cancelCheck: async () => false,
+    }));
+    const arg = sent.mock.calls[0]![0];
+    expect(arg.stoppedByUser).toBeUndefined();
+    expect(out.stoppedByUser).toBeUndefined();
+  });
 });

@@ -106,6 +106,8 @@ export interface CallFlowContext {
   resolveFlow?: (id: string) => Promise<FlowGraph | null> | FlowGraph | null;
   /** Live event sink propagated into nested sub-flows. */
   emit?: (evt: { type: string; [k: string]: unknown }) => void;
+  /** Cooperative cancellation propagated into nested sub-flows. */
+  cancelCheck?: () => Promise<boolean>;
 }
 
 /** Runs another block type inline as a tool (used by the agent executor). */
@@ -128,6 +130,14 @@ export interface ExecutorInput {
   log: (msg: string) => void;
   /** Abort signal honoring external cancellation. */
   signal: AbortSignal;
+  /**
+   * Cooperative cancellation (spec §8 — Send→Stop): resolved between long
+   * operations (ReAct iterations, TTS, tool runs) so the turn can gracefully
+   * stop while the run keeps its partial streamed text. The engine host wires
+   * it to the chat cancellation flag (e.g. the ChatSession DO). `true` means
+   * "stop at the next safe boundary" — never throw, just stop and mark.
+   */
+  cancelCheck?: () => Promise<boolean>;
   /** Lets an executor invoke another block as a sub-step (agent tools). */
   toolRunner?: ToolRunner;
   /** Runs a saved/inline sub-flow in an isolated scope (custom block + callable). */

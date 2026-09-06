@@ -27,6 +27,8 @@ export interface InterpreterOptions {
   step?: Step;
   maxSteps?: number;
   signal?: AbortSignal;
+  /** Cooperative cancellation (spec §8): resolved between iterations/operations. */
+  cancelCheck?: () => Promise<boolean>;
   onNode?: (result: NodeResult) => void;
   /** Fired just before a node starts (live execution tracing). */
   onNodeStart?: (info: NodeStartInfo) => void;
@@ -62,6 +64,7 @@ export class Interpreter {
   private step: Step;
   private maxSteps: number;
   private signal: AbortSignal;
+  private cancelCheck?: () => Promise<boolean>;
   private onNode?: (r: NodeResult) => void;
   private onNodeStart?: (info: NodeStartInfo) => void;
   private turn: number;
@@ -78,6 +81,7 @@ export class Interpreter {
     this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     const fallback = new AbortController();
     this.signal = options.signal ?? fallback.signal;
+    this.cancelCheck = options.cancelCheck;
     this.onNode = options.onNode;
     this.onNodeStart = options.onNodeStart;
     this.turn = options.turn ?? 0;
@@ -105,6 +109,7 @@ export class Interpreter {
       step: this.step,
       log: this.log,
       signal: this.signal,
+      cancelCheck: this.cancelCheck,
       emit: this.emit,
     });
   }
@@ -130,6 +135,7 @@ export class Interpreter {
           secrets,
           resolveFlow: this.resolveFlow,
           emit: this.emit,
+          cancelCheck: this.cancelCheck,
         },
         req,
         this.callStack,
@@ -207,6 +213,7 @@ export class Interpreter {
             step: this.step,
             log: this.log,
             signal: this.signal,
+            cancelCheck: this.cancelCheck,
             toolRunner: (blockType, cfg) => this.runTool(blockType, cfg, outputs),
             callFlow,
             globals: context.globals,
@@ -308,6 +315,7 @@ export async function callFlowImpl(
     registry: ctx.registry,
     step: ctx.step,
     signal: ctx.signal,
+    cancelCheck: ctx.cancelCheck,
     log: ctx.log,
     maxSteps: req.maxNodes ?? DEFAULT_MAX_STEPS,
     resolveFlow: ctx.resolveFlow,

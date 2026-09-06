@@ -130,8 +130,9 @@ compare, browser listing, chat_output).
 
 - **Canvas block `image_gen`** — props: `prompt` (bindable/Dynamic), `model` (default Workers AI
   `@cf/black-forest-labs/flux-1-schnell`; BYOK image providers behind the vision fallback),
-  `size`/`aspect`, `steps`, `saveToStorage: true` (always: write image bytes to R2), optional
-  `negativePrompt`.
+  bindable `image` reference (optional; edit/img2img models — FLUX.2, SDXL, gpt-image, Nano
+  Banana — take `{{ step.<chat_input>.media[0].url }}`), `saveToStorage: true` (always: write
+  image bytes to R2), optional `negativePrompt`.
 - **Engine executor** (`packages/engine/src/executors/image-gen.ts`, registered in
   `buildRegistry` as `image_gen`): call the gen provider → receive image bytes → `MediaAdapter.put`
   → return `{ url, key, id, contentType, prompt, model }`. Downstream `chat_output` attaches it.

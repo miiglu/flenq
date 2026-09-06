@@ -512,6 +512,56 @@ describe("describeTools", () => {
     expect(out.text).not.toContain("thinking");
     expect(out.text).not.toContain("response");
   });
+
+  it("stops cooperatively at the iteration boundary on cancel (spec §8)", async () => {
+    // A cancel requested at the iteration head stops the loop before the next
+    // model call: the run is flagged stopped and never reports a normal
+    // completion. (Any partial already streamed is preserved client-side; if the
+    // answer had already landed, chat_output delivers it flagged stoppedByUser.)
+    const adapter = scriptedAdapter(["ANSWER: never reached"]);
+    let cancels = 0;
+    const events: Array<Record<string, unknown>> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { prompt: "go", tools: [], maxSteps: 5 },
+      cancelCheck: async () => {
+        cancels++;
+        return true;
+      },
+      emit: (e) => events.push(e as Record<string, unknown>),
+    }));
+    expect(cancels).toBeGreaterThanOrEqual(1);
+    expect(out.stoppedByUser).toBe(true);
+    expect(out.text).toBe("");
+    // The partial is never reported as a normal completion.
+    expect(events.find((e) => e.type === "status")).toBeUndefined();
+    expect(events).toContainEqual({ type: "cancel", status: "complete" });
+  });
+
+  it("does not commit a stopped run to durable memory (spec §8)", async () => {
+    const store = new InMemoryStore();
+    const exec = agentExecutor(scriptedAdapter(["ANSWER: hi"]), store);
+    await exec(input({
+      nodeId: "agent_01",
+      config: { prompt: "x", memoryKey: "cancelMem", tools: [] },
+      cancelCheck: async () => true,
+    }));
+    expect((await store.load("mem:cancelMem")).length).toBe(0);
+  });
+
+  it("keeps streaming events and a normal completion when never cancelled", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const exec = agentExecutor(scriptedAdapter(["ANSWER: done"]));
+    const out = await exec(input({
+      config: { prompt: "go", tools: [] },
+      cancelCheck: async () => false,
+      emit: (e) => events.push(e as Record<string, unknown>),
+    }));
+    expect(out.stoppedByUser).toBeUndefined();
+    expect(out.text).toBe("done");
+    expect(events).toContainEqual({ type: "status", status: "complete" });
+    expect(events.some((e) => e.type === "cancel")).toBe(false);
+  });
 });
 
 describe("memoryExecutor", () => {

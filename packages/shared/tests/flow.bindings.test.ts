@@ -3,6 +3,7 @@ import {
   resolveBinding,
   resolveNodeConfig,
   isBinding,
+  collectSecretNames,
 } from "../src/flow/bindings";
 
 const outputs = {
@@ -82,5 +83,24 @@ describe("isBinding", () => {
     expect(isBinding("{{step.trig.msg}}")).toBe(true);
     expect(isBinding("plain")).toBe(false);
     expect(isBinding(123)).toBe(false);
+  });
+});
+
+describe("secret references", () => {
+  const secrets = { openai_key: "sk-secret", db: "postgres://x" };
+
+  it("resolves the dot form {{secret.name}}", () => {
+    expect(resolveBinding("{{secret.openai_key}}", { outputs: {}, secrets })).toBe("sk-secret");
+    expect(resolveNodeConfig({ k: "{{secret.openai_key}}" }, { outputs: {}, secrets })).toEqual({ k: "sk-secret" });
+  });
+
+  it("resolves the colon form {{secret:name}} written by the inspector secret picker", () => {
+    expect(resolveBinding("{{secret:openai_key}}", { outputs: {}, secrets })).toBe("sk-secret");
+    expect(resolveNodeConfig({ k: "{{secret:openai_key}}" }, { outputs: {}, secrets })).toEqual({ k: "sk-secret" });
+    expect(collectSecretNames({ nodes: [{ config: { apiKey: "{{secret:openai_key}}" } }] })).toEqual(["openai_key"]);
+  });
+
+  it("returns undefined for an unknown secret name", () => {
+    expect(resolveBinding("{{secret.missing}}", { outputs: {}, secrets })).toBeUndefined();
   });
 });

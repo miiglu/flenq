@@ -22,7 +22,7 @@ export function chatAdapter(env: { CHAT_SESSION?: ChatSessionBinding }): ChatAda
   };
 
   return {
-    async send({ channel, sessionId, text, media, messageId }) {
+    async send({ channel, sessionId, text, media, messageId, stoppedByUser }) {
       const id = messageId ?? crypto.randomUUID();
 
       if (channel === "web-chat" || channel === "web_chat") {
@@ -35,8 +35,8 @@ export function chatAdapter(env: { CHAT_SESSION?: ChatSessionBinding }): ChatAda
           return { messageId: id, delivered: false, noop: "sessionId missing" };
         }
         const stub = deliver(sessionId);
-        console.log(`[chat] stub.send session=${sessionId} text="${text.slice(0, 60)}"`);
-        await stub!.send({ text, media, messageId: id });
+        console.log(`[chat] stub.send session=${sessionId} text="${text.slice(0, 60)}"${stoppedByUser ? " stoppedByUser" : ""}`);
+        await stub!.send({ text, media, messageId: id, ...(stoppedByUser ? { stoppedByUser: true } : {}) });
         return { messageId: id, delivered: true };
       }
 

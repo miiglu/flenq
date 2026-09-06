@@ -310,6 +310,13 @@ export interface AiAdapter {
     model: string;
     prompt: string;
     negativePrompt?: string;
+    /** Optional reference image(s) for edit / img2img models (FLUX.2, SDXL,
+     *  gpt-image, Nano Banana). Ignored by text-only generators like FLUX.1. */
+    images?: MediaRef[];
+    /** Provider API key when the model is BYOK (openai/…, gemini/…). Resolved
+     *  from the block's `apiKey` field, which the inspector maps to a Vault
+     *  secret (`{{ secret:NAME }}`). */
+    apiKey?: string;
     signal?: AbortSignal;
   }): Promise<{ bytes: ArrayBuffer; contentType: string }>;
 }

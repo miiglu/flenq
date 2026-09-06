@@ -76,6 +76,10 @@ export interface ChatSessionStub {
   setHandoffDecision(action: "approve" | "deny", source?: string): Promise<void>;
   getHandoffDecision(): Promise<{ action: "approve" | "deny"; at: number; source?: string } | undefined>;
   clearHandoffDecision(): Promise<void>;
+  /** Send→Stop (spec §8): true once the user cancelled the running turn. The
+   *  executing engine polls this between iterations to stop cooperatively. */
+  cancelRequested(): Promise<boolean>;
+  clearCancelRequested(): Promise<void>;
   fetch(request: Request): Promise<Response>;
 }
 export interface ChatSessionBinding {

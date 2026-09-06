@@ -125,12 +125,30 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     const secretNames = collectSecretNames(fg as never);
     const secrets = await fetchSecrets(this.env, ownerId, secretNames);
     const chat = chatAdapter(this.env);
+    // Send→Stop (spec §8): the chat client's Stop sends a cancel control frame
+    // to the ChatSession DO, which flags `cancel_requested`. The agent executor
+    // polls this between ReAct iterations and stops cooperatively, keeping the
+    // partial streamed text and flagging the reply `stoppedByUser`. Only wired
+    // for web-chat runs (the DO binding exists and the emit sink is live).
+    const chatSession = this.env.CHAT_SESSION;
+    const cancelCheck =
+      chat.sendEvent && chatSession
+        ? async () => {
+            try {
+              return await chatSession.get(chatSession.idFromName(instanceId)).cancelRequested();
+            } catch (err) {
+              console.error(`[workflow] cancelRequested poll failed instance=${instanceId}`, err);
+              return false;
+            }
+          }
+        : undefined;
     const interpreter = new Interpreter({
       registry,
       step,
       resolveFlow: apiFlowResolver(this.env, ownerId),
       secrets,
       turn,
+      cancelCheck,
       log: (msg) => console.log(`[interpret] ${msg}`),
       onNodeStart: (info) => void this.journalStart(info, db, instanceId, turn),
       onNode: (r) => void this.journal(r, db, instanceId),
@@ -180,6 +198,16 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         error: err instanceof Error ? err.message : String(err),
       });
       throw err;
+    } finally {
+      // The turn is over (stopped or completed) — the cancel flag has served its
+      // purpose. Clearing it here means any of the agent's polls that saw it are
+      // done, and a fresh turn starts clean (ingest also clears it).
+      if (cancelCheck && chatSession) {
+        await chatSession
+          .get(chatSession.idFromName(instanceId))
+          .clearCancelRequested()
+          .catch(() => {});
+      }
     }
   }
 
