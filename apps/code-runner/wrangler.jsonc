@@ -1,0 +1,17 @@
+// Flenq code-runner Worker — executes Custom Script (`run_code`) bodies.
+//
+// SECURITY MODEL (decided, spec §3.15): the sandbox is THIS Worker isolate plus
+// per-request CPU/memory limits, NOT `node:vm` (which is a non-functional stub
+// on Workers per Cloudflare docs — importable but not a real V8 inline isolate).
+// We run user code as a plain async function inside this dedicated, tightly
+// fenced, stateless Worker. A hard wall-clock timeout and an output-size cap
+// bound each request. Statelessness: no durable state, nothing shared between
+// requests, nothing written to bindings.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flenq-code-runner",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true }
+}

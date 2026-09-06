@@ -95,6 +95,17 @@ export interface CallFlowResult {
 /** Runs a sub-flow in a scoped context (the `callFlow` primitive). */
 export type CallFlowFn = (req: CallFlowRequest) => Promise<CallFlowResult>;
 
+/** A resolved saved custom-script (`run_code`) body. */
+export interface ResolvedScript {
+  id: string;
+  name: string;
+  code: string;
+  timeoutMs: number;
+}
+
+/** Resolves a saved custom-script by id (spec §3.15). Returns null when unknown/unauthorized. */
+export type ScriptResolver = (id: string) => Promise<ResolvedScript | null> | ResolvedScript | null;
+
 /** Engine context a `callFlow` needs to execute a sub-flow. */
 export interface CallFlowContext {
   registry: ExecutorRegistry;
@@ -104,6 +115,8 @@ export interface CallFlowContext {
   globals?: Record<string, unknown>;
   secrets?: Record<string, unknown>;
   resolveFlow?: (id: string) => Promise<FlowGraph | null> | FlowGraph | null;
+  /** Resolves a saved custom-script by id for nested `run_code` blocks. */
+  resolveScript?: ScriptResolver;
   /** Live event sink propagated into nested sub-flows. */
   emit?: (evt: { type: string; [k: string]: unknown }) => void;
   /** Cooperative cancellation propagated into nested sub-flows. */
@@ -142,6 +155,8 @@ export interface ExecutorInput {
   toolRunner?: ToolRunner;
   /** Runs a saved/inline sub-flow in an isolated scope (custom block + callable). */
   callFlow?: CallFlowFn;
+  /** Resolves a saved custom-script by id (`run_code` block `scriptId`). */
+  resolveScript?: ScriptResolver;
   /** Run-level globals (agent id, instance/session id, etc.) — read-only context. */
   globals?: Record<string, unknown>;
   /** The run's inbound payload (e.g. chat message / webhook body this turn). */

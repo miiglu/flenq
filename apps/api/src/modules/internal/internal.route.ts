@@ -4,6 +4,7 @@ import type { Env } from "../../env";
 import { createApiDb } from "../../db/client";
 import { resolveConnectionSecret } from "../connections/connections.repo";
 import { resolveUserFlow } from "../userflows/userflows.repo";
+import { resolveScript } from "../scripts/scripts.repo";
 import { resolveSecretValue } from "../secrets/secrets.service";
 
 const log = createLogger({ service: "api" });
@@ -59,6 +60,28 @@ internalRoute.get("/flows/:id", async (c) => {
   const resolved = await resolveUserFlow(createApiDb(c.env.DB), id, ownerId);
   if (!resolved) {
     log.info("internal.flows.miss", "no flow for id", { flow: id, ownerId });
+    return c.json({ error: "Not found" } as never, 404);
+  }
+  return c.json(resolved as never);
+});
+
+/**
+ * Resolver bridge for saved custom scripts (`run_code`, spec §3.15). The
+ * engine's `run_code` executor resolves a `scriptId` here at runtime; the api
+ * owns the `scripts` table. Ownership is enforced when `x-owner-id` is supplied.
+ */
+internalRoute.get("/scripts/:id", async (c) => {
+  const token = c.req.header("x-flenq-internal-token");
+  const expected = c.env.INTERNAL_TOKEN;
+  if (!expected || token !== expected) {
+    log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", { script: c.req.param("id") });
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const id = c.req.param("id");
+  const ownerId = c.req.header("x-owner-id") ?? undefined;
+  const resolved = await resolveScript(createApiDb(c.env.DB), id, ownerId);
+  if (!resolved) {
+    log.info("internal.scripts.miss", "no script for id", { script: id, ownerId });
     return c.json({ error: "Not found" } as never, 404);
   }
   return c.json(resolved as never);

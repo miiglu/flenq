@@ -26,8 +26,10 @@ import {
   Image,
   ImageCopy,
   ReadingGlasses,
+  Code,
 } from "@carbon/icons-react";
 import { useFunctionsList } from "./hooks/useFunctions";
+import { useScriptsList } from "./hooks/useScripts";
 
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
@@ -49,6 +51,7 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   memory: Book,
   media: Document,
   web_search: SearchIcon,
+  run_code: Code,
 };
 
 const groupOrder = [
@@ -73,6 +76,7 @@ export function BlockPalette({
 }) {
   const [q, setQ] = useState("");
   const functions = useFunctionsList(undefined, refreshKey);
+  const scripts = useScriptsList(refreshKey);
 
   const groups = useMemo(() => {
     const byGroup = new Map<string, Array<{ type: string; displayName: string }>>();
@@ -194,12 +198,32 @@ export function BlockPalette({
                       agent tool
                     </span>
                   )}
-                </span>
-              </SideNavLink>
-            ))}
-          </SideNavMenu>
-        )}
-      </SideNavItems>
+</span>
+                </SideNavLink>
+              ))}
+            </SideNavMenu>
+          )}
+          {scripts.length > 0 && (
+            <SideNavMenu key="scripts" title="Scripts" defaultExpanded isActive={false}>
+              {scripts.map((script) => (
+                <SideNavLink
+                  key={script.id}
+                  renderIcon={Code}
+                  onClick={() => onAdd("run_code", { scriptId: script.id, label: script.name })}
+                  draggable
+                  onDragStart={(e: React.DragEvent) => {
+                    e.dataTransfer.setData("application/flenq-script", JSON.stringify({ scriptId: script.id, label: script.name }));
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, width: "100%" }}>
+                    {script.name}
+                  </span>
+                </SideNavLink>
+              ))}
+            </SideNavMenu>
+          )}
+        </SideNavItems>
     </SideNav>
   );
 }

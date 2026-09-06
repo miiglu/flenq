@@ -186,6 +186,23 @@ export const userFlows = sqliteTable(
   (t) => [index("idx_userflows_owner").on(t.ownerId, t.kind)],
 );
 
+// ── User-authored Custom Scripts (`run_code` bodies, spec §3.15) ──
+// A dedicated table, separate from `userFlows` (Functions = sub-flow graphs;
+// Custom Script = pure JS bodies). One row per saved script, per owner.
+export const scripts = sqliteTable(
+  "scripts",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id").notNull().references(() => users.id),
+    name: text("name").notNull(),
+    code: text("code").notNull(),
+    timeoutMs: integer("timeout_ms").notNull().default(5000),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_scripts_owner").on(t.ownerId)],
+);
+
 // ── Connections (BYOD descriptors; non-secret config only) ──
 export const connections = sqliteTable(
   "connections",

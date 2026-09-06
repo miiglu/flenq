@@ -21,6 +21,7 @@ export { dataExecutor, type DataAdapter } from "./executors/data";
 export { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
 export { mediaExecutor, type MediaAdapter } from "./executors/media";
 export { customExecutor } from "./executors/custom";
+export { runCodeExecutor, type CodeRunnerAdapter, type CodeRunnerRequest, type CodeRunnerResult } from "./executors/runCode";
 export { parseCron, cronNextFire, isDue, type Cron } from "./executors/cron";
 export { type SchedulerAdapter, type Schedule, type DueEvent, scheduleNextFire } from "./executors/scheduler";
 export { InMemoryStore, type MemoryStore, type MemoryTurn } from "./memory";

@@ -151,6 +151,33 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     ],
     executor: "delay",
   },
+  run_code: {
+    type: "run_code",
+    displayName: "Custom Script",
+    group: CATALOG_GROUP.Logic,
+    inputs: ["main"],
+    outputs: ["main"],
+    properties: [
+      {
+        type: "notice",
+        name: "notice",
+        displayName: "Custom Script",
+        noticeText: "Runs a JavaScript function body in place. Write pure JS, use `input` for values bound into the block and `globals` for run context (run id, session, timestamp). `return` any value/object — it becomes this block's output for downstream blocks. No internet, files, or imports inside the code.",
+      },
+      { type: "code", name: "code", displayName: "Code (JS)", language: "js", placeholder: "return { letter: input.name[0], score: input.score * 2 }" },
+      {
+        type: "number",
+        name: "timeoutMs",
+        displayName: "Timeout (ms)",
+        defaultValue: 5000,
+        min: 100,
+        max: 60000,
+        step: 100,
+        description: "Kill the script if it runs longer than this.",
+      },
+    ],
+    executor: "run_code",
+  },
 
   // ── Custom block (user-authored sub-flow, wired on the canvas) ───────────
   // Distinct from an agent callable: this is invoked by graph traversal (the

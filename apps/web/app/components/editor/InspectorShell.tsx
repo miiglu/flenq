@@ -1,11 +1,13 @@
-import { IconButton, Button } from "@carbon/react";
+import { Button } from "@carbon/react";
 import { ChevronLeft, ChevronRight, Settings, FunctionMath, Code, Chat } from "@carbon/icons-react";
 import { PropertyInspector } from "./PropertyInspector";
 import { ChatPanel } from "./ChatPanel";
+import { FunctionsPanel } from "./FunctionsPanel";
+import { ScriptsPanel } from "./ScriptsPanel";
 import type { FlowNode } from "@flenq/shared";
 import type { BindSource } from "./property-renderers/bindings";
 
-type Tab = "props" | "functions" | "chat";
+type Tab = "props" | "functions" | "scripts" | "chat";
 
 export function InspectorShell({
   collapsed,
@@ -28,6 +30,7 @@ export function InspectorShell({
   chatSessionId,
   chatInstanceId,
   chatRunError,
+  onRefreshScripts,
 }: {
   collapsed: boolean;
   tab: Tab;
@@ -49,6 +52,7 @@ export function InspectorShell({
   chatSessionId?: string | null;
   chatInstanceId?: string | null;
   chatRunError?: string | null;
+  onRefreshScripts?: () => void;
 }) {
   if (collapsed) {
     return (
@@ -80,18 +84,21 @@ export function InspectorShell({
         <Button kind={tab === "props" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Properties" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Settings} onClick={() => { onTabChange("props"); onExpand(); }} style={{ borderRadius: "50%" }} />
         <Button kind={tab === "functions" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Functions" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={FunctionMath} onClick={() => { onTabChange("functions"); onExpand(); }} style={{ borderRadius: "50%" }} />
         <Button kind={tab === "chat" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Chat" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Chat} onClick={() => { onTabChange("chat"); onExpand(); }} style={{ borderRadius: "50%" }} />
-        <Button kind="ghost" size="sm" hasIconOnly iconDescription="Code" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Code} onClick={() => { onTabChange("props"); onExpand(); }} style={{ borderRadius: "50%" }} />
+        <Button kind={tab === "scripts" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Scripts" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Code} onClick={() => { onTabChange("scripts"); onExpand(); }} style={{ borderRadius: "50%" }} />
       </div>
       </>
     );
   }
+
+  const isScript = node?.type === "run_code";
+  const isWide = isScript || tab === "scripts";
 
   return (
     <>
       <style>{`@keyframes inspectorPanelIn { from { opacity:0; transform: translateX(12px); } to { opacity:1; transform: translateX(0); } } .inspector-rod-tooltip { z-index: 9999 !important; }`}</style>
       <div
         style={{
-          width: 440,
+          width: isWide ? 680 : 460,
           display: "flex",
           flexShrink: 0,
           borderLeft: "1px solid var(--cds-border-subtle-01)",
@@ -109,11 +116,22 @@ export function InspectorShell({
         <Button kind={tab === "props" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Properties" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Settings} onClick={() => onTabChange("props")} style={{ borderRadius: "50%" }} />
         <Button kind={tab === "functions" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Functions" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={FunctionMath} onClick={() => onTabChange("functions")} style={{ borderRadius: "50%" }} />
         <Button kind={tab === "chat" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Chat" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Chat} onClick={() => onTabChange("chat")} style={{ borderRadius: "50%" }} />
-        <Button kind="ghost" size="sm" hasIconOnly iconDescription="Code" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Code} onClick={() => onTabChange("props")} style={{ borderRadius: "50%" }} />
+        <Button kind={tab === "scripts" ? "primary" : "ghost"} size="sm" hasIconOnly iconDescription="Scripts" tooltipPosition="bottom" tooltipAlignment="center" renderIcon={Code} onClick={() => onTabChange("scripts")} style={{ borderRadius: "50%" }} />
       </div>
       <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
         {tab === "chat" ? (
           <ChatPanel sessionId={chatSessionId ?? null} hasWebChat={!!hasWebChat} instanceId={chatInstanceId ?? null} runError={chatRunError ?? null} />
+        ) : tab === "scripts" ? (
+          <ScriptsPanel refreshKey={functionsRefreshKey} onRefresh={onRefreshScripts} />
+        ) : tab === "functions" ? (
+          <FunctionsPanel
+            node={node}
+            onChange={onChange}
+            onEditFunction={onEditFunction}
+            onDeleteFunction={onDeleteFunction}
+            bindSources={bindSources}
+            functionsRefreshKey={functionsRefreshKey}
+          />
         ) : (
          <PropertyInspector
             node={node}
@@ -129,6 +147,7 @@ export function InspectorShell({
             onCollapse={onCollapse}
             flowId={flowId}
             onOpenChat={() => onTabChange("chat")}
+            onRefreshScripts={onRefreshScripts}
           />
         )}
        </div>

@@ -263,6 +263,38 @@ export function deleteFunction(id: string) {
   return apiFetch<void>(`/functions/${id}`, { method: "DELETE" });
 }
 
+export interface Script {
+  id: string;
+  ownerId: string;
+  name: string;
+  code: string;
+  timeoutMs: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScriptInput {
+  name: string;
+  code: string;
+  timeoutMs?: number;
+}
+
+export function listScripts() {
+  return apiFetch<Script[]>(`/scripts`);
+}
+
+export function createScript(payload: ScriptInput) {
+  return apiFetch<Script>(`/scripts`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function updateScript(id: string, payload: Partial<ScriptInput>) {
+  return apiFetch<Script>(`/scripts/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+}
+
+export function deleteScript(id: string) {
+  return apiFetch<void>(`/scripts/${id}`, { method: "DELETE" });
+}
+
 export function createSecret(payload: { name: string; value: string; connectionId?: string | null }) {
   return apiFetch<{ id: string; name: string }>(`/secrets`, { method: "POST", body: JSON.stringify(payload) });
 }

@@ -655,9 +655,12 @@ Minimized → corner pill; `InlineLoading` retained for minimized/handoff/waitin
   matching — the loop already recovers via unavailable-tools observations (agent.ts:751).
 
 ### Next (agreed, not started)
-- **Custom Script block** (Phase 1): `run_code` executor + catalog entry + editor Test affordance;
-  sandbox via `node:vm` (nodejs_compat) with no host bindings; reuse-as-tool via the existing
-  custom/callable seam.
+- **Custom Script block** (Phase 1): `run_code` catalog entry + `apps/code-runner` Worker + executor +
+  editor (with save-to-library as `kind:"script"` + animated inspector expansion + Test affordance).
+  **No agent-callable / callable-function machinery** — a script is a canvas block that runs in-flow
+  (data flow via edges/bindings), optionally saved to the Functions library as a reusable function.
+  Sandbox = dedicated code-runner Worker isolate + per-request limits; `node:vm` = hygiene only.
+  (spec §3.15.)
 - **Platform builder agent** (voice-autonomous canvas editing): platform-level session (not a block)
   with graph-mutation tools; dedicated `BuilderSession` DO + builder-scoped memory keyspace; manual +
   voice write the same draft with a shared undo stack. Voice = a channel, TTS/STT on Workers AI.
@@ -728,6 +731,29 @@ schema + `workflow.ts`):
   instance) — fixes the "idle → instance errors → message silently dropped" regression.
 This needs: catalog `wait_for_inbound` schema, workflow loop reading the config, and the
 interpreter listener passing config through. (Deferred to a dedicated change.)
+
+---
+
+## 6f. Session log — 2026-09-06 (Custom Script spec, planned)
+
+Custom Script (`run_code`) scoped + specced in `docs/spec.md` §3.15. Decisions locked with the user:
+
+- **Authoring:** plain JS function body; `input` (bound flow values) + `globals` (run/session/ts);
+  `return` any value → block output; `async` allowed; no imports/`fetch`/`process`/DOM.
+- **Runner:** dedicated `apps/code-runner` Worker (`POST /` → `{code,input,globals,timeoutMs}` →
+  `{ok,result}|{ok:false,error}`), fresh `node:vm` context per request = hygiene only; the true
+  security boundary is the Worker isolate + per-request CPU/memory limits (Workers `node:vm` is a
+  polyfill stub, not a real V8 inline isolate). Sandbox-ready call shape for a later DO→Container VM.
+- **Library:** scripts persist in the existing Functions library as `kind:"script"` on the `UserFlow`
+  model (code + timeoutMs instead of a sub-flow graph); reuses `/functions` CRUD + palette machinery.
+- **Not in scope (user-confirmed):** no agent-callable, no callable-function seam, no "expose to
+  agent" toggle. A script is a pure canvas block, optionally saved to the library as a reusable
+  function.
+- **Editor UX (user-confirmed):** animated inspector-panel width expansion (~460→680px,
+  `transition:width 200ms`) when a `run_code` block is selected; Monaco editor + name/Save-to-library
+  + Test button + collapsible input/globals + binding-picker strip + collapsible output/error footer.
+- **Build order:** catalog → code-runner Worker + engine service binding → executor + registry +
+  `Adapters.codeRunner` → editor (palette/icon, expansion, Test) → tests → build + full test pass.
 
 ---
 

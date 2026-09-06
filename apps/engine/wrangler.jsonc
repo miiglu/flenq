@@ -6,9 +6,12 @@
   "name": "flenq-engine",
   "main": "src/index.ts",
   "compatibility_date": "2026-03-24",
-  "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
-
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "observability": {
+    "enabled": true
+  },
   // The installed-agent Workflow: env.AGENT_WORKFLOW calls create()/sendEvent().
   "workflows": [
     {
@@ -17,28 +20,56 @@
       "class_name": "AgentWorkflow"
     }
   ],
-
   // Inbound fan-out: Connectors publish InboundEvents on class-isolated queues
   // (chat / trigger / webhook); this Worker consumes all three and resumes the
   // matching agent via sendEvent (spec §5.3). Splitting by class means a cron or
   // data_change flood only saturates its own lane, never interactive chat.
   "queues": {
     "producers": [
-      { "queue": "flenq-inbound-chat", "binding": "CHAT_QUEUE" },
-      { "queue": "flenq-inbound-trigger", "binding": "TRIGGER_QUEUE" },
-      { "queue": "flenq-inbound-webhook", "binding": "WEBHOOK_QUEUE" }
+      {
+        "queue": "flenq-inbound-chat",
+        "binding": "CHAT_QUEUE"
+      },
+      {
+        "queue": "flenq-inbound-trigger",
+        "binding": "TRIGGER_QUEUE"
+      },
+      {
+        "queue": "flenq-inbound-webhook",
+        "binding": "WEBHOOK_QUEUE"
+      }
     ],
     "consumers": [
-      { "queue": "flenq-inbound-chat", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
-      { "queue": "flenq-inbound-trigger", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
-      { "queue": "flenq-inbound-webhook", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 }
+      {
+        "queue": "flenq-inbound-chat",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "max_concurrency": 250
+      },
+      {
+        "queue": "flenq-inbound-trigger",
+        "max_batch_size": 100,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "max_concurrency": 250
+      },
+      {
+        "queue": "flenq-inbound-webhook",
+        "max_batch_size": 100,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "max_concurrency": 250
+      }
     ]
   },
-
   // Browser Run + Workers AI back the Browser and AI blocks (spec §5.5 / §5.6).
-  "browser": { "binding": "BROWSER" },
-  "ai": { "binding": "AI" },
-
+  "browser": {
+    "binding": "BROWSER"
+  },
+  "ai": {
+    "binding": "AI"
+  },
   // Cloudflare Agent Memory — durable semantic memory for the `agent` + `memory`
   // blocks. DISABLED: the product is private beta and this account isn't allowlisted
   // yet (`wrangler agent-memory namespace create` → Not allowed [10018]). The binding
@@ -53,49 +84,107 @@
   //   "agent_memory": [ { "binding": "MEMORY", "namespace": "flenq-agent-memory" } ]
   // The memoryStore factory prefers MEMORY (managed) over MEMORY_DO when both are bound.
   //
-
   // Stagehand (v2.5) is Playwright-based; @cloudflare/playwright is its
   // Cloudflare-compatible runtime.
   "alias": {
     "playwright": "@cloudflare/playwright"
   },
-
   "kv_namespaces": [
-    { "binding": "SESSION_STATE", "id": "placeholder-kv-dev", "preview_id": "placeholder-kv-preview" }
+    {
+      "binding": "SESSION_STATE",
+      "id": "placeholder-kv-dev",
+      "preview_id": "placeholder-kv-preview"
+    }
   ],
-
   // Service binding to the API — runtime connection-resolver bridge (engine DB ≠ api D1).
   "services": [
-    { "binding": "API", "service": "flenq-api" }
+    {
+      "binding": "API",
+      "service": "flenq-api"
+    },
+    {
+      "binding": "CODE_RUNNER",
+      "service": "flenq-code-runner"
+    }
   ],
-
   "d1_databases": [
-    { "binding": "DB", "database_name": "flenq-dev", "database_id": "local-dev", "preview_database_id": "local-dev" }
+    {
+      "binding": "DB",
+      "database_name": "flenq-dev",
+      "database_id": "local-dev",
+      "preview_database_id": "local-dev"
+    }
   ],
-
   "r2_buckets": [
-    { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media-dev", "preview_bucket_name": "flenq-engine-media-dev" }
+    {
+      "binding": "ROOT_STORAGE",
+      "bucket_name": "flenq-engine-media-dev",
+      "preview_bucket_name": "flenq-engine-media-dev"
+    }
   ],
-
   // Per-session chat Durable Object (web-chat real-time delivery). New classes need a migration tag.
   "durable_objects": {
     "bindings": [
-      { "name": "CHAT_SESSION", "class_name": "ChatSession" },
-      { "name": "DATA_STORE", "class_name": "DataStoreV2" },
-      { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
-      { "name": "SCHEDULER_TRIGGER", "class_name": "SchedulerTrigger" },
-      { "name": "MEMORY_DO", "class_name": "MemoryDO" }
+      {
+        "name": "CHAT_SESSION",
+        "class_name": "ChatSession"
+      },
+      {
+        "name": "DATA_STORE",
+        "class_name": "DataStoreV2"
+      },
+      {
+        "name": "POLL_TRIGGER",
+        "class_name": "PollTrigger"
+      },
+      {
+        "name": "SCHEDULER_TRIGGER",
+        "class_name": "SchedulerTrigger"
+      },
+      {
+        "name": "MEMORY_DO",
+        "class_name": "MemoryDO"
+      }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_classes": ["ChatSession"] },
-    { "tag": "v2", "new_classes": ["DataStore"] },
-    { "tag": "v3", "new_classes": ["PollTrigger"] },
-    { "tag": "v4", "new_sqlite_classes": ["MemoryDO"] },
-    { "tag": "v5", "new_classes": ["SchedulerTrigger"] },
-    { "tag": "v6", "new_sqlite_classes": ["DataStoreV2"] }
+    {
+      "tag": "v1",
+      "new_classes": [
+        "ChatSession"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_classes": [
+        "DataStore"
+      ]
+    },
+    {
+      "tag": "v3",
+      "new_classes": [
+        "PollTrigger"
+      ]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": [
+        "MemoryDO"
+      ]
+    },
+    {
+      "tag": "v5",
+      "new_classes": [
+        "SchedulerTrigger"
+      ]
+    },
+    {
+      "tag": "v6",
+      "new_sqlite_classes": [
+        "DataStoreV2"
+      ]
+    }
   ],
-
   // Durable semantic memory index (memory block + agent recall, architecture §7.10 /
   // spec §3.8). MemoryDO (SQLite) is the source of truth; VECTORIZE is the retrieval
   // index. The index's `dimension` (768) + `metric` (cosine) are set at creation and
@@ -110,60 +199,133 @@
   // Vectorize bindings are NOT inherited into named environments, so they must be
   // repeated per env (see below); same for durable_objects/workflows/queues/browser/ai.
   "vectorize": [
-    { "binding": "VECTORIZE", "index_name": "flenq-memory" }
+    {
+      "binding": "VECTORIZE",
+      "index_name": "flenq-memory"
+    }
   ],
-
   "vars": {
     "FLENQ_ENV": "development",
     // Internal bridge auth (must match apps/api INTERNAL_TOKEN). A stable plaintext
     // dev token is fine locally; staging/production override via secrets below.
     "INTERNAL_TOKEN": "dev-flenq-internal-token"
   },
-
   "env": {
     "staging": {
       "name": "flenq-engine-staging",
       "preview_urls": false,
-      "vars": { "FLENQ_ENV": "staging" },
+      "vars": {
+        "FLENQ_ENV": "staging"
+      },
       "kv_namespaces": [
-        { "binding": "SESSION_STATE", "id": "7edce897944b4655815e27b29bda7f70" }
+        {
+          "binding": "SESSION_STATE",
+          "id": "7edce897944b4655815e27b29bda7f70"
+        }
       ],
       "services": [
-        { "binding": "API", "service": "flenq-api-staging" }
+        {
+          "binding": "API",
+          "service": "flenq-api-staging"
+        },
+        {
+          "binding": "CODE_RUNNER",
+          "service": "flenq-code-runner"
+        }
       ],
       "d1_databases": [
-        { "binding": "DB", "database_name": "flenq-staging", "database_id": "24d43a8a-d71d-498d-a826-ab5f27e86376" }
+        {
+          "binding": "DB",
+          "database_name": "flenq-staging",
+          "database_id": "24d43a8a-d71d-498d-a826-ab5f27e86376"
+        }
       ],
       "r2_buckets": [
-        { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media-staging" }
+        {
+          "binding": "ROOT_STORAGE",
+          "bucket_name": "flenq-engine-media-staging"
+        }
       ],
       "vectorize": [
-        { "binding": "VECTORIZE", "index_name": "flenq-memory-staging" }
+        {
+          "binding": "VECTORIZE",
+          "index_name": "flenq-memory-staging"
+        }
       ],
       "workflows": [
-        { "binding": "AGENT_WORKFLOW", "name": "agent", "class_name": "AgentWorkflow" }
+        {
+          "binding": "AGENT_WORKFLOW",
+          "name": "agent",
+          "class_name": "AgentWorkflow"
+        }
       ],
       "queues": {
         "producers": [
-          { "queue": "flenq-inbound-chat-staging", "binding": "CHAT_QUEUE" },
-          { "queue": "flenq-inbound-trigger-staging", "binding": "TRIGGER_QUEUE" },
-          { "queue": "flenq-inbound-webhook-staging", "binding": "WEBHOOK_QUEUE" }
+          {
+            "queue": "flenq-inbound-chat-staging",
+            "binding": "CHAT_QUEUE"
+          },
+          {
+            "queue": "flenq-inbound-trigger-staging",
+            "binding": "TRIGGER_QUEUE"
+          },
+          {
+            "queue": "flenq-inbound-webhook-staging",
+            "binding": "WEBHOOK_QUEUE"
+          }
         ],
         "consumers": [
-          { "queue": "flenq-inbound-chat-staging", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
-          { "queue": "flenq-inbound-trigger-staging", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
-          { "queue": "flenq-inbound-webhook-staging", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 }
+          {
+            "queue": "flenq-inbound-chat-staging",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 250
+          },
+          {
+            "queue": "flenq-inbound-trigger-staging",
+            "max_batch_size": 100,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 250
+          },
+          {
+            "queue": "flenq-inbound-webhook-staging",
+            "max_batch_size": 100,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 250
+          }
         ]
       },
-      "browser": { "binding": "BROWSER" },
-      "ai": { "binding": "AI" },
+      "browser": {
+        "binding": "BROWSER"
+      },
+      "ai": {
+        "binding": "AI"
+      },
       "durable_objects": {
         "bindings": [
-          { "name": "CHAT_SESSION", "class_name": "ChatSession" },
-          { "name": "DATA_STORE", "class_name": "DataStoreV2" },
-          { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
-          { "name": "SCHEDULER_TRIGGER", "class_name": "SchedulerTrigger" },
-          { "name": "MEMORY_DO", "class_name": "MemoryDO" }
+          {
+            "name": "CHAT_SESSION",
+            "class_name": "ChatSession"
+          },
+          {
+            "name": "DATA_STORE",
+            "class_name": "DataStoreV2"
+          },
+          {
+            "name": "POLL_TRIGGER",
+            "class_name": "PollTrigger"
+          },
+          {
+            "name": "SCHEDULER_TRIGGER",
+            "class_name": "SchedulerTrigger"
+          },
+          {
+            "name": "MEMORY_DO",
+            "class_name": "MemoryDO"
+          }
         ]
       }
     },
@@ -171,46 +333,118 @@
       "name": "flenq-engine",
       "workers_dev": false,
       "preview_urls": false,
-      "vars": { "FLENQ_ENV": "production" },
+      "vars": {
+        "FLENQ_ENV": "production"
+      },
       "kv_namespaces": [
-        { "binding": "SESSION_STATE", "id": "2a4f120ade6a41f9bb670abda500db03" }
+        {
+          "binding": "SESSION_STATE",
+          "id": "2a4f120ade6a41f9bb670abda500db03"
+        }
       ],
       "services": [
-        { "binding": "API", "service": "flenq-api" }
+        {
+          "binding": "API",
+          "service": "flenq-api"
+        },
+        {
+          "binding": "CODE_RUNNER",
+          "service": "flenq-code-runner"
+        }
       ],
       "d1_databases": [
-        { "binding": "DB", "database_name": "flenq", "database_id": "e9583547-338e-4546-b469-14c96273d484" }
+        {
+          "binding": "DB",
+          "database_name": "flenq",
+          "database_id": "e9583547-338e-4546-b469-14c96273d484"
+        }
       ],
       "r2_buckets": [
-        { "binding": "ROOT_STORAGE", "bucket_name": "flenq-engine-media" }
+        {
+          "binding": "ROOT_STORAGE",
+          "bucket_name": "flenq-engine-media"
+        }
       ],
       "vectorize": [
-        { "binding": "VECTORIZE", "index_name": "flenq-memory-prod" }
+        {
+          "binding": "VECTORIZE",
+          "index_name": "flenq-memory-prod"
+        }
       ],
       "workflows": [
-        { "binding": "AGENT_WORKFLOW", "name": "agent", "class_name": "AgentWorkflow" }
+        {
+          "binding": "AGENT_WORKFLOW",
+          "name": "agent",
+          "class_name": "AgentWorkflow"
+        }
       ],
       "queues": {
         "producers": [
-          { "queue": "flenq-inbound-chat-prod", "binding": "CHAT_QUEUE" },
-          { "queue": "flenq-inbound-trigger-prod", "binding": "TRIGGER_QUEUE" },
-          { "queue": "flenq-inbound-webhook-prod", "binding": "WEBHOOK_QUEUE" }
+          {
+            "queue": "flenq-inbound-chat-prod",
+            "binding": "CHAT_QUEUE"
+          },
+          {
+            "queue": "flenq-inbound-trigger-prod",
+            "binding": "TRIGGER_QUEUE"
+          },
+          {
+            "queue": "flenq-inbound-webhook-prod",
+            "binding": "WEBHOOK_QUEUE"
+          }
         ],
         "consumers": [
-          { "queue": "flenq-inbound-chat-prod", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
-          { "queue": "flenq-inbound-trigger-prod", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 },
-          { "queue": "flenq-inbound-webhook-prod", "max_batch_size": 100, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 250 }
+          {
+            "queue": "flenq-inbound-chat-prod",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 250
+          },
+          {
+            "queue": "flenq-inbound-trigger-prod",
+            "max_batch_size": 100,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 250
+          },
+          {
+            "queue": "flenq-inbound-webhook-prod",
+            "max_batch_size": 100,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 250
+          }
         ]
       },
-      "browser": { "binding": "BROWSER" },
-      "ai": { "binding": "AI" },
+      "browser": {
+        "binding": "BROWSER"
+      },
+      "ai": {
+        "binding": "AI"
+      },
       "durable_objects": {
         "bindings": [
-          { "name": "CHAT_SESSION", "class_name": "ChatSession" },
-          { "name": "DATA_STORE", "class_name": "DataStoreV2" },
-          { "name": "POLL_TRIGGER", "class_name": "PollTrigger" },
-          { "name": "SCHEDULER_TRIGGER", "class_name": "SchedulerTrigger" },
-          { "name": "MEMORY_DO", "class_name": "MemoryDO" }
+          {
+            "name": "CHAT_SESSION",
+            "class_name": "ChatSession"
+          },
+          {
+            "name": "DATA_STORE",
+            "class_name": "DataStoreV2"
+          },
+          {
+            "name": "POLL_TRIGGER",
+            "class_name": "PollTrigger"
+          },
+          {
+            "name": "SCHEDULER_TRIGGER",
+            "class_name": "SchedulerTrigger"
+          },
+          {
+            "name": "MEMORY_DO",
+            "class_name": "MemoryDO"
+          }
         ]
       }
     }

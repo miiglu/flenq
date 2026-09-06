@@ -37,6 +37,8 @@ export interface InterpreterOptions {
   log?: (msg: string) => void;
   /** Resolves a saved sub-flow by id for `callFlow`. */
   resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
+  /** Resolves a saved custom-script by id for `run_code` (`scriptId`). */
+  resolveScript?: import("./types").ScriptResolver;
   /** Vault secrets resolved for this run (name → value). */
   secrets?: Record<string, unknown>;
   /** Ancestor sub-flow ids currently on the call stack (cycle detection). */
@@ -70,6 +72,7 @@ export class Interpreter {
   private turn: number;
   private log: (msg: string) => void;
   private resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
+  private resolveScript?: import("./types").ScriptResolver;
   private secrets: Record<string, unknown>;
   private callStack: string[];
   private depth: number;
@@ -87,6 +90,7 @@ export class Interpreter {
     this.turn = options.turn ?? 0;
     this.log = options.log ?? (() => {});
     this.resolveFlow = options.resolveFlow;
+    this.resolveScript = options.resolveScript;
     this.secrets = options.secrets ?? {};
     this.callStack = options.callStack ?? [];
     this.depth = options.depth ?? DEFAULT_CALLFLOW_DEPTH;
@@ -134,6 +138,7 @@ export class Interpreter {
           globals: context.globals,
           secrets,
           resolveFlow: this.resolveFlow,
+          resolveScript: this.resolveScript,
           emit: this.emit,
           cancelCheck: this.cancelCheck,
         },
@@ -216,6 +221,7 @@ export class Interpreter {
             cancelCheck: this.cancelCheck,
             toolRunner: (blockType, cfg) => this.runTool(blockType, cfg, outputs),
             callFlow,
+            resolveScript: this.resolveScript,
             globals: context.globals,
             input: context.input,
             emit: this.emit,
@@ -319,6 +325,7 @@ export async function callFlowImpl(
     log: ctx.log,
     maxSteps: req.maxNodes ?? DEFAULT_MAX_STEPS,
     resolveFlow: ctx.resolveFlow,
+    resolveScript: ctx.resolveScript,
     secrets: ctx.secrets,
     callStack: stack,
     depth: childDepth,

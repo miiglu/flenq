@@ -591,7 +591,7 @@ export default function Editor() {
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(true);
-  const [inspectorTab, setInspectorTab] = useState<"props" | "functions" | "chat">("props");
+  const [inspectorTab, setInspectorTab] = useState<"props" | "functions" | "scripts" | "chat">("props");
 
   const hasWebChat = useMemo(
     () => rfNodes.some((n) => n.type === "chat_input" && (((n.data?.config as Record<string, unknown>)?.channel as string | undefined) ?? "web-chat") === "web-chat"),
@@ -1289,6 +1289,7 @@ export default function Editor() {
               onTest={handleTestNode}
               onEditFunction={handleEditFunction}
               onDeleteFunction={handleDeleteFunction}
+              onRefreshScripts={() => setFunctionsRefreshKey((k) => k + 1)}
               onChange={(patch) => {
                 if (!selectedId) return;
                 setRfNodes((prev) =>
@@ -1296,9 +1297,9 @@ export default function Editor() {
                     n.id === selectedId
                       ? {
                         ...n,
-                        ...(patch.name ? { data: { ...n.data, label: patch.name } } : {}),
                         data: {
                           ...n.data,
+                          ...(patch.name !== undefined ? { label: patch.name } : {}),
                           ...(patch.config ? { config: { ...(n.data?.config as Record<string, unknown>), ...patch.config } } : {}),
                         },
                       }

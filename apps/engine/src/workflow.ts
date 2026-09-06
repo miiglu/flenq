@@ -17,9 +17,11 @@ import { stagehandBrowserAdapter } from "./adapters/browser";
 import { storageAdapter } from "./adapters/storage";
 import { dataAdapter, apiSecretsResolver } from "./adapters/data";
 import { apiFlowResolver } from "./adapters/flow";
+import { apiScriptResolver } from "./adapters/script";
 import { fetchSecrets } from "./adapters/secrets";
 import { memoryStore } from "./adapters/memory";
 import { chatAdapter } from "./adapters/chat";
+import { codeRunnerAdapter } from "./adapters/codeRunner";
 import { collectSecretNames } from "@flenq/shared";
 import { createEngineDb, type EngineDb } from "./db/client";
 import { journals } from "./db/schema";
@@ -69,6 +71,8 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         this.env.SEARCH_API_KEY && this.env.SEARCH_CX
           ? { managedGoogle: { key: this.env.SEARCH_API_KEY, cx: this.env.SEARCH_CX } }
           : undefined,
+      codeRunner: codeRunnerAdapter(this.env.CODE_RUNNER),
+      resolveScript: apiScriptResolver(this.env, event.payload.ownerId),
     });
 
       const durableStep = workflowsStep(step);
@@ -150,6 +154,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       registry,
       step,
       resolveFlow: apiFlowResolver(this.env, ownerId),
+      resolveScript: apiScriptResolver(this.env, ownerId),
       secrets,
       turn,
       cancelCheck,

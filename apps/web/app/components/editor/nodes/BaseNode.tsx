@@ -88,7 +88,7 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         : FunctionMath
       : (iconMap[type] ?? MachineLearning);
   const accent = groupColor[type] ?? "#525252";
-  const label = (props.data as { label?: string })?.label ?? type;
+  const label = (props.data as { label?: string })?.label || type;
   const selected = props.selected;
   const execState = data.execState;
   const inputs: string[] =

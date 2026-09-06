@@ -179,4 +179,7 @@ export interface Env {
   FLENQ_ENV: string;
   /** Optional AI Gateway id (dashboard-provisioned). Omit to call Workers AI directly. */
   FLENQ_AI_GATEWAY?: string;
+  /** Service binding to the code-runner Worker — executes Custom Script (`run_code`)
+   *  bodies (spec §3.15). The dedicated isolate is the sandbox. */
+  CODE_RUNNER?: Fetcher;
 }

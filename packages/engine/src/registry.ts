@@ -12,7 +12,9 @@ import { agentExecutor } from "./executors/agent";
 import { customExecutor } from "./executors/custom";
 import { memoryExecutor } from "./executors/memoryNode";
 import { webSearchExecutor, type WebSearchOptions } from "./executors/webSearch";
+import { runCodeExecutor, type CodeRunnerAdapter } from "./executors/runCode";
 import type { MemoryStore } from "./memory";
+import type { ScriptResolver } from "./types";
 
 /** Optional external adapters; when absent the executor returns a `fallback` result. */
 export interface Adapters {
@@ -27,6 +29,16 @@ export interface Adapters {
    * (Google CSE). When absent, `platform` uses a keyless DuckDuckGo scrape.
    */
   search?: WebSearchOptions;
+  /**
+   * Custom Script (`run_code`) compute runner. When absent, the `run_code`
+   * executor returns a clear "not configured" error.
+   */
+  codeRunner?: CodeRunnerAdapter;
+  /**
+   * Resolves saved custom-script bodies by id over the API bridge. When absent,
+   * `run_code` nodes referencing a `scriptId` fail with "not configured".
+   */
+  resolveScript?: ScriptResolver;
 }
 
 /** Build the default executor registry from block type → executor. */
@@ -49,6 +61,7 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     agent: agentExecutor(adapters.ai, adapters.memory),
     memory: memoryExecutor(adapters.memory),
     custom: customExecutor,
+    run_code: runCodeExecutor(adapters.codeRunner, adapters.resolveScript),
   };
 
   // Trigger blocks: their ingest is handled out-of-band (connector/queue); a

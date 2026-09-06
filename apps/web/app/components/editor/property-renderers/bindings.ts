@@ -78,9 +78,15 @@ const OUTPUT_TREES: Record<string, BindNode[]> = {
   ai: [field("text", "text"), field("usage", "usage")],
   agent: [field("text", "text"), field("usage", "usage")],
   chat_input: [
-    obj("body", "body", [["body.text", "text"], ["body.from", "from"]]),
-    field("sessionId", "sessionId"),
+    field("message", "message"),
+    field("channel", "channel"),
     field("sender", "sender"),
+    arr("media[0]", "media[]", [
+      field("media[0].url", "url"),
+      field("media[0].kind", "kind"),
+      field("media[0].name", "name"),
+      field("media[0].contentType", "contentType"),
+    ]),
   ],
   chat_output: [field("reply", "reply")],
   condition: [field("matched", "matched"), field("item", "item")],

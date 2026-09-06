@@ -156,6 +156,16 @@ export function FlowCanvas({
         return;
       }
 
+      // Custom Script drop — a saved script becomes a run_code block bound to its id.
+      const scriptData = e.dataTransfer.getData("application/flenq-script");
+      if (scriptData) {
+        try {
+          const script = JSON.parse(scriptData) as { scriptId: string; label: string };
+          onAdd?.("run_code", { scriptId: script.scriptId, code: "", label: script.label });
+        } catch {}
+        return;
+      }
+
       const type = e.dataTransfer.getData("application/reactflow");
       if (!type) return;
       const newNode: Node = {

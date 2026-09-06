@@ -1,4 +1,4 @@
-import { Button, InlineNotification, Stack, Tile, CodeSnippet } from "@carbon/react";
+import { Button, InlineNotification, Stack, Tile, CodeSnippet, TextInput } from "@carbon/react";
 import { TrashCan, Close, Download as ExportIcon, ImportExport, Play } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { FlowNode } from "@flenq/shared";
@@ -6,6 +6,7 @@ import { PropertyRenderer } from "./property-renderers";
 import { flowIdFromContext } from "./property-renderers/SecretPicker";
 import { DataStoreRenderer } from "./property-renderers/DataStoreRenderer";
 import { FunctionBlockRenderer } from "./property-renderers/FunctionBlockRenderer";
+import { ScriptRenderer } from "./property-renderers/ScriptRenderer";
 import { DeclaredOutputsRenderer } from "./property-renderers/DeclaredOutputsRenderer";
 import type { BindSource } from "./property-renderers/bindings";
 
@@ -187,6 +188,7 @@ export function PropertyInspector({
   lastOutput,
   flowId,
   onOpenChat,
+  onRefreshScripts,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
@@ -201,6 +203,7 @@ export function PropertyInspector({
   lastOutput?: unknown;
   flowId?: string;
   onOpenChat?: () => void;
+  onRefreshScripts?: () => void;
 }) {
   if (!node) {
     return (
@@ -262,17 +265,14 @@ export function PropertyInspector({
               </CodeSnippet>
             </div>
           )}
-          <div>
-            <label style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--cds-text-secondary)", display: "block", marginBottom: "0.25rem" }}>Block name</label>
-            <input
-              type="text"
-              value={node.name ?? ""}
-              placeholder={def.displayName}
-              onChange={(e) => onChange({ name: (e.target as HTMLInputElement).value || undefined })}
-              style={{ width: "100%", fontSize: "0.875rem", padding: "6px 8px", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, background: "var(--cds-field-01)", color: "var(--cds-text-primary)", boxSizing: "border-box" }}
-            />
-            <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: "0.25rem 0 0" }}>Optional — shown on the canvas. Leave blank for default.</p>
-          </div>
+          <TextInput
+            id={`${node.id}-block-name`}
+            labelText="Block name"
+            helperText="Optional — shown on the canvas. Leave blank for default."
+            value={node.name ?? ""}
+            placeholder={def.displayName}
+            onChange={(e) => onChange({ name: e.target.value })}
+          />
           {node.type === "trigger_scheduler" && (
             <div style={{ padding: "0.5rem 0.625rem", background: "var(--cds-layer-accent)", borderLeft: "3px solid var(--cds-border-inverse)", borderRadius: 4, fontSize: "0.75rem", color: "var(--cds-text-secondary)", lineHeight: 1.4 }}>
               <strong style={{ color: "var(--cds-text-primary)", display: "block", marginBottom: "0.125rem" }}>Run behavior</strong>
@@ -297,6 +297,8 @@ export function PropertyInspector({
               bindSources={bindSources}
               functionsRefreshKey={functionsRefreshKey}
             />
+          ) : node.type === "run_code" ? (
+            <ScriptRenderer node={node} onChange={onChange} onRefreshScripts={onRefreshScripts} bindSources={bindSources} functionsRefreshKey={functionsRefreshKey} lastOutput={lastOutput} />
           ) : (
             <>
               {def.properties
