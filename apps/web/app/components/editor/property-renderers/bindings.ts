@@ -135,10 +135,18 @@ function prefixTree(nodes: BindNode[], prefix: string): BindNode[] {
     if (n.kind === "field") {
       return { ...n, path: `${prefix}.${n.path}` };
     }
+    if (n.kind === "array") {
+      return {
+        ...n,
+        path: `${prefix}.${n.path}`,
+        children: n.children ? prefixTree(n.children, prefix) : undefined,
+      };
+    }
     return {
-      ...n,
+      kind: "object",
       path: `${prefix}.${n.path}`,
-      children: n.children ? prefixTree(n.children, prefix) : n.children,
+      label: n.label,
+      children: prefixTree(n.children, prefix),
     };
   });
 }

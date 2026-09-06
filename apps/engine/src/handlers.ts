@@ -456,6 +456,8 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     const { apiFlowResolver } = await import("./adapters/flow");
     const { workersAiAdapter, r2MediaResolver } = await import("./adapters/ai");
     const { memoryStore } = await import("./adapters/memory");
+    const { codeRunnerAdapter } = await import("./adapters/codeRunner");
+    const { apiScriptResolver } = await import("./adapters/script");
     const registry = buildRegistry({
       ai: env.AI ? workersAiAdapter(env.AI, env.FLENQ_AI_GATEWAY, { mediaResolver: env.ROOT_STORAGE ? r2MediaResolver(env.ROOT_STORAGE) : undefined }) : undefined,
       media: env.ROOT_STORAGE ? storageAdapter(env.ROOT_STORAGE) : undefined,
@@ -465,6 +467,8 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
         env.SEARCH_API_KEY && env.SEARCH_CX
           ? { managedGoogle: { key: env.SEARCH_API_KEY, cx: env.SEARCH_CX } }
           : undefined,
+      codeRunner: codeRunnerAdapter(env.CODE_RUNNER),
+      resolveScript: apiScriptResolver(env, ownerId),
     } as never);
     const resolveFlow = apiFlowResolver(env, ownerId);
     const inlineStep: unknown = async (_id: string, fn: () => Promise<unknown>) => fn();
