@@ -11,7 +11,7 @@ import { mediaExecutor, type MediaAdapter } from "./executors/media";
 import { agentExecutor } from "./executors/agent";
 import { customExecutor } from "./executors/custom";
 import { memoryExecutor } from "./executors/memoryNode";
-import { webSearchExecutor } from "./executors/webSearch";
+import { webSearchExecutor, type WebSearchOptions } from "./executors/webSearch";
 import type { MemoryStore } from "./memory";
 
 /** Optional external adapters; when absent the executor returns a `fallback` result. */
@@ -22,6 +22,11 @@ export interface Adapters {
   chat?: ChatAdapter;
   media?: MediaAdapter;
   memory?: MemoryStore;
+  /**
+   * Managed-search credentials backing the `platform` web_search provider
+   * (Google CSE). When absent, `platform` uses a keyless DuckDuckGo scrape.
+   */
+  search?: WebSearchOptions;
 }
 
 /** Build the default executor registry from block type → executor. */
@@ -38,7 +43,7 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     browser: browserExecutor(adapters.browser),
     data_store: dataExecutor(adapters.data),
     media: mediaExecutor(adapters.media),
-    web_search: webSearchExecutor(),
+    web_search: webSearchExecutor(undefined, adapters.search),
     chat_input: chatInputExecutor,
     chat_output: chatOutputExecutor(adapters.chat),
     agent: agentExecutor(adapters.ai, adapters.memory),

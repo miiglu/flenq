@@ -275,6 +275,10 @@ export interface AiAdapter {
      *  (Workers AI text models swap to `DEFAULT_VISION_MODEL` when images are
      *  present; "none"/"off"/"disabled" keeps the base model and drops images). */
     visionModel?: string;
+    /** Key for a standalone BYOK vision model whose provider differs from the
+     *  text model's (spec §5.7 agent). Only used when `visionModel` names an
+     *  `openai/`/`gemini/`/`claude/` model and images are attached. */
+    visionApiKey?: string;
     signal?: AbortSignal;
   }): Promise<{ text: string; usage?: { inputTokens?: number; outputTokens?: number } }>;
   /**
@@ -295,6 +299,8 @@ export interface AiAdapter {
     images?: MediaRef[];
     /** Block-level override for the image-handling model (see `generate`). */
     visionModel?: string;
+    /** Key for a standalone BYOK vision model (see `generate`). */
+    visionApiKey?: string;
     signal?: AbortSignal;
   }): AsyncIterable<{
     delta?: string;

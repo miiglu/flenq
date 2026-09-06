@@ -645,4 +645,47 @@ describe("webSearchExecutor", () => {
     expect(results.length).toBe(1);
     expect(results[0].url).toBe("https://g.com");
   });
+
+  it("defaults to the platform provider", async () => {
+    const out = await webSearchExecutor((async () => ({ ok: true, text: async () => "", json: async () => ({}) })) as unknown as typeof fetch)(
+      input({ config: { query: "cats" } }),
+    );
+    expect(out.provider).toBe("platform");
+  });
+
+  it("parses DuckDuckGo HTML without any key", async () => {
+    const html = `<div class="results">
+<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://x.com/a")}&rut=1">Title <b>One</b></a>
+<a class="result__snippet" href="/l/?uddg=...">A &amp; clear snippet</a>
+</div>`;
+    const fakeFetch = (async () => ({ ok: true, text: async () => html })) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch)(input({
+      config: { provider: "platform", query: "cats", count: 3 },
+    }));
+    expect(out.error).toBeUndefined();
+    const results = out.results as Array<{ title: string; url: string; snippet: string }>;
+    expect(results.length).toBe(1);
+    expect(results[0].title).toBe("Title One");
+    expect(results[0].url).toBe("https://x.com/a");
+    expect(results[0].snippet).toBe("A & clear snippet");
+  });
+
+  it("platform uses the engine's managed Google credentials when configured", async () => {
+    const fakeFetch = (async () => ({
+      ok: true,
+      json: async () => ({ items: [{ title: "G", link: "https://g.com", snippet: "S" }] }),
+    })) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch, { managedGoogle: { key: "eng-key", cx: "eng-cx" } })(input({
+      config: { provider: "platform", query: "cats", count: 3 },
+    }));
+    const results = out.results as Array<{ title: string; url: string; snippet: string }>;
+    expect(results[0].url).toBe("https://g.com");
+  });
+
+  it("requires a key for keyed providers", async () => {
+    const out = await webSearchExecutor((async () => ({ ok: true, json: async () => ({}) })) as unknown as typeof fetch)(
+      input({ config: { provider: "google", query: "cats" } }),
+    );
+    expect(out.error).toBe("missing api key for google");
+  });
 });

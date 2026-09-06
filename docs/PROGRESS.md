@@ -101,6 +101,10 @@ Automatic/No-vision get neutral marks). Tests: `packages/engine` **163/163** (+3
 ### Web Search ✅ (inspector + engine)
 - **`web_search`** block — providers: **Platform (managed)**, Brave, Tavily, SerpAPI, **Google**.
 - Default = **Platform (managed)** (API key hidden; secret lives in Settings).
+- **Platform backend (2026-09-06)**: keyless DuckDuckGo HTML scrape by default; block `endpoint`
+  (SearXNG JSON) and managed Google (`SEARCH_API_KEY`+`SEARCH_CX`) are ordered overrides (§3.14). The
+  agent's `web_search` tool is pinned to `platform` — the model sees only `query`/`count`/`language`,
+  never provider or keys.
 - `cx` shown only for Google; `env:` jargon removed.
 - **Query is a Dynamic field** → Bind picker.
 - Engine `webSearchExecutor` (fetch-based) normalizes all providers → `{ results: [...] }`.
@@ -600,6 +604,130 @@ Minimized → corner pill; `InlineLoading` retained for minimized/handoff/waitin
 - Model bump `llama-3.2-3b-instruct` → `llama-3.3-70b-instruct-fp8-fast` awaiting user approval.
 - Deferred (user): chat **image/media** handling (AI returns images + product details +
   automation), **stop/cancel generation** UX, deploy-state viewer (post-deploy workstream).
+
+---
+
+## 6c. Session log — 2026-09-06 (web search platform default + agent tool control)
+
+> Spec §3.14. Everything below is **built and unit-tested**; pending = model-provider staging choice.
+
+### Platform `web_search` → keyless DuckDuckGo default
+- Research: every search API needs an API key; Google's SERP blocks server scrapers; a real SearXNG
+  instance can't run on Workers (Python app). Built the keyless **`platform`** provider: the engine
+  fetches `https://html.duckduckgo.com/html/?q=<query>` (UA header), parses `result__a`/`result__snippet`,
+  unwraps `/l/?uddg=` redirects, decodes entities/strips tags → normalizes to
+  `{ results: [{ title, url, snippet }] }`.
+- **Overrides** (in order): block `endpoint` (SearXNG JSON `?q=&format=json`, `data.results[]`) →
+  managed Google (`SEARCH_API_KEY`+`SEARCH_CX`, CSE `items[]`) → DDG scrape default. Keyed providers
+  (tavily/serpapi/brave/google) unchanged; absent required key → `missing api key for <provider>` never a crash.
+- **Wiring**: `registry.ts` `Adapters.search?: WebSearchOptions { managedGoogle? }`; `webSearchExecutor`
+  default `provider:"platform"`; `apps/engine/src/env.ts` `SEARCH_API_KEY`/`SEARCH_CX`; threaded through
+  `workflow.ts` + `handlers.ts` (managedGoogle passed only when both vars set).
+
+### Agent `web_search` tool pinned to platform
+- `WEB_SEARCH_MODEL_PROPS = { query, count, language }` — the only schema the model sees for web_search
+  (`blockToolSchema` now exported from `@flenq/engine`). `webSearchToolConfig(args)` re-injects
+  `provider:"platform"` and strips `apiKey`/`cx`/`endpoint` at runtime. `TOOL_PROP_DENYLIST` +=
+  `apiKey`, `cx`. → no「missing api key」loops, no provider guessing.
+- **`describeTools` institutional rewrite** — ReAct/LangChain/HF-shaped prompt: task framing →
+  `Available tools:` (schema + purpose) → conditional `Tool selection:` hints
+  (`image_gen`/`vision`/`web_search`) → the exact `TOOL: <name>\n<json arguments>` protocol → `Rules:`
+  (documented params only; **batch only independent calls**, dependent calls wait for their observation;
+  keep going until a final `ANSWER:`). Runtime already ran multi-`TOOL:` replies in order (fallback); the
+  prompt rule now permits true parallelism of independent calls.
+- **Observation cap** — `MAX_TOOL_OBSERVATION_CHARS = 2000` + `…[observation truncated]` marker so one
+  giant tool result can't blow the context window (opencode `TOOL_OUTPUT_MAX_CHARS` mirror; §3.14).
+- `PropertyInspector` web_search provider fallback `"brave"` → `"platform"`; block notice text cleaned of
+  internals (no DuckDuckGo / `SEARCH_API_KEY` mentions in the UI).
+- **Tests**: `packages/engine` **186/186** (DDG parse unwrap/decode, managed-google platform, searxng
+  endpoint, missing-key, provider default, describeTools web_search schema = query/count/language only,
+  runtime pin even if the model passes `google`, glued-call platform args) · `apps/engine` **184/184** ·
+  `@flenq/shared` + `@flenq/engine` dists rebuilt.
+
+### Researched: opencode's tool system (what to mirror)
+- opencode internals: internal tool contract (provider-independent, ours already is), strict
+  arg-validation → model-facing repair observation, case-insensitive unknown-tool repair before erroring,
+  output truncation, parallel independent-call batching, permission allow/deny/ask, plugin tool hooks,
+  persisted tool lifecycle (flenq already has running/ok/error tool events + ids).
+- **Adopted this session** (both mirror opencode): independent-call batching prompt rule + the 2000-char
+  observation cap.
+- **Deferred (optional, not needed for v1)**: per-tool arg-validation repair messages and typo tool-name
+  matching — the loop already recovers via unavailable-tools observations (agent.ts:751).
+
+### Next (agreed, not started)
+- **Custom Script block** (Phase 1): `run_code` executor + catalog entry + editor Test affordance;
+  sandbox via `node:vm` (nodejs_compat) with no host bindings; reuse-as-tool via the existing
+  custom/callable seam.
+- **Platform builder agent** (voice-autonomous canvas editing): platform-level session (not a block)
+  with graph-mutation tools; dedicated `BuilderSession` DO + builder-scoped memory keyspace; manual +
+  voice write the same draft with a shared undo stack. Voice = a channel, TTS/STT on Workers AI.
+
+---
+
+## 6d. Session log — 2026-09-06 (history-trim regression fix)
+
+### Symptom
+Chat agent with **Mistral** (and the default `llama-3.3-70b`): every turn replied as if it had no
+memory — *"I don't have access to any previous messages"* / *"What did I ask last?"* → denial. Not the
+attachments, not the model being weak — a history-budget bug.
+
+### Root cause
+`@cf/mistralai/mistral-small-3.1-24b-instruct` (and `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) have
+`maxOutput == context` (128k / 24k). The agent's history trim used
+`modelBudget = context − OUTPUT_RESERVE_TOKENS − maxOutputTokens`, which is **negative** for those
+models → `keepWithin` kept only the single newest turn → the model never saw prior turns.
+
+### Fix (`packages/engine/src/executors/agent.ts`)
+- `REPLY_OUTPUT_ALLOWANCE = 4096`; `modelBudget = context − reserve − min(maxOutputTokens, 4096)`.
+- The request-time `budgetMaxTokens` already clamps real `max_tokens` to `context − input − reserve`
+  at the call boundary, so reserving the full output ceiling for history was both wrong (kills
+  history) and unnecessary. Update: `mistral` → ~121k budget, `llama-3.3-70b` → ~17.8k.
+- Regression test: "feeds past turns for full-context-maxOutput models" (prompt capture across two
+  runs on `@cf/mistralai/mistral-small-3.1-24b-instruct` asserts prior turns are in the conversation).
+- Tests: `packages/engine` **187/187**, `apps/engine` **184/184**; dist rebuilt.
+
+---
+
+## 6e. Session log — 2026-09-06 (image tooling: Invalid URL + image history)
+
+### Symptom (production)
+Chat agent correctly planned `vision → web_search` to find a product shown in an image, but
+called the `vision` tool with the literal editor placeholder as the image URL
+(`{"url":"{{ step.<chat_input>.media[0].url }}"}`) → `TypeError: Invalid URL`.
+
+### Root causes
+1. **Placeholder leak into the model.** `catalog/blocks.ts` puts human-facing binding examples
+   in tool-field descriptions (e.g. `vision.imageUrl`: *"…a chat attachment
+   ({{ step.<chat_input>.media[0].url }})…"*). `blockToolSchema`/`describeTools` copied those
+   verbatim into the model's tool schema; LLMs treat the `{{ }}` as a concrete value and echo it.
+2. **No image history.** Memory turns are plain `{role, content}`; prior images were never stored
+   or re-sent, so the model couldn't "look again" at a picture from an earlier turn.
+
+### Fixes (`packages/engine/src/`)
+- `sanitizeToolDescription` strips `{{ … }}` bindings from every model-facing tool description,
+  replacing them with the neutral phrase "a previously captured value" (applied in
+  `blockToolSchema` + `describeTools`). The model can no longer learn a placeholder as a URL.
+- `MemoryTurn` gains optional `media?: MediaRef[]`.
+- Agent persists THIS turn's media as `url` refs on the user turn; re-attaches the most recent
+  history images (`MAX_REATTACHED_HISTORY_IMAGES = 6`) into every subsequent prompt as real
+  vision bytes, so a later "compare to the previous image" turn actually sees it. Raw base64 is
+  never written to the durable transcript (KV/row transcripts stay bounded).
+- Attachment hint now tells the model: `/media/…` refs are engine-hosted and resolve ONLY via the
+  `vision` tool — never through `http_request`.
+- Regression tests: placeholder stripping in `describeTools`, and persist+re-attach of media refs.
+- Tests: `packages/engine` **189/189**, `apps/engine` **184/184**; dist rebuilt.
+
+### Wait-and-listen design (asked, not yet built)
+The wait/listen block (`wait_for_inbound`) is the durable re-arm point in `workflow.ts`'s loop; the
+user wants inspector config to control it. Proposed config (to be added to the block's catalog
+schema + `workflow.ts`):
+- `listenFor` (event-type filter): only resume when an inbound event's `type`/`message` matches a
+  pattern — otherwise keep waiting (currently everything resumes).
+- `eventFilter` (rich match): e.g. match a field (`payload.status == "approved"`).
+- `timeout` (re-arm vs fail): when no event arrives, re-arm and keep waiting (never fail the
+  instance) — fixes the "idle → instance errors → message silently dropped" regression.
+This needs: catalog `wait_for_inbound` schema, workflow loop reading the config, and the
+interpreter listener passing config through. (Deferred to a dedicated change.)
 
 ---
 

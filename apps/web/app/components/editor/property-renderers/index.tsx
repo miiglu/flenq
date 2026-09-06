@@ -44,8 +44,13 @@ export function PropertyRenderer({
         // Platform-managed providers don't need a key — hide the field entirely
         // instead of leaving a dead "API key" input. Works for AI/Agent/Vision/
         // image_gen (workers-ai) and web_search (platform).
+        // Exception: the agent's standalone image_gen/vision keys are scoped to
+        // THEIR OWN model pick, not the main provider — isPropertyVisible decides
+        // them (BYOK pick → show, Platform pick → hide), so the main provider
+        // must not override that.
         const provider = (config?.provider as string | undefined) ?? "";
-        if (provider === "workers-ai" || provider === "platform") return null;
+        const isStandaloneAgentKey = prop.name === "imageGenApiKey" || prop.name === "visionApiKey";
+        if (!isStandaloneAgentKey && (provider === "workers-ai" || provider === "platform")) return null;
         return (
           <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
             <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>{prop.displayName}</p>
@@ -164,7 +169,9 @@ function OptionsField({
     prop.loadOptionsMethod === "aiModels" ||
     prop.loadOptionsMethod === "imageModels" ||
     prop.loadOptionsMethod === "imageGenModels" ||
+    prop.loadOptionsMethod === "imageGenModelsAll" ||
     prop.loadOptionsMethod === "visionModels" ||
+    prop.loadOptionsMethod === "visionModelsAll" ||
     prop.loadOptionsMethod === "aiProviders" ||
     prop.loadOptionsMethod === "imageGenProviders";
 

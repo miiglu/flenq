@@ -95,9 +95,29 @@ const IMAGE_GEN_PROVIDERS: ResolvedOptions = [
   { name: "Google Gemini", value: AiProvider.Gemini },
 ];
 
+/** Every image-generation wiring in one flat list (for the agent's default
+ *  image model picker). Order: Platform, OpenAI, Google Gemini. */
+const ImageGenModelsAll: ResolvedOptions = ([] as ResolvedOptions).concat(
+  IMAGE_GEN_MODELS[AiProvider.WorkersAi] ?? [],
+  IMAGE_GEN_MODELS[AiProvider.OpenAi] ?? [],
+  IMAGE_GEN_MODELS[AiProvider.Gemini] ?? [],
+);
+
 const VISION_MODELS: ResolvedOptions = [
   { name: "Automatic (llama-3.2-11b-vision)", value: "" },
   { name: "llama-3.2-11b-vision-instruct", value: "@cf/meta/llama-3.2-11b-vision-instruct" },
+  { name: "No vision — ignore images (text only)", value: "none" },
+];
+
+/** Agent-only superset — vision is standalone from the main provider, so every
+ *  wiring shows here (Platform auto-swap, a pinned platform model, BYOK models
+ *  with their own key, or disabled). */
+const VISION_MODELS_ALL: ResolvedOptions = [
+  { name: "Automatic (llama-3.2-11b-vision)", value: "" },
+  { name: "llama-3.2-11b-vision-instruct — Platform", value: "@cf/meta/llama-3.2-11b-vision-instruct" },
+  { name: "OpenAI gpt-5.5 — needs OpenAI key", value: "openai/gpt-5.5" },
+  { name: "Google Gemini 3.6 Flash — needs Gemini key", value: "gemini/gemini-3.6-flash" },
+  { name: "Anthropic Claude Haiku 4.5 — needs Claude key", value: "claude/claude-haiku-4-5" },
   { name: "No vision — ignore images (text only)", value: "none" },
 ];
 
@@ -171,6 +191,11 @@ export function resolveOptions(method: string | undefined, config: Record<string
     }
     case "visionModels":
       return VISION_MODELS;
+    // Agent's standalone vision default: all wired providers in one list. BYOK
+    // values carry their provider prefix (`openai/…`, `gemini/…`, `claude/…`)
+    // so the adapter routes the image turn to that provider with the right key.
+    case "visionModelsAll":
+      return VISION_MODELS_ALL;
     case "imageModels": {
       const provider = (config?.provider as string) ?? AiProvider.WorkersAi;
       return IMAGE_MODELS[provider] ?? [];
@@ -179,6 +204,12 @@ export function resolveOptions(method: string | undefined, config: Record<string
       const provider = (config?.provider as string) ?? AiProvider.WorkersAi;
       return IMAGE_GEN_MODELS[provider] ?? [];
     }
+    // Agent's image-gen default: every wiring in one list (Platform, OpenAI,
+    // Gemini). Unlike the image_gen block there's no dedicated image provider
+    // field — the pick stands alone from the agent's main provider (the model
+    // id itself carries its namespace, e.g. `openai/…`, `gemini/…`, `@cf/…`).
+    case "imageGenModelsAll":
+      return ImageGenModelsAll;
     case "imageGenProviders":
       return IMAGE_GEN_PROVIDERS;
     default:

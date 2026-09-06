@@ -34,8 +34,14 @@ function parseSchema(raw: unknown): FunctionToolParam[] {
   return out;
 }
 
-/** Property names the model should never be told to author (runtime/IO plumbing). */
-const TOOL_PROP_DENYLIST = new Set(["retryCount", "retryDelay", "retryBackoff", "declaredOutputs"]);
+/** Property names the model should never be told to author. Secrets/keys are
+ *  injected by the runtime (or the managed platform), never invented by a model
+ *  — asking it for `apiKey`/`cx` is how "missing api key" loops start. */
+const TOOL_PROP_DENYLIST = new Set(["retryCount", "retryDelay", "retryBackoff", "declaredOutputs", "apiKey", "cx"]);
+/** The agent's `web_search` tool always runs on the managed platform backend
+ *  (DuckDuckGo scrape / engine credentials). The model is only allowed to pick
+ *  query + tuning knobs — provider, keys, CX and endpoint are runtime concerns. */
+const WEB_SEARCH_MODEL_PROPS = new Set(["query", "count", "language"]);
 /** Property shape → function-param type the ReAct model passes as JSON args. */
 const TOOL_PROP_TYPE: Record<string, FunctionToolParam["type"]> = {
   string: "string",
@@ -45,6 +51,36 @@ const TOOL_PROP_TYPE: Record<string, FunctionToolParam["type"]> = {
   number: "number",
   boolean: "boolean",
 };
+/** Cap tool observations fed back to the model so one oversized result (a big
+ *  http_request/browser payload) can't blow the context window. The model only
+ *  needs the shape + start of the data to decide its next step. */
+const MAX_TOOL_OBSERVATION_CHARS = 2000;
+/** Pragmatic per-reply output allowance reserved when trimming conversation
+ *  history. NOT the model's full output ceiling: for models where
+ *  `maxOutput == context` (mistral-small-3.1-24b, llama-3.3-70b) the previous
+ *  formula `context − reserve − maxOutput` went NEGATIVE, which dropped ALL
+ *  history (the agent claimed it had "no previous messages"). The adapter's
+ *  `budgetMaxTokens` clamps the actual request to `context − input − reserve`
+ *  at the call boundary anyway, so a full-ceiling reservation here is both
+ *  wrong (kills history) and unnecessary (the call clamps by real input). */
+const REPLY_OUTPUT_ALLOWANCE = 4_096;
+/** Cap on how many prior-turn images are re-attached to each prompt (bounded
+ *  vision context cost; current-turn attachments are always included first). */
+const MAX_REATTACHED_HISTORY_IMAGES = 6;
+
+/**
+ * Editor binding examples embedded in tool descriptions (e.g. the vision block's
+ * imageUrl help text — "the image to analyze: a chat attachment
+ * ({{ step.<x>.media[0].url }})…") are FOR HUMANS. Fed verbatim, models treat the
+ * placeholder as a concrete value and echo it into tool calls
+ * (`TOOL: … {"url":"{{ step.<chat_input>.media[0].url }}"}`), which throws
+ * `Invalid URL`. Neutralize them at the model boundary.
+ */
+const TOOL_DESC_PLACEHOLDER_RE = /\{\{\s*[^{}]*\}\}/g;
+
+function sanitizeToolDescription(desc: string): string {
+  return desc.replace(TOOL_DESC_PLACEHOLDER_RE, "a previously captured value");
+}
 
 /**
  * Derive a function-param schema for a built-in block tool from its catalog
@@ -52,12 +88,13 @@ const TOOL_PROP_TYPE: Record<string, FunctionToolParam["type"]> = {
  * arguments a block like `browser` accepts (url, action, prompt, selector, …)
  * instead of a bare `- browser`. The model then emits well-formed `TOOL:` JSON.
  */
-function blockToolSchema(type: string): FunctionToolParam[] {
+export function blockToolSchema(type: string): FunctionToolParam[] {
   const block = getBlockType(type);
   if (!block) return [];
   const out: FunctionToolParam[] = [];
   for (const p of block.properties) {
     if (TOOL_PROP_DENYLIST.has(p.name)) continue;
+    if (type === "web_search" && !WEB_SEARCH_MODEL_PROPS.has(p.name)) continue;
     const t = TOOL_PROP_TYPE[p.type];
     if (!t) continue;
     const base = p.description ?? p.displayName;
@@ -66,7 +103,8 @@ function blockToolSchema(type: string): FunctionToolParam[] {
     // browser action that was never wired). Surface them explicitly.
     const allowed =
       p.type === "options" && p.options && p.options.length ? p.options.map((o) => o.value).join(", ") : "";
-    const desc = allowed ? `${base} — one of: ${allowed}` : base;
+    const clean = sanitizeToolDescription(base);
+    const desc = allowed ? `${clean} — one of: ${allowed}` : clean;
     out.push({ name: p.name, type: t, ...(desc ? { description: desc } : {}) });
   }
   return out;
@@ -116,6 +154,58 @@ function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef
 }
 
 /**
+ * Effective config for the agent's `image_gen` tool. The inspector's
+ * `imageGenModel`/`imageGenApiKey` default the tool WITHOUT constraining it to
+ * the agent's main provider — vision and image-gen are standalone. The model id
+ * carries its own provider namespace (`openai/…`, `gemini/…`; anything else is
+ * Platform), so the provider is derived from the pick. The agent's own `apiKey`
+ * is reused only when the image provider matches the main provider; otherwise
+ * the dedicated `imageGenApiKey` is the only key source (a BYOK image model
+ * outside the main provider needs it, and the byok adapter's error names the
+ * field). Explicit model args from the ReAct call always win.
+ */
+function imageGenToolConfig(config: Record<string, unknown>, agentProvider: string, args: Record<string, unknown>): Record<string, unknown> {
+  const cfg: Record<string, unknown> = { ...args };
+  const picked = typeof args.model === "string" && args.model ? args.model : field<string>(config, "imageGenModel", "");
+  const provider = typeof args.provider === "string" && args.provider ? args.provider : imageGenProviderFor(picked);
+  if (picked && !cfg.model) cfg.model = picked;
+  if (!cfg.provider) cfg.provider = provider;
+  // A key only matters for BYOK image models (openai/gemini). The dedicated
+  // `imageGenApiKey` wins; the agent's own key is a fallback when the image
+  // provider matches the main provider. Platform (@cf/…) picks get no key —
+  // the bound AI resource backs them.
+  if (!cfg.apiKey && (provider === "openai" || provider === "gemini")) {
+    const genKey = field<string>(config, "imageGenApiKey", "");
+    const mainKey = field<string>(config, "apiKey", "");
+    cfg.apiKey = genKey || (provider === agentProvider ? mainKey : "") || undefined;
+  }
+  return cfg;
+}
+
+/** Provider namespace hidden inside an image-gen model id. */
+function imageGenProviderFor(model: string): string {
+  if (model.startsWith("openai/")) return "openai";
+  if (model.startsWith("gemini/")) return "gemini";
+  return "workers-ai";
+}
+
+/**
+ * Effective config for the agent's `web_search` tool. The model is never allowed
+ * to pick a provider or author search-engine keys (its schema only exposes
+ * query/count/language): every agent search runs on the managed `platform`
+ * backend (keyless DuckDuckGo by default, engine Google CSE if configured) — so
+ * "missing api key" loops simply can't happen.
+ */
+function webSearchToolConfig(args: Record<string, unknown>): Record<string, unknown> {
+  const cfg: Record<string, unknown> = { ...args };
+  cfg.provider = "platform";
+  delete cfg.apiKey;
+  delete cfg.cx;
+  delete cfg.endpoint;
+  return cfg;
+}
+
+/**
  * Renders the "Available tools:" block for the agent's system prompt, including
  * each callable's declared parameters so the model passes well-formed `TOOL:`
  * JSON arguments.
@@ -127,17 +217,26 @@ export function describeTools(map: Record<string, ToolDef>): string {
     const d = map[n];
     const label = d.label ? ` (${d.label})` : "";
     const params = d.schema?.length
-      ? ` — parameters: ${d.schema.map((p) => `${p.name}(${p.type})${p.description ? `: ${p.description}` : ""}`).join(", ")}`
+      ? ` — parameters: ${d.schema.map((p) => `${p.name}(${p.type})${p.description ? `: ${sanitizeToolDescription(p.description)}` : ""}`).join(", ")}`
       : "";
     return `- ${n}${label}${params}`;
   });
+  const selection: string[] = [];
+  if (names.includes("image_gen")) selection.push("To create or generate an image, use image_gen.");
+  if (names.includes("vision")) selection.push("To understand, inspect, or describe an image, use vision.");
+  if (names.includes("web_search"))
+    selection.push(
+      'For current, unknown, or external facts, use web_search — it runs on the managed platform backend and requires no credentials; never supply a provider or API key. Send only a "query" (optionally count/language).',
+    );
   return (
+    `You are a capable agent and complete each task by calling the tools below.\n\n` +
     `Available tools:\n${lines.join("\n")}\n` +
-    "To use a tool, reply exactly:\nTOOL: <name>\n<json args>\n" +
-    "Protocol rules:\n" +
-    "- Emit exactly ONE tool call per message, in its own turn — never glue multiple TOOL: calls together.\n" +
-    "- Use exactly the listed parameter names and types, and only the listed values.\n" +
-    "- After a tool result is shown to you, keep going until you can answer."
+    (selection.length ? `\nTool selection:\n${selection.map((s) => `- ${s}`).join("\n")}\n` : "") +
+    `\nInvoke a tool by replying exactly:\nTOOL: <name>\n<json arguments>\n` +
+    `\nRules:\n` +
+    `- You may batch multiple tool calls in one reply, but only calls that do not depend on each other — never base one call on another call's result in the same reply.\n` +
+    `- Set only the documented parameters, with the documented values and types.\n` +
+    `- After each tool result, keep going until you can give the final answer.`
   );
 }
 
@@ -422,7 +521,12 @@ export const agentExecutor = (
       // disables image understanding entirely — attachments are ignored, the
       // base text model runs as if the turn were text-only.
       const visionModel = field<string>(config, "visionModel", "");
-      const images: MediaRef[] = visionDisabled(visionModel)
+      const visionApiKey = field<string>(config, "visionApiKey", "");
+      // THIS turn's attachments (config `images` + chat inbound's media refs),
+      // normalized to `MediaRef[]`. Prior-turn images from durable memory are
+      // re-attached below (`historyImages`) once history is loaded, so the model
+      // can compare against / re-analyze pictures it was sent earlier.
+      const turnImages: MediaRef[] = visionDisabled(visionModel)
         ? []
         : [
             ...toMediaRefs(field<unknown>(config, "images", undefined)),
@@ -431,14 +535,14 @@ export const agentExecutor = (
       // A short note so the model actually looks at the attachment(s) instead of
       // answering from the text alone. Appended to the per-step conversation
       // (not persisted into `sessionTurns`, keeping memory transcripts clean).
-      const mediaNote =
-        !visionDisabled(visionModel) && images.length > 0
-          ? `\n\n(The user attached ${images.length > 1 ? `${images.length} image attachments` : "an image attachment"}. Examine the attachment${images.length > 1 ? "s" : ""} first, then answer based on what they show.${
-              images.filter((i) => i.url).length > 0
-                ? ` If you need to analyze one further, reference its URL with the vision tool: ${images
+      const attachmentHint =
+        !visionDisabled(visionModel) && turnImages.length > 0
+          ? `\n\n(The user attached ${turnImages.length > 1 ? `${turnImages.length} image attachments` : "an image attachment"}. Examine the attachment${turnImages.length > 1 ? "s" : ""} first, then answer based on what they show.${
+              turnImages.filter((i) => i.url).length > 0
+                ? ` If you need to analyze or re-inspect one, use the vision tool with its ref: ${turnImages
                     .filter((i) => i.url)
                     .map((i) => `"${i.url}"`)
-                    .join(", ")}.`
+                    .join(", ")}. Refs beginning with "/media/" are engine-hosted attachments — only the vision tool resolves them, do NOT pass them to http_request.`
                 : ""
             })`
           : "";
@@ -449,6 +553,23 @@ export const agentExecutor = (
 
       const key = memoryKey ? `mem:${memoryKey}` : "";
       const history: MemoryTurn[] = key && memory ? await memory.load(key) : [];
+
+      // Image history (spec §2.3): prior turns persist url-based media refs (see
+      // `turnMedia` below); re-attach the most recent ones every step so the
+      // model can SEE pictures it was sent earlier — a plain-text transcript can
+      // never let it "look again". Current-turn attachments always come first;
+      // re-attached ones are deduped and capped so vision context stays bounded.
+      const historyImages: MediaRef[] = [...history]
+        .reverse()
+        .flatMap((t) => t.media ?? [])
+        .filter((ref, idx, all) => !!ref.url && idx === all.findIndex((r) => r.url === ref.url))
+        .slice(0, MAX_REATTACHED_HISTORY_IMAGES);
+      const images: MediaRef[] = [...turnImages, ...historyImages];
+      const mediaNote =
+        attachmentHint +
+        (historyImages.length > 0
+          ? ` (For reference, the ${historyImages.length} most recent previously attached ${historyImages.length > 1 ? "images" : "image"} ${historyImages.length > 1 ? "were" : "was"} also re-attached — compare against it when asked.)`
+          : "");
 
       // Durable semantic recall (memory adapter). Enriches the prompt with
       // cross-session facts; empty when the binding is absent or finds nothing.
@@ -481,7 +602,7 @@ export const agentExecutor = (
       // (`maxOutputTokens`), so the trim and the request's `max_tokens` agree:
       // output + input ≤ context − reserve. This is the same math the adapter
       // enforces (budgetMaxTokens) — the two halves can't disagree.
-      const modelBudget = contextWindowFor(model) - OUTPUT_RESERVE_TOKENS - maxOutputTokens;
+      const modelBudget = contextWindowFor(model) - OUTPUT_RESERVE_TOKENS - Math.min(maxOutputTokens, REPLY_OUTPUT_ALLOWANCE);
       const keepWithin = (turnsList: MemoryTurn[]): MemoryTurn[] => {
         const result: MemoryTurn[] = [];
         let used = estimateTokens(system);
@@ -500,7 +621,16 @@ export const agentExecutor = (
       // This run's persistable turns. `history` is already stored, so we only
       // append the turns produced now (avoids re-saving the whole history and
       // unbounded duplicate growth).
-      const sessionTurns: MemoryTurn[] = [{ role: "user", content: userPrompt }];
+      // Persist this turn's media as url refs (image history) so later turns
+      // re-attach them. Raw base64 bodies are never written to the durable
+      // transcript — KV/row transcripts must stay bounded, and vision re-resolves
+      // engine refs from storage at runtime.
+      const turnMedia: MemoryTurn["media"] = turnImages
+        .filter((r) => typeof r.url === "string" && r.url.length > 0)
+        .map((r) => ({ url: r.url as string, ...(r.mimeType ? { mimeType: r.mimeType } : {}) }));
+      const sessionTurns: MemoryTurn[] = [
+        { role: "user", content: userPrompt, ...(turnMedia && turnMedia.length ? { media: turnMedia } : {}) },
+      ];
 
       let finalText = "";
       let reasoningBuf = "";
@@ -568,7 +698,7 @@ export const agentExecutor = (
         ].join("\n\n") + mediaNote;
 
         // eslint-disable-next-line no-console
-        console.log(`[agent] step=${i} promptChars=${conversation.length} promptTokens≈${estimateTokens(conversation)} histIn=${history.length} turnIn=${sessionTurns.length} budget=${contextWindowFor(model) - OUTPUT_RESERVE_TOKENS - maxOutputTokens}`);
+        console.log(`[agent] step=${i} promptChars=${conversation.length} promptTokens≈${estimateTokens(conversation)} histIn=${history.length} turnIn=${sessionTurns.length} budget=${modelBudget}`);
 
         if (streaming) emit?.({ type: "status", status: "thinking" });
 
@@ -582,7 +712,7 @@ export const agentExecutor = (
             let got = false;
             let streamError: Error | null = null;
             try {
-              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, signal: input.signal })) {
+              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), signal: input.signal })) {
                 if (chunk.finish === "length") {
                   truncated = true;
                   // eslint-disable-next-line no-console
@@ -626,7 +756,7 @@ export const agentExecutor = (
               // The stream produced nothing (either it errored, or it yielded no
               // text). Fall back to a complete one-shot generate so the durable
               // result is never a truncated/partial stream.
-              const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, signal: input.signal });
+              const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), signal: input.signal });
               if (out.text) {
                 flushStream(out.text);
                 return out.text;
@@ -646,7 +776,7 @@ export const agentExecutor = (
             }
             return acc;
           }
-          const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, signal: input.signal });
+          const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), signal: input.signal });
           const full = out.text;
           // eslint-disable-next-line no-console
           console.log(`[agent] one-shot done step=${i} outChars=${(full ?? "").length} outTokens≈${estimateTokens(full ?? "")}`);
@@ -692,7 +822,16 @@ export const agentExecutor = (
                   const r = await input.callFlow({ id: def.subFlow, inputs: args });
                   result = r.all;
                 } else {
-                  result = input.toolRunner ? await input.toolRunner(name, args) : {};
+                  result = input.toolRunner
+                    ? await input.toolRunner(
+                        name,
+                        name === "image_gen"
+                          ? imageGenToolConfig(config, provider, args)
+                          : name === "web_search"
+                            ? webSearchToolConfig(args)
+                            : args,
+                      )
+                    : {};
                 }
               } catch (err) {
                 result = { error: err instanceof Error ? err.message : String(err) };
@@ -716,7 +855,8 @@ export const agentExecutor = (
               }
             }
             sessionTurns.push({ role: "assistant", content: calls.length === 1 ? calls[0].raw : replyBody });
-            sessionTurns.push({ role: "tool", content: `${name} result: ${JSON.stringify(result)}` });
+            const obs = `${name} result: ${JSON.stringify(result)}`;
+            sessionTurns.push({ role: "tool", content: obs.length > MAX_TOOL_OBSERVATION_CHARS ? `${obs.slice(0, MAX_TOOL_OBSERVATION_CHARS)}\n…[observation truncated]` : obs });
           }
           continue;
         }

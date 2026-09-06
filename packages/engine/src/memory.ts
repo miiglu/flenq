@@ -2,9 +2,19 @@
  * Memory store for agent conversation history. Kept behind an interface so the
  * engine runs in unit tests (in-memory) and in Workers (KV-backed) alike.
  */
+import type { MediaRef } from "./executors/ai";
+
 export interface MemoryTurn {
   role: "user" | "assistant" | "tool";
   content: string;
+  /**
+   * Media refs attached to THIS turn, persisted url-based so later turns can
+   * re-attach and re-analyze the same attachments (spec §2.3 image history).
+   * Raw base64 bodies are excluded from durable transcripts — only engine refs
+   * (`/media/{key}`) or public URLs are stored; vision re-resolves them from
+   * storage at runtime.
+   */
+  media?: MediaRef[];
 }
 
 export interface MemoryStore {

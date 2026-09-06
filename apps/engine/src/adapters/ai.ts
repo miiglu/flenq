@@ -332,7 +332,7 @@ export function workersAiAdapter(
   options: { cacheTtl?: number; skipCache?: boolean; mediaResolver?: MediaResolver } = {},
 ): AiAdapter {
   return {
-    async generate({ model, prompt, temperature, maxOutputTokens, images, visionModel, signal }) {
+    async generate({ model, prompt, temperature, maxOutputTokens, images, visionModel, visionApiKey, signal }) {
       if (!model) throw new Error("AI block requires a model");
       // BYOK: if model is not a Workers AI @cf/ model, treat provider prefix as external
       const provider = model.split("/")[0];
@@ -342,6 +342,18 @@ export function workersAiAdapter(
       // Vision: swap a text `@cf/` model to the vision model when images are attached.
       // A block-level `visionModel` override (or "none") wins over the default swap.
       const effModel = visionModelFor(model, images, visionModel) ?? model;
+      // Standalone BYOK vision (spec §5.7): the pinned vision model carries its
+      // own provider namespace, so the image turn for that turn goes to that
+      // provider's adapter with its own key — never through the AI binding.
+      if (images && images.length > 0) {
+        const vp = effModel.split("/")[0];
+        if (vp === "openai" || vp === "claude" || vp === "gemini" || vp === "replicate") {
+          if (!visionApiKey) {
+            throw new Error(`Standalone vision model '${effModel}' requires an API key — pick the agent's "Vision API key" field (Settings -> Secrets), or set ${vp.toUpperCase()}_API_KEY`);
+          }
+          return byokAdapter(visionApiKey, { mediaResolver: options.mediaResolver }).generate({ provider: vp, model: effModel, prompt, temperature, maxOutputTokens, images, signal });
+        }
+      }
       return runWithBudget(effModel, prompt, maxOutputTokens, async (budget) => {
         const isChat = CHAT_MODELS.has(effModel) || effModel.includes("llama") || effModel.includes("gpt-oss") || effModel.includes("gemma") || effModel.includes("mistral-small") || effModel.includes("qwen3");
         const payload: Record<string, unknown> = isChat
@@ -401,18 +413,29 @@ export function workersAiAdapter(
         const result = (await ai.run(model, payload as never, opts)) as unknown;
         return bytesFromGenResult(result, model);
       }
-      // FLUX.1 Schnell: JSON `{ prompt, seed }` → `{ image: base64 }` (JPEG).
-      // No negative_prompt field, and reference images are unsupported.
-      const result = (await ai.run(model, { prompt, seed: Math.floor(Math.random() * 2_147_483_647) } as never, opts)) as unknown;
+      // FLUX.1 Schnell: JSON `{ prompt }` → `{ image: base64 }` (JPEG). The
+      // binding rejects any extra field (`/seed`, `/negative_prompt`) with a
+      // 5006 schema error, and reference images are unsupported.
+      const result = (await ai.run(model, { prompt } as never, opts)) as unknown;
       return bytesFromGenResult(result, model);
     },
-    async *generateStream({ model, prompt, temperature, maxOutputTokens, images, visionModel, signal }) {
+    async *generateStream({ model, prompt, temperature, maxOutputTokens, images, visionModel, visionApiKey, signal }) {
       if (!model) throw new Error("AI block requires a model");
       const provider = model.split("/")[0];
       if (provider === "openai" || provider === "claude" || provider === "gemini" || provider === "replicate") {
         throw new Error(`Streaming unsupported for BYOK provider '${provider}' — use a Workers AI @cf/ model for streaming`);
       }
       const effModel = visionModelFor(model, images, visionModel) ?? model;
+      if (images && images.length > 0) {
+        const vp = effModel.split("/")[0];
+        if (vp === "openai" || vp === "claude" || vp === "gemini" || vp === "replicate") {
+          if (!visionApiKey) {
+            throw new Error(`Standalone vision model '${effModel}' requires an API key — pick the agent's "Vision API key" field (Settings -> Secrets), or set ${vp.toUpperCase()}_API_KEY`);
+          }
+          yield* byokAdapter(visionApiKey, { mediaResolver: options.mediaResolver }).generateStream!({ provider: vp, model: effModel, prompt, temperature, maxOutputTokens, images, signal });
+          return;
+        }
+      }
       const stream = await runWithBudget(effModel, prompt, maxOutputTokens, async (budget) => {
         const isChat = CHAT_MODELS.has(effModel) || effModel.includes("llama") || effModel.includes("gpt-oss") || effModel.includes("gemma") || effModel.includes("mistral-small") || effModel.includes("qwen3");
         const payload: Record<string, unknown> = isChat

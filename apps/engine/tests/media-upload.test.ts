@@ -178,3 +178,44 @@ describe("storage adapter media caps", () => {
     ).rejects.toThrow(/byte limit/);
   });
 });
+
+describe("POST /test-node → image_gen (media adapter is wired into the test registry)", () => {
+  const PNG_B64 = Buffer.from(PNG).toString("base64");
+
+  it("runs an image_gen test against the fake AI binding and stores bytes in R2", async () => {
+    const bucket = new MapBucket();
+    const env = {
+      ...makeEnv(bucket),
+      AI: { run: async () => ({ image: `data:image/png;base64,${PNG_B64}` }) },
+    } as unknown as Env;
+    const res = await handleFetch(
+      new Request("http://engine/test-node", {
+        method: "POST",
+        headers: { "x-owner-id": "owner-1", "content-type": "application/json" },
+        body: JSON.stringify({ type: "image_gen", config: { prompt: "hello png", model: "@cf/black-forest-labs/flux-1-schnell" } }),
+      }),
+      env,
+    );
+    const body = (await res.json()) as { ok?: boolean; output?: { url?: string; contentType?: string }; error?: string };
+    expect(body.ok, body.error ?? "").toBe(true);
+    expect(body.output?.contentType).toBe("image/png");
+    const stored = [...bucket.objects.entries()].map(([k, v]) => ({ k, size: v.bytes.byteLength }));
+    expect(stored.length).toBe(1);
+    expect(stored[0]!.k).toMatch(/^media\/.*gen\.png$/);
+  });
+
+  it("returns a clear error when ROOT_STORAGE is unbound", async () => {
+    const env = { AI: { run: async () => ({ image: `data:image/png;base64,${PNG_B64}` }) } } as unknown as Env;
+    const res = await handleFetch(
+      new Request("http://engine/test-node", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ type: "image_gen", config: { prompt: "x" } }),
+      }),
+      env,
+    );
+    const body = (await res.json()) as { ok?: boolean; error?: string };
+    expect(body.ok).toBe(false);
+    expect(body.error).toMatch(/Media adapter not configured/);
+  });
+});

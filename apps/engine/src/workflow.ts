@@ -65,6 +65,10 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       data: this.buildDataAdapter(event.payload.ownerId),
       memory: memoryStore(this.env, event.payload.agentId),
       chat: chatAdapter(this.env),
+      search:
+        this.env.SEARCH_API_KEY && this.env.SEARCH_CX
+          ? { managedGoogle: { key: this.env.SEARCH_API_KEY, cx: this.env.SEARCH_CX } }
+          : undefined,
     });
 
       const durableStep = workflowsStep(step);

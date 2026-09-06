@@ -94,6 +94,10 @@ describe("workersAiAdapter", () => {
   });
 
   describe("vision (spec §2.3)", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
     it("swaps a text @cf model to the vision model and sends image_url blocks", async () => {
       const ai = fakeAi(async (model, inputs) => {
         expect(model).toBe("@cf/meta/llama-3.2-11b-vision-instruct");
@@ -163,6 +167,40 @@ describe("workersAiAdapter", () => {
         visionModel: "none",
         temperature: 0.5,
       });
+    });
+
+    it("delegates a standalone BYOK vision model to that provider with its own key", async () => {
+      const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "A horse" } }] }) }) as unknown as Response);
+      vi.stubGlobal("fetch", fetchMock);
+      const ai = fakeAi(async () => {
+        throw new Error("must never hit the AI binding for a BYOK vision turn");
+      });
+      const out = await workersAiAdapter(ai).generate({
+        model: "@cf/meta/llama-3.2-3b-instruct",
+        prompt: "Describe this",
+        images: [{ base64: "AAAA", mimeType: "image/png" }],
+        visionModel: "openai/gpt-5.5",
+        visionApiKey: "sk-test",
+        temperature: 0.7,
+      });
+      expect(out.text).toBe("A horse");
+      const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      expect(init.headers).toMatchObject({ authorization: "Bearer sk-test" });
+      const body = JSON.parse(init.body as string);
+      expect(body.model).toBe("gpt-5.5");
+      expect(body.messages[0].content[0]).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } });
+    });
+
+    it("complains clearly when a BYOK vision model is pinned without a key", async () => {
+      const ai = fakeAi(async () => ({ response: "unused" }));
+      await expect(
+        workersAiAdapter(ai).generate({
+          model: "@cf/meta/llama-3.2-3b-instruct",
+          prompt: "p",
+          images: [{ base64: "AAAA", mimeType: "image/png" }],
+          visionModel: "gemini/gemini-3.6-flash",
+        }),
+      ).rejects.toThrow(/requires an API key/);
     });
   });
 
@@ -271,11 +309,11 @@ describe("image_generation (spec §4) — Workers AI", () => {
     return out;
   }
 
-  it("FLUX.1 Schnell: JSON prompt payload (no negative_prompt) and decodes { image }", async () => {
+  it("FLUX.1 Schnell: JSON prompt payload only (no seed, no negative_prompt) and decodes { image }", async () => {
     const ai = fakeAi(async (model, inputs) => {
       expect(model).toBe(FLUX1);
       expect(inputs.prompt).toBe("a cyberpunk lizard");
-      expect(inputs.seed).toEqual(expect.any(Number));
+      expect(inputs.seed).toBeUndefined();
       expect(inputs.negative_prompt).toBeUndefined();
       return { image: `data:image/jpeg;base64,${PNG_B64}` };
     });

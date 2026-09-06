@@ -149,6 +149,11 @@ export interface Env {
   SESSION_STATE: KVNamespace;
   /** R2 blob store for engine-produced media (browser screenshots, chat attachments). */
   ROOT_STORAGE: R2Bucket;
+  /** Managed web-search credentials for the `platform` web_search provider
+   *  (Google Programmable Search). Optional — without these the platform
+   *  provider falls back to a keyless DuckDuckGo scrape. */
+  SEARCH_API_KEY?: string;
+  SEARCH_CX?: string;
   /** Cloudflare Agent Memory binding (optional — private beta). Durable semantic memory. */
   MEMORY?: AgentMemoryBinding;
   /** Per-installed-agent durable memory Durable Object (SQLite source of truth). */

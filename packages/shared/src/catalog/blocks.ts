@@ -255,7 +255,7 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     inputs: ["main"],
     outputs: ["main"],
     properties: [
-      { type: "notice", name: "notice", displayName: "Web Search", noticeText: "Search the web through a provider. The agent can use this as a tool, or run it directly in a flow. Keys are stored as secrets in Settings." },
+      { type: "notice", name: "notice", displayName: "Web Search", noticeText: "Search the web through a provider. Platform (managed) is the default and needs no API key. Other providers need their own key in Settings." },
       { type: "options", name: "provider", displayName: "Provider", options: [
         { name: "Platform (managed)", value: "platform" },
         { name: "Brave", value: "brave" },
@@ -362,7 +362,10 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
       { type: "options", name: "provider", displayName: "Provider", loadOptionsMethod: "aiProviders", description: "Defaults to Platform; override with a BYOK provider." },
       { type: "string", name: "apiKey", displayName: "API key", placeholder: "sk-... or {{ secret:openai_key }}", description: "Required when provider is not Platform. Use {{ secret:name }} from Vault." },
       { type: "options", name: "model", displayName: "Model", loadOptionsMethod: "aiModels" },
-      { type: "options", name: "visionModel", displayName: "Vision model (image turns)", loadOptionsMethod: "visionModels", description: "Which model reads images the user attaches. Automatic = swap to llama-3.2-11b-vision; pick a pinned model; or 'No vision' to ignore images entirely. BYOK models already read images and ignore this." },
+      { type: "options", name: "visionModel", displayName: "Vision model (image turns)", loadOptionsMethod: "visionModelsAll", description: "Which model reads images the user attaches. Automatic = swap to llama-3.2-11b-vision; pick any wired provider (Platform, OpenAI, Gemini, Claude — BYOK need their own key), or 'No vision' to ignore images entirely. Independent of the agent's main provider." },
+      { type: "string", name: "visionApiKey", displayName: "Vision API key", placeholder: "sk-... or {{ secret:openai_key }}", description: "For standalone BYOK vision models (OpenAI/Gemini/Claude) whose provider differs from the agent's main provider. Use {{ secret:name }} from Vault; empty reuses the agent's API key when providers match." },
+      { type: "options", name: "imageGenModel", displayName: "Image model (image_gen tool)", loadOptionsMethod: "imageGenModelsAll", defaultValue: "@cf/black-forest-labs/flux-1-schnell", description: "Default generation model when the agent calls the image_gen tool and the model doesn't pick one itself. Lists every wiring (Platform, OpenAI, Gemini) — independent of the agent's main provider. BYOK image models need an API key (the Image API key field, or the agent's own key when providers match)." },
+      { type: "string", name: "imageGenApiKey", displayName: "Image API key (image_gen tool)", placeholder: "sk-... or {{ secret:openai_key }}", description: "For BYOK image models (OpenAI/Gemini) when their provider differs from the agent's main provider. Use {{ secret:name }} from Vault; empty reuses the agent's API key when providers match." },
       { type: "code", name: "systemPrompt", displayName: "System prompt (bindable)", language: "js" },
       { type: "code", name: "prompt", displayName: "User message (bindable)", language: "js" },
       { type: "collection", name: "tools", displayName: "Tools (block types it may call)" },

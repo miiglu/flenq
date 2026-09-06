@@ -61,13 +61,29 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
     if (mode === "cron" && propName === "fireAt") return false;
   }
   if (node.type === "web_search") {
-    const provider = (cfg.provider as string) ?? "brave";
+    const provider = (cfg.provider as string) ?? "platform";
     if (provider === "platform" && propName === "apiKey") return false;
     if (provider !== "google" && propName === "cx") return false;
   }
   if (node.type === "ai" || node.type === "agent") {
     const provider = (cfg.provider as string) ?? "workers-ai";
     if ((provider === "workers-ai" || provider === "platform") && propName === "apiKey") return false;
+    if (node.type === "agent") {
+      // The image_gen and vision tools are standalone from the agent's main
+      // provider. Their own key fields only matter for BYOK picks (OpenAI /
+      // Gemini / Claude models that need a key) — Platform (@cf/…) models use
+      // the bound AI resource, so both fields hide by default.
+      if (propName === "imageGenApiKey") {
+        const genModel = (cfg.imageGenModel as string) ?? "";
+        const byokImage = genModel.startsWith("openai/") || genModel.startsWith("gemini/");
+        if (!byokImage) return false;
+      }
+      if (propName === "visionApiKey") {
+        const vision = (cfg.visionModel as string) ?? "";
+        const byokVision = /^(openai|gemini|claude|replicate)\//.test(vision);
+        if (!byokVision) return false;
+      }
+    }
   }
   if (node.type === "media") {
     const operation = (cfg.operation as string) ?? "put";
@@ -77,12 +93,84 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
       return false;
     }
   }
+  if (node.type === "image_gen") {
+    // The reference-image field only matters for edit/img2img-capable models
+    // (FLUX.2, SDXL, gpt-image, Nano Banana). FLUX.1 Schnell generates from
+    // text only, so the field stays hidden until an editing model is picked.
+    const model = (cfg.model as string) ?? "";
+    if (propName === "image" && !imageGenSupportsRef(model)) return false;
+  }
   if (node.type === "trigger_data_change") {
     const watchMode = (cfg.watchMode as string) ?? "platform";
     // Interval only matters in Poll mode; platform/webhook fire on their own.
     if (watchMode !== "poll" && propName === "pollInterval") return false;
   }
   return true;
+}
+
+/** True when a model can edit / img2img from a reference image (vs FLUX.1's
+ *  text-only generation). Empty config (default FLUX.1) → false, so the
+ *  reference field hides until an editing model is actually picked. */
+function imageGenSupportsRef(model: string): boolean {
+  return (
+    model.includes("flux-2") ||
+    model.includes("stable-diffusion-xl") ||
+    model.startsWith("openai/") ||
+    model.startsWith("gemini/")
+  );
+}
+
+// Engine media is stored under a relative `/media/{key}` proxy path served by
+// the engine worker. Prefix it with the engine host (same derivation as
+// ChatPanel) so test outputs of image_gen/media blocks render as thumbnails.
+const env = import.meta.env as Record<string, string | undefined>;
+function engineBase(): string {
+  const engine = env["VITE_ENGINE_URL"];
+  if (engine) return engine.replace(/\/$/, "");
+  const api = env["VITE_API_URL"];
+  if (api) return api.replace("-api-", "-engine-").replace(/\/$/, "");
+  return "";
+}
+function resolveMediaUrl(url: string): string {
+  if (!url || /^(https?:)?\/\//.test(url) || /^(data|blob):/i.test(url)) return url;
+  const base = engineBase();
+  if (!base) return url;
+  return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
+}
+/** Pull a previewable image URL out of a node test output if it produced one.
+ *  Handles the direct image_gen/media artifact `{url, contentType, kind}`; an
+ *  agent run's `media[]` list (carried tool-produced media); and a node whose
+ *  output arrived as stringified JSON. */
+function imagePreviewFromOutput(out: unknown): string | null {
+  let value: unknown = out;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== "object") return null;
+  const o = value as Record<string, unknown>;
+  const pick = (m: Record<string, unknown>): string | null => {
+    const url = typeof m.url === "string" ? m.url : "";
+    const kind = typeof m.kind === "string" ? m.kind : "";
+    const ct = typeof m.contentType === "string" ? m.contentType : "";
+    const isImage =
+      kind === "image" || ct.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(url);
+    return isImage && url ? resolveMediaUrl(url) : null;
+  };
+  const direct = pick(o);
+  if (direct) return direct;
+  const media = o.media;
+  if (Array.isArray(media)) {
+    for (const m of media) {
+      if (!m || typeof m !== "object") continue;
+      const got = pick(m as Record<string, unknown>);
+      if (got) return got;
+    }
+  }
+  return null;
 }
 
 export function PropertyInspector({
@@ -132,6 +220,7 @@ export function PropertyInspector({
       </div>
     );
   }
+  const previewSrc = imagePreviewFromOutput(lastOutput);
 
   return (
     <div style={{ width: "100%", display: "flex", flexDirection: "column", background: "var(--cds-layer-01)", flex: 1, minHeight: 0, overflow: "hidden" }}>
@@ -157,6 +246,11 @@ export function PropertyInspector({
           {lastOutput !== undefined && (
             <div style={{ background: "var(--cds-layer-02)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, padding: "0.5rem" }}>
               <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.25rem" }}>Last test output</div>
+              {previewSrc && (
+                <a href={previewSrc} target="_blank" rel="noreferrer" title="Open image" style={{ display: "block", borderRadius: 6, overflow: "hidden", border: "1px solid var(--cds-border-subtle-01)", marginBottom: "0.5rem" }}>
+                  <img src={previewSrc} alt="Generated image" loading="lazy" style={{ display: "block", width: "100%", maxHeight: 220, objectFit: "cover" }} />
+                </a>
+              )}
               <CodeSnippet type="multi" feedback="Copied to clipboard" wrapText>
                 {(() => {
                   try {

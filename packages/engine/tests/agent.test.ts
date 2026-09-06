@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { agentExecutor, describeTools } from "../src/executors/agent";
+import { agentExecutor, describeTools, blockToolSchema } from "../src/executors/agent";
 import { memoryExecutor } from "../src/executors/memoryNode";
 import { InMemoryStore, type MemoryTurn } from "../src/memory";
 import type { AiAdapter } from "../src/executors/ai";
@@ -49,6 +49,88 @@ describe("agentExecutor", () => {
     expect(out.text).toBe("fetched the page");
   });
 
+  it("defaults the image_gen tool from the agent's imageGenModel/imageGenApiKey", async () => {
+    const adapter = scriptedAdapter(['TOOL: image_gen\n{"prompt":"a cat"}', "ANSWER: done"]);
+    const toolCalls: Array<{ type: string; args: Record<string, unknown> }> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(
+      input({
+        config: {
+          provider: "workers-ai",
+          model: "m",
+          prompt: "generate an image",
+          tools: ["image_gen"],
+          imageGenModel: "openai/gpt-image-2",
+          imageGenApiKey: "sk-test",
+        },
+        toolRunner: async (type, cfg) => {
+          toolCalls.push({ type, args: cfg as Record<string, unknown> });
+          return { ok: true, url: "https://x.test/img.png", key: "media/gen.png", kind: "image" };
+        },
+      }),
+    );
+    expect(toolCalls[0]!.type).toBe("image_gen");
+    expect(toolCalls[0]!.args).toMatchObject({
+      prompt: "a cat",
+      model: "openai/gpt-image-2",
+      provider: "openai",
+      apiKey: "sk-test",
+    });
+    expect(out.text).toBe("done");
+  });
+
+  it("explicit image_gen args win over the agent's image-gen defaults", async () => {
+    const adapter = scriptedAdapter(['TOOL: image_gen\n{"prompt":"a dog","model":"@cf/black-forest-labs/flux-2-klein-9b"}', "ANSWER: done"]);
+    const toolCalls: Array<{ type: string; args: Record<string, unknown> }> = [];
+    const exec = agentExecutor(adapter);
+    await exec(
+      input({
+        config: {
+          provider: "workers-ai",
+          model: "m",
+          prompt: "image",
+          tools: ["image_gen"],
+          imageGenModel: "openai/gpt-image-2",
+          imageGenApiKey: "sk-test",
+        },
+        toolRunner: async (type, cfg) => {
+          toolCalls.push({ type, args: cfg as Record<string, unknown> });
+          return { ok: true };
+        },
+      }),
+    );
+    expect(toolCalls[0]!.args).toMatchObject({
+      prompt: "a dog",
+      model: "@cf/black-forest-labs/flux-2-klein-9b",
+      provider: "workers-ai",
+    });
+    // Platform pick → no BYOK key lands in the config.
+    expect(toolCalls[0]!.args.apiKey).toBeUndefined();
+  });
+
+  it("reuses the agent's own API key when the image provider matches the main provider", async () => {
+    const adapter = scriptedAdapter(['TOOL: image_gen\n{"prompt":"a cat"}', "ANSWER: done"]);
+    const toolCalls: Array<{ type: string; args: Record<string, unknown> }> = [];
+    const exec = agentExecutor(adapter);
+    await exec(
+      input({
+        config: {
+          provider: "openai",
+          model: "gpt-5.5",
+          prompt: "image",
+          tools: ["image_gen"],
+          apiKey: "sk-main",
+          imageGenModel: "openai/gpt-image-2",
+        },
+        toolRunner: async (type, cfg) => {
+          toolCalls.push({ type, args: cfg as Record<string, unknown> });
+          return { ok: true };
+        },
+      }),
+    );
+    expect(toolCalls[0]!.args).toMatchObject({ provider: "openai", model: "openai/gpt-image-2", apiKey: "sk-main" });
+  });
+
   it("runs multiple glued TOOL: calls in order and feeds each observation back", async () => {
     // A weak model glues `}TOOL:` together; the parser must split brace-balanced
     // objects and run every call before advancing to the next model turn.
@@ -67,8 +149,38 @@ describe("agentExecutor", () => {
     }));
     expect(toolCalls.map((c) => c.type)).toEqual(["http_request", "web_search"]);
     expect(toolCalls[0]!.args).toEqual({ url: "https://a.test" });
-    expect(toolCalls[1]!.args).toEqual({ q: "flenq" });
+    expect(toolCalls[1]!.args).toEqual({ q: "flenq", provider: "platform" });
     expect(out.text).toBe("combined result");
+  });
+
+  it("describes the web_search tool with query-only params and a platform hint", () => {
+    const prompt = describeTools({ web_search: { kind: "block", schema: blockToolSchema("web_search") } });
+    expect(prompt).toContain("query(string)");
+    expect(prompt).toContain("count(number)");
+    expect(prompt).toContain("language(string)");
+    // No provider / key / cx / endpoint for the model to invent.
+    expect(prompt).not.toContain("provider(");
+    expect(prompt).not.toContain("apiKey");
+    expect(prompt).not.toContain("cx(");
+    expect(prompt).not.toContain("endpoint(");
+    expect(prompt).toContain("managed platform");
+    expect(prompt).toContain("never supply a provider or API key");
+  });
+
+  it("always runs the web_search tool on the managed platform provider", async () => {
+    // Even if the model passes a keyed provider (google), the runtime overrides
+    // it to platform so no "missing api key" loop happens.
+    const adapter = scriptedAdapter(['TOOL: web_search\n{"provider":"google","query":"cats"}', "ANSWER: done"]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    await exec(input({
+      config: { provider: "workers-ai", model: "m", prompt: "search", tools: ["web_search"] },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { results: [] };
+      },
+    }));
+    expect(toolCalls[0]!.args).toEqual({ provider: "platform", query: "cats" });
   });
 
   it("emits running then ok tool events with args and a summary", async () => {
@@ -328,6 +440,62 @@ describe("agentExecutor", () => {
     await exec(input({ config: { prompt: "second", memoryKey: "mem_01", tools: [] } }));
     const after: MemoryTurn[] = await store.load("mem:mem_01");
     expect(after.length).toBeGreaterThan(mid.length);
+  });
+
+  it("feeds past turns for full-context-maxOutput models (regression: mistral history trim)", async () => {
+    // mistral-small-3.1-24b has maxOutput == context (128k); the old trim budget
+    // `context − reserve − maxOutput` went negative and dropped ALL history, so
+    // the agent claimed it had "no previous messages" (agent.ts keepWithin).
+    const store = new InMemoryStore();
+    const prompts: string[] = [];
+    const adapter: AiAdapter = {
+      generate: async ({ prompt }) => {
+        prompts.push(prompt);
+        return { text: "ANSWER: ok" };
+      },
+    };
+    const model = "@cf/mistralai/mistral-small-3.1-24b-instruct";
+    const exec = agentExecutor(adapter, store);
+    await exec(input({ config: { provider: "workers-ai", model, prompt: "my name is Kazeem", memoryKey: "conv_02", tools: [] } }));
+    await exec(input({ config: { provider: "workers-ai", model, prompt: "what is my name?", memoryKey: "conv_02", tools: [] } }));
+    expect(prompts[prompts.length - 1]).toContain("my name is Kazeem");
+    expect(prompts[prompts.length - 1]).toContain("what is my name?");
+  });
+
+  it("strips {{ }} binding examples from model-facing tool descriptions (Invalid URL regression)", () => {
+    const text = describeTools({ vision: { kind: "block", schema: blockToolSchema("vision") } });
+    expect(text).not.toContain("{{");
+    expect(text).not.toContain("step.");
+    // The rest of the vision imageUrl help text survives.
+    expect(text).toContain("vision");
+    expect(text).toContain("previously captured value");
+  });
+
+  it("persists url media refs and re-attaches them into later turns (image history)", async () => {
+    const store = new InMemoryStore();
+    const prompts: string[] = [];
+    const adapter: AiAdapter = {
+      generate: async ({ prompt }) => {
+        prompts.push(prompt);
+        return { text: "ANSWER: ok" };
+      },
+    };
+    const exec = agentExecutor(adapter, store);
+    const run = (prompt: string, media?: Array<{ url: string }>) =>
+      exec(input({ config: { provider: "workers-ai", model: "m", prompt, memoryKey: "img_01", tools: [] }, input: media ? { media } : {} }));
+
+    await run("look at the image", [{ url: "/media/alice.png" }]);
+    const stored = await store.load("mem:img_01");
+    const storedMedia = stored.find((t) => t.role === "user");
+    expect(storedMedia?.media).toMatchObject([{ url: "/media/alice.png" }]);
+
+    await run("compare it to the previous one");
+    const conversation = prompts[prompts.length - 1];
+    // Re-attached media is delivered as real bytes to the vision model via the
+    // `images` array (mediaNote flags it in the transcript); assert the intent
+    // is surfaced in the prompt rather than a URL string in the text.
+    expect(conversation).toContain("re-attached");
+    expect(conversation).toContain("compare");
   });
 
   it("invokes a callable with an embedded schema and passes model args through", async () => {
