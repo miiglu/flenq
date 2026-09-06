@@ -184,11 +184,16 @@ export function LiveViewOverlay({ sessionId, visible }: { sessionId: string | nu
             return;
           }
           if (t === "tool") {
-            // Tool-card events from the agent executor (running → ok/error).
-            const status = String((data as { status?: unknown }).status ?? "running");
+            // Only the browser tool's own activity belongs in the live-browser
+            // console. Every other tool's card already renders in ChatPanel;
+            // mirroring them here would mislabel them as browser actions.
             const name = String((data as { name?: unknown }).name ?? "tool");
+            if (name !== "browser") return;
+            const status = String((data as { status?: unknown }).status ?? "running");
+            const args = (data as { args?: Record<string, unknown> }).args ?? {};
+            const action = String(typeof args.action === "string" ? args.action : "");
             flushAi();
-            push("tool", status === "running" ? `browser tool: ${name}` : `browser tool: ${name} — ${status}`);
+            push("tool", status === "running" ? `browser: ${action || "working…"}` : `browser: ${action || "browser"} — ${status}`);
             return;
           }
           if (t === "status") {

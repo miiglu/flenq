@@ -93,8 +93,163 @@ describe("workersAiAdapter", () => {
     expect((captured as { signal?: AbortSignal }).signal).toBe(controller.signal);
   });
 
-  describe("generateStream", () => {
-    const collect = async (
+  describe("vision (spec §2.3)", () => {
+    it("swaps a text @cf model to the vision model and sends image_url blocks", async () => {
+      const ai = fakeAi(async (model, inputs) => {
+        expect(model).toBe("@cf/meta/llama-3.2-11b-vision-instruct");
+        const content = (inputs.messages as { content: unknown }[])[0].content as { type: string }[];
+        expect(Array.isArray(content)).toBe(true);
+        expect(content[0]).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } });
+        expect(content[1]).toEqual({ type: "text", text: "What's in this image?" });
+        return { response: "A cat." };
+      });
+      const out = await workersAiAdapter(ai).generate({
+        model: "@cf/meta/llama-3.2-3b-instruct",
+        prompt: "What's in this image?",
+        images: [{ base64: "AAAA", mimeType: "image/png" }],
+        temperature: 0.7,
+      });
+      expect(out.text).toBe("A cat.");
+    });
+
+    it("keeps the configured model for text-only prompts", async () => {
+      const ai = fakeAi(async (model) => {
+        expect(model).toBe("@cf/meta/llama-3.2-3b-instruct");
+        return { response: "ok" };
+      });
+      await workersAiAdapter(ai).generate({ model: "@cf/meta/llama-3.2-3b-instruct", prompt: "p", temperature: 0.5 });
+    });
+
+    it("keeps the vision model when it is already selected", async () => {
+      const ai = fakeAi(async (model) => {
+        expect(model).toBe("@cf/meta/llama-3.2-11b-vision-instruct");
+        return { response: "ok" };
+      });
+      await workersAiAdapter(ai).generate({
+        model: "@cf/meta/llama-3.2-11b-vision-instruct",
+        prompt: "Describe this",
+        images: [{ base64: "AAAA", mimeType: "image/jpeg" }],
+        temperature: 0.5,
+      });
+    });
+
+    it("honors a pinned visionModel override on a text model", async () => {
+      const ai = fakeAi(async (model, inputs) => {
+        expect(model).toBe("@cf/meta/llama-3.2-11b-vision-instruct");
+        const content = (inputs.messages as { content: unknown }[])[0].content as { type: string }[];
+        expect(content[0]).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } });
+        return { response: "ok" };
+      });
+      await workersAiAdapter(ai).generate({
+        model: "@cf/meta/llama-3.2-3b-instruct",
+        prompt: "p",
+        images: [{ base64: "AAAA", mimeType: "image/png" }],
+        visionModel: "@cf/meta/llama-3.2-11b-vision-instruct",
+        temperature: 0.5,
+      });
+    });
+
+    it("vision off keeps the base model and sends no image blocks", async () => {
+      const ai = fakeAi(async (model) => {
+        expect(model).toBe("@cf/meta/llama-3.2-3b-instruct");
+        return { response: "ok" };
+      });
+      // The executor already drops images for "none", so the adapter sees none —
+      // text-only run on the base model, never swapped.
+      await workersAiAdapter(ai).generate({
+        model: "@cf/meta/llama-3.2-3b-instruct",
+        prompt: "p",
+        images: [],
+        visionModel: "none",
+        temperature: 0.5,
+      });
+    });
+  });
+
+  describe("vision stream (spec §2.3)", () => {
+    it("sends image_url blocks to the vision model on the stream payload", async () => {
+      let seenModel = "";
+      const ai = fakeAi(async function* run(model, inputs) {
+        seenModel = model;
+        const content = (inputs as { messages: { content: unknown }[] }).messages[0].content as { type: string }[];
+        expect(content[0]).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } });
+        yield { response: "A dog." };
+      });
+      const out: string[] = [];
+      for await (const c of workersAiAdapter(ai).generateStream({
+        model: "@cf/meta/llama-3.2-3b-instruct",
+        prompt: "Describe this",
+        images: [{ base64: "AAAA", mimeType: "image/png" }],
+        temperature: 0.7,
+      })) {
+        if (c.delta) out.push(c.delta);
+      }
+      expect(seenModel).toBe("@cf/meta/llama-3.2-11b-vision-instruct");
+      expect(out.join("")).toBe("A dog.");
+    });
+  });
+});
+
+describe("byokAdapter.generate (vision)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const makeFetch = (body: unknown) =>
+    vi.fn(async () => ({ ok: true, status: 200, json: async () => body }) as unknown as Response);
+
+  it("sends OpenAI image_url content blocks", async () => {
+    const fetchMock = makeFetch({ choices: [{ message: { content: "A cat" } }] });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await byokAdapter("k").generate({
+      provider: "openai",
+      model: "openai/gpt-5.4-mini",
+      prompt: "What is this?",
+      images: [{ base64: "AAAA", mimeType: "image/png" }],
+      temperature: 0.7,
+    });
+    expect(out.text).toBe("A cat");
+    const body = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    expect(body.messages[0].content[0]).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } });
+    expect(body.messages[0].content[1]).toEqual({ type: "text", text: "What is this?" });
+  });
+
+  it("sends Claude base64 image source blocks", async () => {
+    const fetchMock = makeFetch({ content: [{ text: "A cat" }] });
+    vi.stubGlobal("fetch", fetchMock);
+    await byokAdapter("k").generate({
+      provider: "claude",
+      model: "claude/claude-haiku-4-5",
+      prompt: "What is this?",
+      images: [{ base64: "AAAA", mimeType: "image/png" }],
+      temperature: 0.7,
+    });
+    const body = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    expect(body.messages[0].content[0]).toEqual({
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: "AAAA" },
+    });
+    expect(body.messages[0].content[1]).toEqual({ type: "text", text: "What is this?" });
+  });
+
+  it("sends Gemini inline_data parts", async () => {
+    const fetchMock = makeFetch({ candidates: [{ content: { parts: [{ text: "A cat" }] } }] });
+    vi.stubGlobal("fetch", fetchMock);
+    await byokAdapter("k").generate({
+      provider: "gemini",
+      model: "gemini/gemini-2.5-flash",
+      prompt: "What is this?",
+      images: [{ base64: "AAAA", mimeType: "image/png" }],
+      temperature: 0.7,
+    });
+    const body = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    expect(body.contents[0].parts[0]).toEqual({ inline_data: { mime_type: "image/png", data: "AAAA" } });
+    expect(body.contents[0].parts[1]).toEqual({ text: "What is this?" });
+  });
+});
+
+describe("generateStream", () => {
+  const collect = async (
       ai: Ai,
       model = "@cf/meta/llama-3.2-3b-instruct",
     ): Promise<{ delta: string; text?: string; reasoningDelta?: string }[]> => {
@@ -156,7 +311,6 @@ describe("workersAiAdapter", () => {
       expect(reasoning).toBe("think");
     });
   });
-});
 
 describe("byokAdapter.generateStream (SSE)", () => {
   afterEach(() => {

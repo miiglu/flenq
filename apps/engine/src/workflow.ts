@@ -12,7 +12,7 @@ import type { DataAdapter, NodeResult, Step } from "@flenq/engine";
 import type { FlowGraph } from "@flenq/shared";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type WorkflowStepEvent } from "cloudflare:workers";
 import { workflowsStep } from "./step";
-import { workersAiAdapter } from "./adapters/ai";
+import { workersAiAdapter, r2MediaResolver } from "./adapters/ai";
 import { stagehandBrowserAdapter } from "./adapters/browser";
 import { storageAdapter } from "./adapters/storage";
 import { dataAdapter, apiSecretsResolver } from "./adapters/data";
@@ -59,7 +59,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     const { graph, initialInput } = event.payload;
 
     const registry = buildRegistry({
-      ai: workersAiAdapter(this.env.AI, this.env.FLENQ_AI_GATEWAY),
+      ai: workersAiAdapter(this.env.AI, this.env.FLENQ_AI_GATEWAY, { mediaResolver: this.env.ROOT_STORAGE ? r2MediaResolver(this.env.ROOT_STORAGE) : undefined }),
       browser: stagehandBrowserAdapter(this.env, { gatewayId: this.env.FLENQ_AI_GATEWAY, media: storageAdapter(this.env.ROOT_STORAGE) }),
       media: storageAdapter(this.env.ROOT_STORAGE),
       data: this.buildDataAdapter(event.payload.ownerId),

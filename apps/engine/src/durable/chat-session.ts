@@ -1,12 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { chatMessageToEvent } from "./chat-inbound";
 import type { Env } from "../env";
+import type { MediaAttachment } from "@flenq/shared";
 
 interface ChatMessage {
   messageId: string;
   role: "user" | "assistant";
   text: string;
-  media?: unknown[];
+  media?: MediaAttachment[];
   ts: number;
 }
 
@@ -94,9 +95,10 @@ export class ChatSession extends DurableObject<Env> {
   }
 
   /** Visitor message → persist+broadcast → INBOUND_QUEUE → parked instance resumes. */
-  private async ingest(text: string): Promise<boolean> {
+  private async ingest(text: string, media?: MediaAttachment[]): Promise<boolean> {
     const session = await this.sessionId();
-    console.log(`[chat] ingest text="${text.slice(0, 40)}" session=${session} clients=${this.clients.size}`);
+    const mediaCount = media?.length ?? 0;
+    console.log(`[chat] ingest text="${text.slice(0, 40)}" session=${session} media=${mediaCount} clients=${this.clients.size}`);
     if (!session || typeof text !== "string" || !text.trim()) {
       console.warn(`[chat] ingest skip: no session or empty text session=${session}`);
       return false;
@@ -108,12 +110,13 @@ export class ChatSession extends DurableObject<Env> {
       messageId: crypto.randomUUID(),
       role: "user",
       text: trimmed,
+      ...(media?.length ? { media } : {}),
       ts: Date.now(),
     };
     await this.store(stored);
     this.broadcast(JSON.stringify({ type: "message", ...stored, sender: "User", timestamp: new Date(stored.ts).toISOString() }));
     try {
-      await this.env.CHAT_QUEUE.send(chatMessageToEvent(session, trimmed));
+      await this.env.CHAT_QUEUE.send(chatMessageToEvent(session, trimmed, media));
       console.log(`[chat] enqueued for ${session}`);
       return true;
     } catch (err) {
@@ -127,11 +130,21 @@ export class ChatSession extends DurableObject<Env> {
     // as a visitor message.
     if (data === "ping" || data === "pong") return;
     let text = data;
+    let media: MediaAttachment[] | undefined;
     let control: Record<string, unknown> | null = null;
     try {
       const parsed = JSON.parse(data) as Record<string, unknown>;
       if (typeof parsed?.text === "string") {
         text = parsed.text;
+        if (Array.isArray(parsed.media)) {
+          media = (parsed.media as Array<Record<string, unknown>>)
+            .filter((m) => !!m && typeof m === "object" && typeof m.url === "string")
+            .map((m) => ({
+              ...m,
+              kind: (m.kind as MediaAttachment["kind"]) ?? undefined,
+              url: m.url as string,
+            })) as MediaAttachment[];
+        }
       } else if (parsed && typeof parsed === "object" && parsed.kind === "handoff") {
         // Chat-side Approve/Deny control frame — not a chat message. Store it in
         // the decision mailbox so a blocking browser handoff can consume it.
@@ -144,7 +157,7 @@ export class ChatSession extends DurableObject<Env> {
       void this.applyHandoffControl(control);
       return;
     }
-    void this.ingest(text);
+    void this.ingest(text, media);
   }
 
   /** Persist a chat Approve/Deny and broadcast an ack to every connected client. */
@@ -192,7 +205,7 @@ export class ChatSession extends DurableObject<Env> {
   async send(msg: {
     type?: string;
     text?: string;
-    media?: unknown[];
+    media?: MediaAttachment[];
     messageId?: string;
     [k: string]: unknown;
   }): Promise<void> {
@@ -242,9 +255,20 @@ export class ChatSession extends DurableObject<Env> {
     }
 
     if (request.method === "POST" && url.pathname.endsWith("/message")) {
-      const body = (await request.json().catch(() => null)) as { text?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { text?: unknown; media?: unknown } | null;
       const text = typeof body?.text === "string" ? body.text : "";
-      const ok = await this.ingest(text);
+      // Same normalization as the WS frame path — a chat message can carry
+      // attachments alongside its text.
+      const media = Array.isArray(body?.media)
+        ? (body.media as Array<Record<string, unknown>>)
+            .filter((m) => !!m && typeof m === "object" && typeof m.url === "string")
+            .map((m) => ({
+              ...m,
+              kind: (m.kind as MediaAttachment["kind"]) ?? undefined,
+              url: m.url as string,
+            })) as MediaAttachment[]
+        : undefined;
+      const ok = await this.ingest(text, media);
       if (!ok) return new Response("Bad Request", { status: 400 });
       return new Response(JSON.stringify({ ok: true }), { status: 202, headers: { "content-type": "application/json" } });
     }

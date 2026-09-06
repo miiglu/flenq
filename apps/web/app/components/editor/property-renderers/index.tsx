@@ -10,6 +10,7 @@ import { ToolsRenderer } from "./ToolsRenderer";
 import { DeclaredOutputsRenderer } from "./DeclaredOutputsRenderer";
 import { SecretPicker } from "./SecretPicker";
 import { resolveOptions, type ResolvedOptions } from "./options";
+import { ModelPicker } from "./ModelPicker";
 import { useConnections } from "../hooks/useConnections";
 import { useFunctions } from "../hooks/useFunctions";
 import type { BindSource } from "./bindings";
@@ -40,6 +41,11 @@ export function PropertyRenderer({
       if (prop.name === "cron") return <CronRenderer prop={prop} value={value} onChange={onChange} />;
       const isSecretField = /apiKey|password|token|secret/i.test(prop.name);
       if (isSecretField) {
+        // Platform-managed providers don't need a key — hide the field entirely
+        // instead of leaving a dead "API key" input. Works for AI/Agent/Vision/
+        // image_gen (workers-ai) and web_search (platform).
+        const provider = (config?.provider as string | undefined) ?? "";
+        if (provider === "workers-ai" || provider === "platform") return null;
         return (
           <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
             <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>{prop.displayName}</p>
@@ -154,20 +160,32 @@ function OptionsField({
   const items = options.map((o) => ({ id: o.value, text: o.name }));
   const selected = items.find((i) => i.id === value) ?? null;
 
+  const isBrandedList =
+    prop.loadOptionsMethod === "aiModels" ||
+    prop.loadOptionsMethod === "imageModels" ||
+    prop.loadOptionsMethod === "imageGenModels" ||
+    prop.loadOptionsMethod === "visionModels" ||
+    prop.loadOptionsMethod === "aiProviders" ||
+    prop.loadOptionsMethod === "imageGenProviders";
+
   return (
     <>
       <FormLabel>{prop.displayName}</FormLabel>
       {prop.description && <p className="cds--label-description">{prop.description}</p>}
-      <Dropdown
-        id={id}
-        titleText=""
-        label={items.length === 0 ? "No options" : prop.displayName}
-        items={items}
-        itemToString={(i) => (i ? i.text : "")}
-        selectedItem={selected}
-        onChange={({ selectedItem }) => onChange(selectedItem?.id)}
-        size="sm"
-      />
+      {isBrandedList ? (
+        <ModelPicker id={id} label={prop.displayName} options={options} value={value} onChange={onChange} />
+      ) : (
+        <Dropdown
+          id={id}
+          titleText=""
+          label={items.length === 0 ? "No options" : prop.displayName}
+          items={items}
+          itemToString={(i) => (i ? i.text : "")}
+          selectedItem={selected}
+          onChange={({ selectedItem }) => onChange(selectedItem?.id)}
+          size="sm"
+        />
+      )}
     </>
   );
 }

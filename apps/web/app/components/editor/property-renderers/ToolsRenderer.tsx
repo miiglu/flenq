@@ -9,6 +9,8 @@ const TOOL_BLOCKS = [
   { value: "data_store", label: "Data Store" },
   { value: "media", label: "Media" },
   { value: "web_search", label: "Web Search" },
+  { value: "vision", label: "Vision (image analysis)" },
+  { value: "image_gen", label: "Image Generator" },
 ];
 
 export function ToolsRenderer({

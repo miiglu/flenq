@@ -9,15 +9,15 @@ export type ResolvedOptions = Array<{ name: string; value: string }>;
 
 const MODELS: Record<string, ResolvedOptions> = {
   [AiProvider.WorkersAi]: [
-    { name: "@cf/meta/llama-3.2-1b-instruct", value: "@cf/meta/llama-3.2-1b-instruct" },
-    { name: "@cf/meta/llama-3.2-3b-instruct", value: "@cf/meta/llama-3.2-3b-instruct" },
-    { name: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
-    { name: "@cf/google/gemma-4-26b-a4b-it", value: "@cf/google/gemma-4-26b-a4b-it" },
-    { name: "@cf/mistralai/mistral-small-3.1-24b-instruct", value: "@cf/mistralai/mistral-small-3.1-24b-instruct" },
-    { name: "@cf/qwen/qwen3-30b-a3b-fp8", value: "@cf/qwen/qwen3-30b-a3b-fp8" },
-    { name: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", value: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b" },
-    { name: "@cf/openai/gpt-oss-20b", value: "@cf/openai/gpt-oss-20b" },
-    { name: "@cf/openai/gpt-oss-120b", value: "@cf/openai/gpt-oss-120b" },
+    { name: "llama-3.2-1b-instruct", value: "@cf/meta/llama-3.2-1b-instruct" },
+    { name: "llama-3.2-3b-instruct", value: "@cf/meta/llama-3.2-3b-instruct" },
+    { name: "llama-3.3-70b-instruct-fp8-fast", value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+    { name: "gemma-4-26b-a4b-it", value: "@cf/google/gemma-4-26b-a4b-it" },
+    { name: "mistral-small-3.1-24b-instruct", value: "@cf/mistralai/mistral-small-3.1-24b-instruct" },
+    { name: "qwen3-30b-a3b-fp8", value: "@cf/qwen/qwen3-30b-a3b-fp8" },
+    { name: "deepseek-r1-distill-qwen-32b", value: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b" },
+    { name: "gpt-oss-20b", value: "@cf/openai/gpt-oss-20b" },
+    { name: "gpt-oss-120b", value: "@cf/openai/gpt-oss-120b" },
   ],
   [AiProvider.Claude]: [
     { name: "claude-haiku-4-5", value: "claude-haiku-4-5" },
@@ -45,6 +45,61 @@ const MODELS: Record<string, ResolvedOptions> = {
     { name: "stability-ai/sdxl", value: "stability-ai/sdxl" },
   ],
 };
+
+// Image-UNDERSTANDING models only — the `vision` block's dropdown. Kept apart
+// from MODELS so vision-only models never leak into the text AI picks. The
+// Workers AI text models are not multimodal; OpenAI/Claude/Gemini entries are
+// (the adAdapter feeds them image content blocks directly).
+const IMAGE_MODELS: Record<string, ResolvedOptions> = {
+  [AiProvider.WorkersAi]: [
+    { name: "llama-3.2-11b-vision-instruct", value: "@cf/meta/llama-3.2-11b-vision-instruct" },
+  ],
+  [AiProvider.Claude]: MODELS[AiProvider.Claude],
+  [AiProvider.OpenAi]: MODELS[AiProvider.OpenAi],
+  [AiProvider.Gemini]: MODELS[AiProvider.Gemini],
+};
+
+// Image-GENERATION models only — the `image_gen` block's dropdown. Same rule
+// as IMAGE_MODELS: generation models never mix into text/vision picks (and the
+// two are mutually exclusive by API shape). BYOK values carry the provider
+// prefix so the BYOK adapter can route them (`openai/…`, `gemini/…`);
+// Platform models are Workers AI `@cf/` ids. Claude has no image-generation
+// API and Replicate isn't wired, so neither appears here.
+// (Models verified against provider catalogs as of Sep 2026.)
+const IMAGE_GEN_MODELS: Record<string, ResolvedOptions> = {
+  [AiProvider.WorkersAi]: [
+    { name: "FLUX.1 Schnell — fast (2K)", value: "@cf/black-forest-labs/flux-1-schnell" },
+    { name: "FLUX.2 Klein 4B — fast details", value: "@cf/black-forest-labs/flux-2-klein-4b" },
+    { name: "FLUX.2 Klein 9B — max quality", value: "@cf/black-forest-labs/flux-2-klein-9b" },
+    { name: "SDXL Lightning — quick stylized", value: "@cf/bytedance/stable-diffusion-xl-lightning" },
+  ],
+  [AiProvider.OpenAi]: [
+    { name: "gpt-image-2 (flagship)", value: "openai/gpt-image-2" },
+    { name: "gpt-image-1.5 (balanced)", value: "openai/gpt-image-1.5" },
+    { name: "gpt-image-1-mini (cheap)", value: "openai/gpt-image-1-mini" },
+  ],
+  [AiProvider.Gemini]: [
+    { name: "Nano Banana 2 (gemini-3.1-flash-image)", value: "gemini/gemini-3.1-flash-image" },
+    { name: "Nano Banana 2 Lite — fast/cheap", value: "gemini/gemini-3.1-flash-lite-image" },
+    { name: "Nano Banana Pro (gemini-3-pro-image)", value: "gemini/gemini-3-pro-image" },
+    { name: "Nano Banana (gemini-2.5-flash-image, legacy)", value: "gemini/gemini-2.5-flash-image" },
+  ],
+};
+
+// Only providers that actually expose image generation appear in the
+// image_gen block's provider picker (Claude and Replicate have no wired
+// generation path). BYOK OpenAI/Gemini models need an API key in Vault.
+const IMAGE_GEN_PROVIDERS: ResolvedOptions = [
+  { name: "Platform", value: AiProvider.WorkersAi },
+  { name: "OpenAI", value: AiProvider.OpenAi },
+  { name: "Google Gemini", value: AiProvider.Gemini },
+];
+
+const VISION_MODELS: ResolvedOptions = [
+  { name: "Automatic (llama-3.2-11b-vision)", value: "" },
+  { name: "llama-3.2-11b-vision-instruct", value: "@cf/meta/llama-3.2-11b-vision-instruct" },
+  { name: "No vision — ignore images (text only)", value: "none" },
+];
 
 const PROVIDERS: ResolvedOptions = Object.values(AiProvider).map((v) => ({
   name: prettyProvider(v),
@@ -114,6 +169,18 @@ export function resolveOptions(method: string | undefined, config: Record<string
       const provider = (config?.provider as string) ?? AiProvider.WorkersAi;
       return MODELS[provider] ?? [];
     }
+    case "visionModels":
+      return VISION_MODELS;
+    case "imageModels": {
+      const provider = (config?.provider as string) ?? AiProvider.WorkersAi;
+      return IMAGE_MODELS[provider] ?? [];
+    }
+    case "imageGenModels": {
+      const provider = (config?.provider as string) ?? AiProvider.WorkersAi;
+      return IMAGE_GEN_MODELS[provider] ?? [];
+    }
+    case "imageGenProviders":
+      return IMAGE_GEN_PROVIDERS;
     default:
       return [];
   }

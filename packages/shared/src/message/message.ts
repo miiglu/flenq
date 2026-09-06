@@ -6,6 +6,7 @@
  * rather than buffering the whole reply. Roles are explicit for real agent memory.
  */
 import { z } from "zod";
+import { MediaAttachment } from "./media";
 
 export const MessageRole = z.enum(["User", "AI", "System", "Tool"]);
 export type MessageRole = z.infer<typeof MessageRole>;
@@ -25,6 +26,8 @@ export const Message = z.object({
   text: z.string(), // via content_blocks OR legacy plain text
   content_blocks: z.array(ContentBlock).optional(), // multimodal
   files: z.array(z.object({ path: z.string() })).optional(), // attachments / media
+  /** Normalized attachments (media-and-voice-v1.md §1) on both inbound and outbound. */
+  media: z.array(MediaAttachment).optional(),
   stream_url: z.string().optional(), // when streaming, not a complete string
   channel: z.string().optional(), // web-chat | whatsapp | gmail | email | telegram | sms
   timestamp: z.string().optional(),

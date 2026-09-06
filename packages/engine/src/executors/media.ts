@@ -26,6 +26,8 @@ export interface MediaAdapter {
     contentType: string;
     instanceId?: string;
     sessionId?: string;
+    /** Per-object byte cap override (defaults to the adapter's configured cap). */
+    maxObjectBytes?: number;
   }): Promise<{ key: string; url: string; contentType: string; size: number }>;
   get(params: { key: string }): Promise<{ key: string; data: ArrayBuffer; contentType?: string } | null>;
   delete(params: { key: string }): Promise<{ ok: true }>;

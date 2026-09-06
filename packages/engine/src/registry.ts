@@ -2,6 +2,8 @@ import type { ExecutorRegistry, Executor } from "./types";
 import { conditionExecutor, delayExecutor, switchExecutor, waitForInboundExecutor } from "./executors/logic";
 import { httpExecutor } from "./executors/http";
 import { aiExecutor, type AiAdapter } from "./executors/ai";
+import { visionExecutor } from "./executors/vision";
+import { imageGenExecutor } from "./executors/image-gen";
 import { browserExecutor, type BrowserAdapter } from "./executors/browser";
 import { dataExecutor, type DataAdapter } from "./executors/data";
 import { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
@@ -31,6 +33,8 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     wait_for_inbound: waitForInboundExecutor,
     http_request: httpExecutor,
     ai: aiExecutor(adapters.ai),
+    vision: visionExecutor(adapters.ai),
+    image_gen: imageGenExecutor(adapters.ai, adapters.media),
     browser: browserExecutor(adapters.browser),
     data_store: dataExecutor(adapters.data),
     media: mediaExecutor(adapters.media),

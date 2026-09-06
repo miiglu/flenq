@@ -1,4 +1,74 @@
+import type { MediaAttachment } from "@flenq/shared";
+import { kindFor } from "@flenq/shared";
 import type { ExecutorInput } from "../types";
+
+/**
+ * Extract media attachments from an arbitrary block/tool result by SHAPE, not
+ * by tool name — so no tool gets privileged treatment and anything that
+ * produced media (browser screenshot, media.put, a future image_gen, search
+ * image meta) surfaces the same way. Accepted forms:
+ *   - a `{ media: [...] }` array of refs, and/or
+ *   - a single object shaped like an attachment (url + storage key, or url +
+ *     a media content type such as image/jpeg).
+ * Page-sized or non-media objects (e.g. browser `navigate` returning a page
+ * URL + title) are ignored.
+ */
+export function extractMedia(result: unknown): MediaAttachment[] {
+  const out: MediaAttachment[] = [];
+  const pushRef = (m: unknown): void => {
+    if (!m || typeof m !== "object" || Array.isArray(m)) return;
+    const o = m as Record<string, unknown>;
+    if (typeof o.url !== "string" || !o.url) return;
+    const contentType = typeof o.contentType === "string" ? o.contentType : undefined;
+    // Engine-owned R2 media keys are always namespaced `media/...`; any other
+    // `{url, key}` shape (data rows, achievement refs, misc records) is not
+    // media and is ignored so it never rides along on every agent reply.
+    const hasEngineKey = typeof o.key === "string" && o.key.startsWith("media/");
+    const isMediaMime = typeof contentType === "string" && /^(image|audio|video)\//i.test(contentType);
+    if (!hasEngineKey && !isMediaMime) return;
+    out.push({
+      url: o.url,
+      ...(hasEngineKey ? { key: o.key as string } : {}),
+      ...(contentType ? { contentType } : {}),
+      ...(typeof o.name === "string" && o.name ? { name: o.name } : {}),
+      ...(typeof o.size === "number" ? { size: o.size } : {}),
+      ...(typeof o.kind === "string" ? { kind: o.kind as MediaAttachment["kind"] } : {}),
+      ...(typeof o.durationMs === "number" ? { durationMs: o.durationMs } : {}),
+    });
+  };
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    const o = value as Record<string, unknown>;
+    if (Array.isArray(o.media)) {
+      for (const m of o.media) pushRef(m);
+    }
+    pushRef(o);
+    // Recurse into nested object values too, so a node-output MAP nodeId → output
+    // (or a wrapped result) still yields the media inside it.
+    for (const value of Object.values(o)) visit(value);
+  };
+  visit(result);
+  return dedupeMedia(out);
+}
+
+/** Keep the first occurrence of each media URL (order preserved). */
+export function dedupeMedia(media: MediaAttachment[]): MediaAttachment[] {
+  const seen = new Set<string>();
+  const out: MediaAttachment[] = [];
+  for (const m of media) {
+    if (seen.has(m.url)) continue;
+    seen.add(m.url);
+    out.push({
+      ...m,
+      kind: m.kind ?? kindFor(m.contentType, m.name),
+    });
+  }
+  return out;
+}
 
 /** Resolve a config field, defaulting missing/blank values. */
 export function field<T>(config: Record<string, unknown>, name: string, fallback: T): T {

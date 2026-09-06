@@ -1,10 +1,10 @@
 import type { Executor, ExecutorInput, NodeOutput } from "../types";
-import { runExecutor, field } from "./util";
-import type { AiAdapter } from "./ai";
-import { contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, resolveMaxOutputTokens } from "./ai";
+import { runExecutor, field, extractMedia, dedupeMedia } from "./util";
+import type { AiAdapter, MediaRef } from "./ai";
+import { contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, resolveMaxOutputTokens, toMediaRefs, visionDisabled } from "./ai";
 import type { MemoryStore, MemoryTurn } from "../memory";
 import { resolveMemoryScope } from "../memory";
-import type { FunctionToolParam } from "@flenq/shared";
+import type { FunctionToolParam, MediaAttachment } from "@flenq/shared";
 import { getBlockType } from "@flenq/shared";
 
 interface ToolDef {
@@ -146,6 +146,36 @@ const ANSWER_RE = /^ANSWER:\s*([\s\S]*)$/i;
 const PROTO_ANNOUNCE_RE = /^\s*(?:TOOL\s*:|ANSWER\s*:|<{2})/i;
 
 /**
+ * Pull `MediaRef[]` off the run's inbound payload (spec §2.3). The chat inbound
+ * event carries `message.media` (`MediaAttachment[]`); a generic run may put the
+ * array directly on `input.media`. Relative `/media/{key}` URLs are left as-is
+ * — the adapter's media resolver or its own fetch turns them into bytes.
+ */
+function mediaRefsFromInput(input: ExecutorInput): MediaRef[] {
+  const raw =
+    input.input?.media ??
+    (input.input?.message as { media?: unknown } | undefined)?.media;
+  if (!Array.isArray(raw)) return [];
+  const refs: MediaRef[] = [];
+  for (const m of raw) {
+    if (!m || typeof m !== "object") continue;
+    const o = m as Record<string, unknown>;
+    if (typeof o.base64 === "string") {
+      refs.push({
+        base64: o.base64,
+        mimeType: typeof o.contentType === "string" ? o.contentType : undefined,
+      });
+    } else if (typeof o.url === "string") {
+      refs.push({
+        url: o.url,
+        mimeType: typeof o.contentType === "string" ? o.contentType : undefined,
+      });
+    }
+  }
+  return refs;
+}
+
+/**
  * Normalize a single line to a bare marker word for CoT-preamble detection:
  * strips angle brackets, trailing colons and leading/trailing whitespace, lowercases.
  * `"thinking"`, `"Thinking:"`, `"<Think>"`, `"response"` and `"<Response>"` all
@@ -172,13 +202,39 @@ function markerWord(line: string): string {
  * browser... let me know if you'd like me to proceed" loop). Stripping the
  * preamble up front fixes both the tool parsing and the answer cleanliness.
  *
- * Safe by construction: we only strip when the FIRST line is exactly a
- * "thinking"-style marker AND a later line is a "response"-style marker. Any
- * other reply is returned untouched.
+ * Safe by construction: we only strip when the reply's FIRST line is a
+ * "thinking"-style marker AND a later line is a "response"-style marker, or when
+ * it opens with a `<Think>`/-style tag and closes with `</Think>`. Any other
+ * reply is returned untouched.
  */
+const THINK_OPEN_TAG_RE = /^<[ \t]*think(?:ing)?[ \t]*>/i;
+const THINK_CLOSE_TAG_RE = /<\/[ \t]*think(?:ing)?[ \t]*>/i;
+const RESPONSE_OPEN_TAG_RE = /^<[ \t]*response[ \t]*>/i;
+const RESPONSE_HEAD_RE = /^response\b[ \t]*\n/i;
+const RESPONSE_CLOSE_TAG_RE = /<\/[ \t]*response[ \t]*>/i;
+
 function stripReasoningPreamble(text: string): { answer: string; reasoning?: string } {
   if (!text) return { answer: text };
-  const lines = text.trimStart().split("\n");
+  const trimmed = text.trimStart();
+
+  // Tag form: `<Think> …the CoT… </Think>` then the deliverable (plain or
+  // wrapped in `<Response> … </Response>`). Case-insensitive; content may be on
+  // one line or many. We only strip when the closing tag exists — an unterminated
+  // `<Think>` is left untouched.
+  if (THINK_OPEN_TAG_RE.test(trimmed)) {
+    const open = THINK_OPEN_TAG_RE.exec(trimmed)![0];
+    const body = trimmed.slice(open.length);
+    const close = THINK_CLOSE_TAG_RE.exec(body);
+    if (close) {
+      const reasoning = body.slice(0, close.index).trim();
+      const answer = stripResponseWrapper(body.slice(close.index + close[0].length));
+      if (answer.trim()) return { reasoning, answer };
+    }
+    // Fall through: unclosed tag or empty deliverable — keep original text.
+  }
+
+  // Plain form: first line is a think word, a later line is a response word.
+  const lines = trimmed.split("\n");
   const first = markerWord(lines[0] ?? "");
   if (first !== "think" && first !== "thinking") return { answer: text };
   let respIdx = -1;
@@ -191,52 +247,82 @@ function stripReasoningPreamble(text: string): { answer: string; reasoning?: str
   }
   if (respIdx < 0) return { answer: text };
   const reasoning = lines.slice(1, respIdx).join("\n").trim();
-  const answer = lines.slice(respIdx + 1).join("\n").trimStart();
+  const answer = stripResponseWrapper(lines.slice(respIdx + 1).join("\n"));
+  if (!answer.trim()) return { answer: text };
   return { reasoning, answer };
+}
+
+/** Drop a leading `<Response>`/`response` marker and a trailing `</Response>`. */
+function stripResponseWrapper(s: string): string {
+  let out = s.trimStart();
+  const openTag = RESPONSE_OPEN_TAG_RE.exec(out);
+  if (openTag) out = out.slice(openTag[0].length).trimStart();
+  else out = out.replace(RESPONSE_HEAD_RE, "");
+  const closeIdx = out.search(RESPONSE_CLOSE_TAG_RE);
+  if (closeIdx >= 0) out = out.slice(0, closeIdx);
+  return out.trim();
 }
 
 /**
  * Recognize a call to an unknown tool when the model emitted a bare JSON object
- * as the reply (no `TOOL:` prefix) — e.g. DeepSeek-R1's leaked preamble ends
- * with `response\n{"url":..., "action":"goto", "live_view": true}`. We map the
- * JSON back to a tool by strong signals first (action ⇒ browser, query ⇒
- * web_search), then by the first tool whose declared schema covers every key —
- * we never route a JSON whose keys a tool can't accept. Returns [] when the
- * reply has no leading JSON object or doesn't map to a known tool.
+ * as the reply (no `TOOL:` prefix). Reasoning models (DeepSeek-R1) called with a
+ * plain prompt narrate their plan in prose and embed the tool JSON inside it:
+ *
+ *   I'll navigate to Jiji and search for "Ford Mustang".
+ *   {"url":"https://www.jiji.com.gh","action":"goto"}
+ *   Next, I'll apply the filter.
+ *   {"url":"…","action":"click","selector":"…"}
+ *
+ * Each JSON is a real executable action the model intends to run, even though it
+ * never emitted the `TOOL:` protocol. We scan the WHOLE reply for the first
+ * brace-balanced JSON that maps to a known tool and run exactly ONE call per
+ * turn, feeding the observation back so the model advances step-by-step for
+ * real (like a protocol-following model) instead of us blind-executing a cached
+ * multi-step plan. Strong signals first (action ⇒ browser, query ⇒ web_search),
+ * then by the first tool whose declared schema covers every key — we never
+ * route a JSON whose keys a tool can't accept. Returns [] when the reply has no
+ * mappable JSON object anywhere.
  */
 function extractBareJsonCalls(
   text: string,
   toolMap: Record<string, ToolDef>,
 ): Array<{ name: string; args: Record<string, unknown>; raw: string }> {
   const t = text.trimStart();
-  if (!t.startsWith("{")) return [];
-  const balanced = extractBalanced(t);
-  if (!balanced) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(balanced);
-  } catch {
-    return [];
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-  const args = parsed as Record<string, unknown>;
-  const keys = Object.keys(args);
-  if (!keys.length) return [];
-  let name: string | null = null;
-  if (keys.includes("action") && toolMap.browser) name = "browser";
-  else if (keys.includes("query") && toolMap.web_search) name = "web_search";
-  else if (keys.includes("method") && toolMap.http_request) name = "http_request";
-  if (!name) {
-    for (const [candidate, def] of Object.entries(toolMap)) {
-      if (def.kind === "callable" || !Array.isArray(def.schema) || !def.schema.length) continue;
-      if (def.schema.every((p) => keys.includes(p.name))) {
-        name = candidate;
-        break;
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] !== "{") continue;
+    const balanced = extractBalanced(t.slice(i));
+    if (!balanced) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(balanced);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const args = parsed as Record<string, unknown>;
+    const keys = Object.keys(args);
+    if (!keys.length) continue;
+    let name: string | null = null;
+    // A bare `{...}` blob must not be presumed to be the browser just because
+    // it carries an `action` key. Prefer the most distinctive tool signature
+    // present; only fall back to the browser `action` mapping if nothing else
+    // clearly matches.
+    if (keys.includes("query") && toolMap.web_search) name = "web_search";
+    else if (keys.includes("method") && toolMap.http_request) name = "http_request";
+    else if (keys.includes("action") && toolMap.browser) name = "browser";
+    if (!name) {
+      for (const [candidate, def] of Object.entries(toolMap)) {
+        if (def.kind === "callable" || !Array.isArray(def.schema) || !def.schema.length) continue;
+        if (def.schema.every((p) => keys.includes(p.name))) {
+          name = candidate;
+          break;
+        }
       }
     }
+    if (!name) continue;
+    return [{ name, args, raw: balanced }];
   }
-  if (!name) return [];
-  return [{ name, args, raw: balanced }];
+  return [];
 }
 
 /**
@@ -328,6 +414,34 @@ export const agentExecutor = (
       // = model default) is clamped by the model's own maximum via the shared
       // MODEL_MAX_OUTPUTS table, so the provider cap always wins.
       const maxOutputTokens = resolveMaxOutputTokens(model, field<number>(config, "maxOutputTokens", 0));
+      // Vision (spec §2.3): media attached to THIS turn. Sources — the node's
+      // bindable `images` field, and (for chat) the inbound event's `media`
+      // (a MessageAttachment from the ChatSession DO). Both normalize to
+      // `MediaRef[]`; the adapter swaps to a vision model and prepends image
+      // content blocks when any are present. A `visionModel` of "none"/"off"
+      // disables image understanding entirely — attachments are ignored, the
+      // base text model runs as if the turn were text-only.
+      const visionModel = field<string>(config, "visionModel", "");
+      const images: MediaRef[] = visionDisabled(visionModel)
+        ? []
+        : [
+            ...toMediaRefs(field<unknown>(config, "images", undefined)),
+            ...mediaRefsFromInput(input),
+          ];
+      // A short note so the model actually looks at the attachment(s) instead of
+      // answering from the text alone. Appended to the per-step conversation
+      // (not persisted into `sessionTurns`, keeping memory transcripts clean).
+      const mediaNote =
+        !visionDisabled(visionModel) && images.length > 0
+          ? `\n\n(The user attached ${images.length > 1 ? `${images.length} image attachments` : "an image attachment"}. Examine the attachment${images.length > 1 ? "s" : ""} first, then answer based on what they show.${
+              images.filter((i) => i.url).length > 0
+                ? ` If you need to analyze one further, reference its URL with the vision tool: ${images
+                    .filter((i) => i.url)
+                    .map((i) => `"${i.url}"`)
+                    .join(", ")}.`
+                : ""
+            })`
+          : "";
 
       if (!adapter) {
         throw new Error("AI adapter not configured — the agent block needs the AI resource before it can reason");
@@ -394,35 +508,39 @@ export const agentExecutor = (
       // True when the provider stream ended with finish=length (output cap hit).
       // Prevents a mid-sentence reply from being silently committed as complete.
       let truncated = false;
-const emit = input.emit;
-    // Protocol-echo suppression: the model's working text (e.g. `TOOL: browser\n{…}`)
-    // or leaked `<<agent>>` markers is ReAct protocol, never the answer. We buffer
-    // the step's opening so we can tell protocol from prose: if it announces
-    // protocol we drop the whole step from the user's streaming bubble (only the
-    // tool cards render); once it's clearly prose we flush live and stream on.
-    let pendingProto = "";
-    let liveMode = false;
-    let suppressed = false;
-    const flushStream = (delta: string): void => {
-      if (!streaming) return;
-      if (liveMode) {
-        emit?.({ type: "stream", delta });
-        return;
-      }
-      if (suppressed) return;
-      pendingProto += delta;
-      if (PROTO_ANNOUNCE_RE.test(pendingProto)) {
-        suppressed = true;
-        pendingProto = "";
-        return;
-      }
-      if (pendingProto.length >= 7 || pendingProto.includes("\n")) {
-        emit?.({ type: "stream", delta: pendingProto });
-        pendingProto = "";
-        liveMode = true;
-      }
-    };
-    // Streaming is enabled by default but can be turned off via the run-level
+      // Media produced by the tools this run carried (screenshots, media.put,
+      // future image_gen). Deduped, order-preserved; surfaced on the node output
+      // under `media` so chat_output can attach it to the reply.
+      const carriedMedia: MediaAttachment[] = [];
+      const emit = input.emit;
+      // Protocol-echo suppression: the model's working text (e.g. `TOOL: browser\n{…}`)
+      // or leaked `<<agent>>` markers is ReAct protocol, never the answer. We buffer
+      // the step's opening so we can tell protocol from prose: if it announces
+      // protocol we drop the whole step from the user's streaming bubble (only the
+      // tool cards render); once it's clearly prose we flush live and stream on.
+      let pendingProto = "";
+      let liveMode = false;
+      let suppressed = false;
+      const flushStream = (delta: string): void => {
+        if (!streaming) return;
+        if (liveMode) {
+          emit?.({ type: "stream", delta });
+          return;
+        }
+        if (suppressed) return;
+        pendingProto += delta;
+        if (PROTO_ANNOUNCE_RE.test(pendingProto)) {
+          suppressed = true;
+          pendingProto = "";
+          return;
+        }
+        if (pendingProto.length >= 7 || pendingProto.includes("\n")) {
+          emit?.({ type: "stream", delta: pendingProto });
+          pendingProto = "";
+          liveMode = true;
+        }
+      };
+      // Streaming is enabled by default but can be turned off via the run-level
       // `streaming` global (derived from chat_output's "Stream response" config).
       const streaming = (input.globals?.streaming ?? true) !== false;
       for (let i = 0; i < maxSteps; i++) {
@@ -434,7 +552,7 @@ const emit = input.emit;
         const conversation = [
           `<<system>>\n${system}`,
           ...keepWithin([...history, ...sessionTurns]).map((t) => `<<${t.role}>>\n${t.content}`),
-        ].join("\n\n");
+        ].join("\n\n") + mediaNote;
 
         // eslint-disable-next-line no-console
         console.log(`[agent] step=${i} promptChars=${conversation.length} promptTokens≈${estimateTokens(conversation)} histIn=${history.length} turnIn=${sessionTurns.length} budget=${contextWindowFor(model) - OUTPUT_RESERVE_TOKENS - maxOutputTokens}`);
@@ -451,7 +569,7 @@ const emit = input.emit;
             let got = false;
             let streamError: Error | null = null;
             try {
-              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, maxOutputTokens, signal: input.signal })) {
+              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, signal: input.signal })) {
                 if (chunk.finish === "length") {
                   truncated = true;
                   // eslint-disable-next-line no-console
@@ -495,7 +613,7 @@ const emit = input.emit;
               // The stream produced nothing (either it errored, or it yielded no
               // text). Fall back to a complete one-shot generate so the durable
               // result is never a truncated/partial stream.
-              const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, signal: input.signal });
+              const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, signal: input.signal });
               if (out.text) {
                 flushStream(out.text);
                 return out.text;
@@ -515,7 +633,7 @@ const emit = input.emit;
             }
             return acc;
           }
-          const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, signal: input.signal });
+          const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, signal: input.signal });
           const full = out.text;
           // eslint-disable-next-line no-console
           console.log(`[agent] one-shot done step=${i} outChars=${(full ?? "").length} outTokens≈${estimateTokens(full ?? "")}`);
@@ -567,6 +685,11 @@ const emit = input.emit;
                 result = { error: err instanceof Error ? err.message : String(err) };
               }
               const ok = !(result && typeof result === "object" && "error" in (result as Record<string, unknown>) && (result as Record<string, unknown>).error);
+              // Tool-returned media (shape-based, tool-agnostic): screenshots,
+              // media.put, a future image_gen — anything that produced media is
+              // carried on the agent's own output so the closing chat_output
+              // can attach it to the reply bubble.
+              if (ok) carriedMedia.push(...extractMedia(result));
               if (streaming) {
                 emit?.({
                   type: "tool",
@@ -602,7 +725,12 @@ const emit = input.emit;
 
       if (streaming) emit?.({ type: "status", status: truncated ? "truncated" : "complete" });
 
-      return { text: finalText, fallback: false, ...(truncated ? { truncated: true } : {}) };
+      return {
+        text: finalText,
+        fallback: false,
+        ...(truncated ? { truncated: true } : {}),
+        ...(carriedMedia.length ? { media: dedupeMedia(carriedMedia) } : {}),
+      };
     });
   };
 };

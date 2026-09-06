@@ -23,6 +23,9 @@ import {
   Flow,
   Hearing,
   DataTable,
+  Image,
+  ImageCopy,
+  ReadingGlasses,
 } from "@carbon/icons-react";
 import { useFunctionsList } from "./hooks/useFunctions";
 
@@ -41,6 +44,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   chat_output: Send,
   ai: AiGenerate,
   agent: Chip,
+  vision: ReadingGlasses,
+  image_gen: ImageCopy,
   memory: Book,
   media: Document,
   web_search: SearchIcon,

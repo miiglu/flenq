@@ -11,7 +11,7 @@
  *                  the Queue, this handler parses them and resumes the matching
  *                  agent's Workflow instance via sendEvent (at-least-once).
  */
-import { InboundEvent, createLogger, errorFields } from "@flenq/shared";
+import { InboundEvent, MediaKind, createLogger, errorFields, kindFor } from "@flenq/shared";
 import { and, asc, desc, eq, gt } from "drizzle-orm";
 import { createEngineDb } from "./db/client";
 import { journals } from "./db/schema";
@@ -20,6 +20,7 @@ import type { AgentParams } from "./params";
 import type { PollConfig } from "./poll/poll-core";
 import { provisionTriggers } from "./triggers";
 import type { Env } from "./env";
+import { ALLOWED_CONTENT_TYPES_SET, maxBytesForContentType, storageAdapter } from "./adapters/storage";
 
 const log = createLogger({ service: "engine" });
 
@@ -319,6 +320,76 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     });
   }
 
+  // User media upload: accepts a multipart `file` (browser FormData) or a raw
+  // body with the content-type header. Validates against the storage allowlist
+  // + per-kind size caps (§2), namespaces under the session/instance, and
+  // returns a MediaAttachment so the client can attach it to the next message.
+  if (request.method === "POST" && url.pathname === "/media/upload") {
+    if (!env.ROOT_STORAGE) {
+      return new Response(JSON.stringify({ error: "ROOT_STORAGE not configured" }), { status: 501, headers: { "content-type": "application/json" } });
+    }
+    let session = url.searchParams.get("session") ?? "";
+    let contentType = (request.headers.get("content-type") ?? "").split(";")[0].trim();
+    let name = url.searchParams.get("name") ?? "upload";
+    let kindHint = url.searchParams.get("kind") ?? "";
+    let bytes: ArrayBuffer;
+    try {
+      if (contentType.startsWith("multipart/form-data")) {
+        const form = await request.formData();
+        const file = form.get("file");
+        if (!file || typeof (file as { arrayBuffer?: unknown }).arrayBuffer !== "function") {
+          return new Response(JSON.stringify({ error: "multipart 'file' field required" }), { status: 400, headers: { "content-type": "application/json" } });
+        }
+        bytes = await (file as File).arrayBuffer();
+        contentType = (file as File).type || "application/octet-stream";
+        if ((file as File).name) name = (file as File).name;
+        const s = form.get("session");
+        if (typeof s === "string" && s) session = s;
+        const k = form.get("kind");
+        if (typeof k === "string" && k) kindHint = k;
+      } else {
+        bytes = await request.arrayBuffer();
+        const xSession = request.headers.get("x-session");
+        if (xSession) session = xSession;
+      }
+    } catch {
+      return new Response(JSON.stringify({ error: "invalid upload body" }), { status: 400, headers: { "content-type": "application/json" } });
+    }
+
+    if (!bytes.byteLength) {
+      return new Response(JSON.stringify({ error: "empty upload" }), { status: 400, headers: { "content-type": "application/json" } });
+    }
+    if (!ALLOWED_CONTENT_TYPES_SET.has(contentType)) {
+      return new Response(JSON.stringify({ error: `Unsupported content type "${contentType}"` }), { status: 400, headers: { "content-type": "application/json" } });
+    }
+    const cap = maxBytesForContentType(contentType);
+    if (bytes.byteLength > cap) {
+      return new Response(JSON.stringify({ error: `Upload exceeds the ${cap} byte cap for ${contentType}` }), { status: 413, headers: { "content-type": "application/json" } });
+    }
+
+    const instanceId = url.searchParams.get("instance") ?? (session || undefined);
+    try {
+      const out = await storageAdapter(env.ROOT_STORAGE).put({
+        key: crypto.randomUUID(),
+        data: bytes,
+        contentType,
+        instanceId,
+        sessionId: session || undefined,
+        maxObjectBytes: cap,
+      });
+      const parsedKind = kindHint ? MediaKind.safeParse(kindHint) : { success: false as const, data: undefined };
+      const kind = parsedKind.success ? parsedKind.data : kindFor(contentType, name);
+      return new Response(JSON.stringify({ url: out.url, key: out.key, contentType: out.contentType, size: out.size, name, kind }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    } catch (e) {
+      log.warn("media.upload.failed", "media upload rejected", errorFields(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      return new Response(JSON.stringify({ error: msg }), { status: 500, headers: { "content-type": "application/json" } });
+    }
+  }
+
   // Internal journal read — the API proxies `GET /journals` here because the
   // engine owns the `journals` table (its D1) and the API's D1 is a different
   // database. Token-gated by INTERNAL_TOKEN, same as the API's /internal routes.
@@ -383,10 +454,10 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     const { buildRegistry, callFlowImpl } = await import("@flenq/engine");
     const { dataAdapter, apiSecretsResolver } = await import("./adapters/data");
     const { apiFlowResolver } = await import("./adapters/flow");
-    const { workersAiAdapter } = await import("./adapters/ai");
+    const { workersAiAdapter, r2MediaResolver } = await import("./adapters/ai");
     const { memoryStore } = await import("./adapters/memory");
     const registry = buildRegistry({
-      ai: env.AI ? workersAiAdapter(env.AI, env.FLENQ_AI_GATEWAY) : undefined,
+      ai: env.AI ? workersAiAdapter(env.AI, env.FLENQ_AI_GATEWAY, { mediaResolver: env.ROOT_STORAGE ? r2MediaResolver(env.ROOT_STORAGE) : undefined }) : undefined,
       data: dataAdapter({ db: env.DB, dataStore: env.DATA_STORE, secretsResolver: apiSecretsResolver(env, env.DB, ownerId) }),
       memory: memoryStore(env, ownerId),
     } as never);

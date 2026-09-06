@@ -87,6 +87,54 @@ describe("agentExecutor", () => {
     expect(String(toolEvents[1]!.summary).length).toBeGreaterThan(0);
   });
 
+  it("carries tool-produced media on its output (tool-agnostic, deduped)", async () => {
+    // A screenshot-shaped tool result (url + key + content type) must land on
+    // the agent's `media` output without naming any tool, so chat_output can
+    // attach it to the reply. A page-navigation result (url only) is NOT media.
+    const adapter = scriptedAdapter([
+      'TOOL: browser\n{"action":"screenshot","url":"https://x.test"}TOOL: browser\n{"action":"goto","url":"https://y.test"}',
+      "ANSWER: see the shot",
+    ]);
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { prompt: "go", tools: ["browser"] },
+      toolRunner: async (type, cfg) => {
+        if ((cfg as { action?: string }).action === "screenshot") {
+          return { action: "screenshot", url: "https://x.test", data: new ArrayBuffer(8), contentType: "image/png", key: "media/s/shot.png", ok: true };
+        }
+        return { action: "goto", url: "https://y.test", ok: true, title: "Page" };
+      },
+    }));
+    expect(out.text).toBe("see the shot");
+    expect(out.media).toEqual([
+      { url: "https://x.test", key: "media/s/shot.png", contentType: "image/png", kind: "image" },
+    ]);
+  });
+
+  it("ignores {url, key} records whose key is not engine-owned media (achievement/data refs)", async () => {
+    // A data/achievement-looking tool result (arbitrary url + non-media key)
+    // must NOT ride along on the reply, while external media still matches on
+    // its content type alone.
+    const adapter = scriptedAdapter([
+      'TOOL: data_store\n{"op":"get"}TOOL: search\n{"q":"x"}',
+      "ANSWER: done",
+    ]);
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { prompt: "go", tools: ["data_store", "search"] },
+      toolRunner: async (type) => {
+        if (type === "data_store") {
+          return { record: { url: "https://cdn.test/achievement.png", key: "achievements/1.png", badge: "tier-1" } };
+        }
+        return { url: "https://img.test/photo.jpg", contentType: "image/jpeg", title: "photo" };
+      },
+    }));
+    expect(out.text).toBe("done");
+    expect(out.media).toEqual([
+      { url: "https://img.test/photo.jpg", contentType: "image/jpeg", kind: "image" },
+    ]);
+  });
+
   it("feeds an unknown tool name back as an error observation and keeps going", async () => {
     // No silent fall-through: the model invented a tool; the executor reports it
     // as an error observation carrying the available names, and the loop recovers.
@@ -396,6 +444,59 @@ describe("describeTools", () => {
     expect(out.text).toBe("I'll open the browser for a white Ford Mustang search on Jiji.");
     // The peeled CoT is surfaced as reasoning, never as the visible answer.
     expect(events.some((e) => e.type === "reasoning" && String(e.delta).includes("white Ford Mustang"))).toBe(true);
+  });
+
+  it("runs the FIRST embedded tool JSON when the model narrates a plan in prose (DeepSeek)", async () => {
+    // The model answered in prose with four tool JSONs buried inside it and no
+    // TOOL: line. Only ONE call may execute per turn — we run the first (goto),
+    // feed its observation back, then the model can advance. The rest of the
+    // narration and the "proceed?" question must never reach the user.
+    const adapter = scriptedAdapter([
+      [
+        "thinking",
+        "The user wants a white Ford Mustang on Jiji. Plan: navigate, search, filter, extract, then present results.",
+        "response",
+        'I\'ll help you search for a white Ford Mustang on Jiji. First, I\'ll navigate to Jiji and search for "Ford Mustang" with the color filter set to white.',
+        '{"url":"https://www.jiji.com.gh","action":"goto"}',
+        'After navigating to Jiji, I\'ll search for "Ford Mustang" with the specified color filter.',
+        '{"url":"https://www.jiji.com.gh","action":"fill","selector":"input[placeholder=\'Search for items\']","text":"Ford Mustang white"}',
+        'Next, I\'ll apply the color filter to show only white cars.',
+        '{"url":"https://www.jiji.com.gh","action":"click","selector":"button[aria-label=\'Filter by color\']"}',
+        "Finally, I'll present the results to you. Would you like me to contact the sellers or save the listings for later?",
+        "Please let me know how you'd like to proceed.",
+      ].join("\n"),
+      "ANSWER: Found this white Ford Mustang on Jiji: a 2019 GT listed at the top of the results.",
+    ]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { provider: "workers-ai", model: "deepseek-r1", prompt: "find a white ford mustang on jiji", tools: ["browser"] },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { ok: true, url: "https://www.jiji.com.gh", title: "2019 Ford Mustang GT" };
+      },
+      globals: { streaming: false },
+    }));
+    // Only the FIRST embedded JSON (goto) ran; the plan's later JSONs were not
+    // blind-executed because later steps depend on earlier results.
+    expect(toolCalls).toEqual([{ type: "browser", args: { url: "https://www.jiji.com.gh", action: "goto" } }]);
+    expect(out.text).toContain("white Ford Mustang on Jiji");
+    expect(out.text).not.toContain('"action"');
+    expect(out.text).not.toContain("how you'd like to proceed");
+  });
+
+  it("strips a <Think>…</Think> tag preamble and wraps the answer in <Response>", async () => {
+    const adapter = scriptedAdapter([
+      "<Think>\nI should explain where to find a white Ford Mustang on Jiji: use the search box and set the color filter.\n</Think>\n<Response>\nOn Jiji, type \"Ford Mustang\" into the search box, then set the color filter to white.\n</Response>",
+    ]);
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { provider: "workers-ai", model: "deepseek-r1", prompt: "where do I find a white mustang?", tools: [] },
+      globals: { streaming: false },
+    }));
+    expect(out.text).toBe('On Jiji, type "Ford Mustang" into the search box, then set the color filter to white.');
+    expect(out.text).not.toContain("<Think>");
+    expect(out.text).not.toContain("</Response>");
   });
 
   it("strips a leading reasoning preamble and keeps the answer when no tool is used", async () => {

@@ -14,7 +14,7 @@ export const chatRoute = new Hono<{ Bindings: Env; Variables: Variables }>();
 // instance row yet, so we allow unauthenticated. For real instances we still allow
 // the owner or any authenticated user with read:own to open chat — but we don't block
 // unauthenticated preview traffic (the engine's ChatSession DO itself is not auth-gated).
-async function canAccessChat(c: { env: Env; get: (k: string) => unknown; req: { param: (k: string) => string | undefined } }, sessionId: string): Promise<{ ok: boolean; error?: string; status?: number }> {
+export async function canAccessChat(c: { env: Env; get: (k: string) => unknown; req: { param: (k: string) => string | undefined } }, sessionId: string): Promise<{ ok: boolean; error?: string; status?: number }> {
   if (!sessionId) return { ok: false, error: "sessionId required", status: 400 };
   // preview-* and ad-hoc sessions are always allowed (editor, embed, local dev)
   if (sessionId.startsWith("preview-") || sessionId.startsWith("tmp-")) return { ok: true };

@@ -1,20 +1,16 @@
 import type { Executor, ExecutorInput } from "../types";
-import { runExecutor, field } from "./util";
+import { runExecutor, field, extractMedia, dedupeMedia } from "./util";
+import { kindFor, type MediaAttachment } from "@flenq/shared";
 
 /** Chat boundary (spec §C — Langflow conversation baseline). */
-export interface ChatMedia {
-  /** Fetchable URL (relative `/media/{key}` or absolute). Points to R2 via the engine proxy. */
-  url: string;
-  key?: string;
-  contentType?: string;
-}
+export type ChatMedia = MediaAttachment;
 export interface ChatAdapter {
   send(params: {
     channel: string;
     sessionId?: string;
     text: string;
     messageId?: string;
-    media?: ChatMedia[];
+    media?: MediaAttachment[];
   }): Promise<{ messageId: string; delivered?: boolean; noop?: string }>;
   /**
    * Push a progressive/live event (status, stream delta, etc.) to the session's
@@ -35,9 +31,10 @@ export interface ChatAdapter {
 export const chatInputExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
   return runExecutor(input, async (config) => {
     const channel = (input.input?.channel as string | undefined) ?? field<string>(config, "channel", "web-chat");
-    // Inbound from ChatSession DO is InboundEvent { message:{text}, payload, ... } or {text} or {message:string}
+    // Inbound from ChatSession DO is InboundEvent { message:{text, media}, payload, ... } or {text} or {message:string}
     const raw = (input.input?.message ?? input.input?.text ?? input.input?.payload ?? input.config.message) as unknown;
     let message: string | undefined;
+    let media: MediaAttachment[] = [];
     if (typeof raw === "string") message = raw;
     else if (raw && typeof raw === "object") {
       const o = raw as Record<string, unknown>;
@@ -45,8 +42,11 @@ export const chatInputExecutor: Executor = async (input: ExecutorInput): Promise
       else if (typeof o.message === "string") message = o.message;
       else if (o.message && typeof o.message === "object" && typeof (o.message as Record<string, unknown>).text === "string")
         message = String((o.message as Record<string, unknown>).text);
+      if (Array.isArray(o.media)) {
+        media = o.media.filter((m) => !!m && typeof m === "object" && typeof (m as { url?: unknown }).url === "string") as MediaAttachment[];
+      }
     }
-    return { channel, message: message ?? raw, sender: "User" };
+    return { channel, message: message ?? raw, sender: "User", media };
   });
 };
 
@@ -71,7 +71,7 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined): Executor =
         (input.globals?.sessionId as string | undefined) ??
         (input.globals?.instanceId as string | undefined) ??
         ((typeof inboundSession === "string" && inboundSession) || undefined);
-      const media = resolveMedia(config);
+      const media = resolveMedia(config) ?? mediaFromUpstream(input.outputs);
       if (!adapter) {
         throw new Error(`Chat adapter not configured — no chat transport for channel "${channel}"`);
       }
@@ -83,15 +83,33 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined): Executor =
   };
 };
 
+/**
+ * Generic fallback: when chat_output has no explicit media wiring, attach the
+ * media any upstream node produced (the agent carried under `media`, a
+ * media.put node, a screenshot, a future image_gen). Shape-based and
+ * tool-agnostic — never keyed to a tool name, so no tool is privileged.
+ */
+function mediaFromUpstream(outputs: Record<string, unknown>): MediaAttachment[] | undefined {
+  const collected = extractMedia(outputs);
+  return collected.length ? dedupeMedia(collected) : undefined;
+}
+
 /** Build media attachment refs from config: either from a prior node's output url, or an array. */
-function resolveMedia(config: Record<string, unknown>): ChatMedia[] | undefined {
+function resolveMedia(config: Record<string, unknown>): MediaAttachment[] | undefined {
   const mediaUrl = field<string | undefined>(config, "mediaUrl", undefined);
   if (mediaUrl) {
-    return [{ url: mediaUrl, contentType: field<string | undefined>(config, "mediaType", undefined) }];
+    const contentType = field<string | undefined>(config, "mediaType", undefined);
+    return [{ url: mediaUrl, contentType, kind: kindFor(contentType) }];
   }
   const arr = config.media;
   if (Array.isArray(arr)) {
-    return arr.filter((m) => !!m && typeof m === "object" && "url" in (m as object)) as ChatMedia[];
+    return arr
+      .filter((m) => !!m && typeof m === "object" && "url" in (m as object))
+      .map((m) => {
+        const o = m as Record<string, unknown>;
+        const contentType = typeof o.contentType === "string" ? o.contentType : undefined;
+        return { ...o, contentType, kind: (o.kind as MediaAttachment["kind"]) ?? kindFor(contentType, typeof o.name === "string" ? o.name : undefined) } as MediaAttachment;
+      });
   }
   return undefined;
 }

@@ -1,0 +1,105 @@
+import { describe, it, expect, vi } from "vitest";
+import { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "../src/executors/chat";
+import type { ExecutorInput } from "../src/types";
+
+const base = {
+  nodeId: "chat_01",
+  nodeType: "chat_input",
+  config: {},
+  outputs: {},
+  step: (async (_id: string, fn: () => Promise<unknown>) => fn()) as ExecutorInput["step"],
+  log: () => {},
+  signal: new AbortController().signal,
+};
+
+function input(partial: Partial<ExecutorInput>): ExecutorInput {
+  return { ...base, ...partial } as ExecutorInput;
+}
+
+describe("chatInputExecutor", () => {
+  it("exposes the inbound message and attached media", async () => {
+    const out = await chatInputExecutor(input({
+      input: {
+        message: {
+          session_id: "s1",
+          sender: "User",
+          text: "check this photo",
+          media: [{ kind: "image", url: "/media/media/s/p.png", key: "media/s/p.png" }],
+        },
+      },
+    }));
+    expect(out.message).toBe("check this photo");
+    expect(Array.isArray(out.media)).toBe(true);
+    expect((out.media as Array<{ url: string }>)[0]!.url).toBe("/media/media/s/p.png");
+  });
+
+  it("returns empty media when the message has none", async () => {
+    const out = await chatInputExecutor(input({ input: { message: { text: "hi" } } }));
+    expect(out.media).toEqual([]);
+  });
+});
+
+describe("chatOutputExecutor", () => {
+  it("sends text and attached media through the adapter", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    const out = await chatOutputExecutor(adapter)(input({
+      nodeType: "chat_output",
+      config: {
+        text: "here you go",
+        media: [
+{ url: "/media/media/s/p.png", contentType: "image/png" },
+      { kind: "image", url: "/media/media/s/q.png", name: "q.png" },
+    ],
+  },
+}));
+    expect(sent).toHaveBeenCalledTimes(1);
+    const arg = sent.mock.calls[0]![0];
+    expect(arg.text).toBe("here you go");
+    // Legacy url-only media gets a kind inferred from content type / name.
+    expect(arg.media![0]).toMatchObject({ url: "/media/media/s/p.png", kind: "image" });
+    expect(arg.media![1]).toMatchObject({ kind: "image", name: "q.png" });
+    expect(out.media).toHaveLength(2);
+  });
+
+  it("attaches upstream-produced media (agent/screenshot) when config has none", async () => {
+    // chat_output with no explicit media wiring must still surface media an
+    // upstream node produced — the generic agent-returned-images rule. No tool
+    // name involved: the agent node output carries a `media` array.
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    const out = await chatOutputExecutor(adapter)(input({
+      nodeType: "chat_output",
+      config: { text: "found it" },
+      outputs: {
+        agent_01: {
+          text: "found it",
+          media: [
+            { url: "/media/media/s/shot.png", key: "media/s/shot.png", contentType: "image/png" },
+            { url: "/media/media/s/shot.png", key: "media/s/shot.png", contentType: "image/png" },
+          ],
+        },
+        browser_02: { action: "navigate", url: "https://x.test", ok: true, title: "Page" },
+      },
+    }));
+    const arg = sent.mock.calls[0]![0];
+    expect(arg.media).toHaveLength(1);
+    expect(arg.media![0]).toMatchObject({ url: "/media/media/s/shot.png", kind: "image" });
+    // The non-media browser output (page url, no key/content type) is ignored.
+    expect(out.media).toHaveLength(1);
+  });
+
+  it("prefers explicit media config over upstream media", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    await chatOutputExecutor(adapter)(input({
+      nodeType: "chat_output",
+      config: { text: "x", media: [{ url: "/media/media/a.png", contentType: "image/png" }] },
+      outputs: {
+        agent_01: { text: "x", media: [{ url: "/media/media/b.png", key: "media/b.png", contentType: "image/png" }] },
+      },
+    }));
+    const arg = sent.mock.calls[0]![0];
+    expect(arg.media![0]).toMatchObject({ url: "/media/media/a.png" });
+  });
+});

@@ -22,6 +22,71 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
   `retentionDays`. Source-only (no input port); wired into an agent's `memory` input.
 - **`ai`** block — stateless one-shot chat (distinct from `agent`).
 
+### Media & Voice (Phase 1 — Steps 1–5) 🟡
+- **`MediaAttachment`** shared model (`@flenq/shared/message/media`) — ``kind``
+  `image|audio|video|voice|file`, `url` (engine proxy `/media/{key}` or external), ``key``,
+  `contentType`, `size`, `name`, `durationMs`, `meta`; rides `Message.media`` on both
+  directions (chat adapter → DO `ingest`/`send`/`handleInbound` → `ChatPanel`).
+- **Inbound media plumbing** — `chat_input` exposes attached media; `chat-session`
+  persists/broadcasts/enqueues them; `chat-inbound` maps them onto the `InboundEvent`.
+- **`POST /media/upload`** (engine `handlers.ts`, proxied by `apps/api` `/media/upload`) —
+  multipart `file` or raw body, allowlist + per-kind caps (**image/audio/voice 10 MiB,
+  video 50 MiB**, file 5 MiB), R2 write namespaced `media/{instance}/{session}/…`,
+  returns a `MediaAttachment`; optional `kind` hint (recorder uploads → `voice`).
+- **StorageAdapter** now accepts audio/video/voice content types and honors a per-object
+  `maxObjectBytes` override; existing `/media/{key}` proxy read serves uploads too.
+- **Attach / paste / drag-drop composer (spec §5, Step 6)** — `ChatPanel` now uploads
+  attachments (paperclip picker, clipboard paste, drop zone) straight to `POST /media/upload`
+  (via the API proxy) with per-draft status chips (uploading spinner / done check / error +
+  reason, remove X), local image thumbnails, upload blocks send until ready, and sends media
+  alongside text on both the WS frame and the HTTP `/chat/<session>` fallback. Engine
+  `chat-session` `/message` route now passes `media` through like the WS path. Media-only
+  messages allowed. Fix: **relative `/media/{key}` refs are now prefixed with the engine
+  host in `MediaCard`** (`resolveMediaUrl`) — the page origin doesn't serve `/media/`, so
+  uploads/attachments were rendering broken until the browser hit the engine worker that
+  owns R2. **Media sniffing tightened** (`extractMedia`): only engine-owned `media/…` keys or
+  a media `contentType` count as media — stray `{url, key}` data/achievement records no longer
+  ride along on every agent reply (regression test). Tests: `packages/engine` **163/163**,
+  `apps/engine` **165/165**, web tsc + prod build clean.
+- **Vision (spec §2.3)** — `MediaRef` normalized image input on `AiAdapter.generate`/
+  `generateStream` (`images`); `MODEL_VISION`/`visionModelFor` swap a Workers AI text model
+  to `@cf/meta/llama-3.2-11b-vision-instruct` when images are attached (BYOK
+  openai/claude/gemini stay as-is); Workers AI `image_url` base64 content blocks, OpenAI
+  `image_url`, Claude `image` base64 `source`, Gemini `inline_data`; `ai` block config
+  `image`/`images`; URL refs auto-downloaded to base64. Tests: `apps/engine` **165/165**
+  (7 new: swap/keep/block shapes for all 4 providers + stream).
+- **Vision model override (agent + AI inspectors)** — new **`visionModel`** property on both
+  blocks (dropdown: Automatic → llama-3.2-11b-vision; a pinned model; **No vision / off /
+  disabled** to ignore images entirely). Threaded through `AiAdapter` options →
+  `visionModelFor`. Exposed from `@flenq/engine` (`visionDisabled`). BYOK multimodal models
+  still win regardless. Tests: `packages/engine` **159/159** (+6: executor forward/drop +
+  override/off/BYOK matrix), `apps/engine` **165/165**.
+- **Vision block + agent tool (spec §2.3)** — new `vision` block/executor: analyzes a single
+  image (`/media/{key}` ref or https URL — adapters resolve engine media from R2) and returns
+  a text `description`. Registers as a selectable agent tool via the shared executor registry
+  + `AGENT_TOOL_BLOCK_KEYS`/Tools dropdown; the agent's mediaNote now lists attachment URLs so
+  it can call the tool on demand. Dedicated **`imageModels`** dropdown (image-understanding
+  models only — Platform = llama-3.2-11b-vision-instruct; BYOK = multimodal lists) so text-only
+and vision models never mix in the same picker; Platform model names shown bare (no `@cf/…`
+paths) with full values underneath. **Model pickers now render brand logos** (`@lobehub/icons`):
+AI / Vision / agent model dropdowns show the provider logo next to each model name (Meta,
+OpenAI, Claude, Gemini, Mistral, DeepSeek, Qwen, Zhipu/GLM, Google, Replicate, Stability;
+Automatic/No-vision get neutral marks). Tests: `packages/engine` **163/163** (+3 vision executor).
+- **Agent-returned media (spec §3, tool-agnostic)** — agent executor collects media from
+  tool observations by **shape** (`url` + `key`, or url + image/audio/video content type),
+  never by tool name — screenshots, `media.put`, a future `image_gen`, nothing privileged,
+  nothing defaulting to browser. Carried deduped on the agent output as `media`;
+  `chat_output` attaches upstream-produced media when it has no explicit media wiring.
+  Fixes the "everything becomes a browser tool" misroute: a bare-JSON blob like
+  `{"action":"search","query":…}` now maps to `web_search`, `{"method":…}` →
+  `http_request`, and `action` alone → browser as the fallback. Tests: `packages/engine`
+  **159/159** (+6 total: agent media carry + chat_output upstream fallback + explicit-override; vision override + off + BYOK matrix).
+- **Chat render hardening (§2.4/§7)** — one bubble per message, direction-aware order:
+  user = photo(s) then caption; assistant = text then produced media (tools return
+  material trailing the explanation). Image cards click-to-open; file cards show
+  name + size + download. Live-browser overlay no longer mirrors every tool as
+  `browser tool: …` — only real browser actions appear there (ChatPanel renders the rest).
+
 ### Data Store / Query 🟡 (inspector done, persistence stub)
 - Full **CRUD** operations: Select / Insert / Update / Delete / Query (raw SQL).
 - Production-grade inspector (`DataStoreRenderer`):

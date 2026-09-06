@@ -21,6 +21,7 @@ import { internalRoute } from "./modules/internal/internal.route";
 import { webhookRoute } from "./modules/webhooks/webhook.route";
 import { testRoute } from "./modules/test/test.route";
 import { chatRoute } from "./modules/chat/chat.route";
+import { mediaRoute } from "./modules/chat/media.route";
 
 type Variables = { user?: import("./middleware/auth").AuthUser; rbac?: unknown; validated_json?: unknown };
 
@@ -64,6 +65,7 @@ app.route("/functions", userFlowsRoute);
 // is required — the route itself validates the path.
 app.route("/webhooks", webhookRoute);
 app.route("/chat", chatRoute);
+app.route("/media", mediaRoute);
 app.route("/", testRoute);
 
 // Internal-only resolver bridge for the engine (service binding). Mounted before

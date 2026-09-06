@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { conditionExecutor, delayExecutor, switchExecutor, waitForInboundExecutor } from "../src/executors/logic";
 import { httpExecutor } from "../src/executors/http";
-import { aiExecutor, budgetMaxTokens, parseContextOverflow, resolveMaxOutputTokens } from "../src/executors/ai";
+import { aiExecutor, budgetMaxTokens, parseContextOverflow, resolveMaxOutputTokens, visionModelFor } from "../src/executors/ai";
 import { browserExecutor } from "../src/executors/browser";
 import { dataExecutor } from "../src/executors/data";
 import { chatInputExecutor, chatOutputExecutor } from "../src/executors/chat";
@@ -100,6 +100,65 @@ describe("aiExecutor", () => {
     const out = await aiExecutor({ generate: gen })(input({ config: { operation: "reason", provider: "claude", model: "claude-x", prompt: "why", temperature: 0.2 } }));
     expect(out.text).toBe("hi");
     expect(gen).toHaveBeenCalledWith(expect.objectContaining({ provider: "claude", model: "claude-x", prompt: "why", temperature: 0.2 }));
+  });
+
+  it("forwards a pinned visionModel and drops images when vision is disabled", async () => {
+    const gen = vi.fn().mockResolvedValue({ text: "hi" });
+    await aiExecutor({ generate: gen })(input({
+      config: {
+        operation: "generate",
+        model: "@cf/meta/llama-3.2-3b-instruct",
+        prompt: "look",
+        image: [{ url: "/media/media/s/p.png", contentType: "image/png" }],
+        visionModel: "@cf/meta/llama-3.2-11b-vision-instruct",
+      },
+    }));
+    expect(gen.mock.calls[0]![0].visionModel).toBe("@cf/meta/llama-3.2-11b-vision-instruct");
+    expect(gen.mock.calls[0]![0].images).toHaveLength(1);
+
+    const genNone = vi.fn().mockResolvedValue({ text: "hi" });
+    await aiExecutor({ generate: genNone })(input({
+      config: {
+        operation: "generate",
+        model: "@cf/meta/llama-3.2-3b-instruct",
+        prompt: "look",
+        image: [{ url: "/media/media/s/p.png", contentType: "image/png" }],
+        visionModel: "none",
+      },
+    }));
+    expect(genNone.mock.calls[0]![0].images).toEqual([]);
+    // The disable marker is forwarded; the adapter keeps the base text model.
+    expect(genNone.mock.calls[0]![0].visionModel).toBe("none");
+  });
+});
+
+describe("visionModelFor override", () => {
+  const textModel = "@cf/meta/llama-3.2-3b-instruct";
+  const visionDefault = "@cf/meta/llama-3.2-11b-vision-instruct";
+  const P = [{ url: "/media/media/s/p.png" }];
+
+  it("keeps a text model for text-only turns", () => {
+    expect(visionModelFor(textModel, undefined)).toBe(textModel);
+    expect(visionModelFor(textModel, [])).toBe(textModel);
+  });
+
+  it("swaps to the default vision model when images are present", () => {
+    expect(visionModelFor(textModel, P)).toBe(visionDefault);
+  });
+
+  it("honors a pinned visionModel override", () => {
+    expect(visionModelFor(textModel, P, "@cf/meta/llama-3.2-11b-vision-instruct")).toBe(visionDefault);
+  });
+
+  it("keeps the base model when vision is explicitly off", () => {
+    expect(visionModelFor(textModel, P, "none")).toBe(textModel);
+    expect(visionModelFor(textModel, P, "off")).toBe(textModel);
+    expect(visionModelFor(textModel, P, "disabled")).toBe(textModel);
+  });
+
+  it("never touches a BYOK multimodal model", () => {
+    expect(visionModelFor("openai/gpt-5.6-terra", P, "")).toBe("openai/gpt-5.6-terra");
+    expect(visionModelFor("openai/gpt-5.6-terra", P, "none")).toBe("openai/gpt-5.6-terra");
   });
 });
 
@@ -442,7 +501,7 @@ describe("chat executors", () => {
       channel: "web-chat",
       sessionId: undefined,
       text: "here you go",
-      media: [{ url: "/media/media/i1/s1/shot.png", contentType: "image/png" }],
+      media: [{ url: "/media/media/i1/s1/shot.png", contentType: "image/png", kind: "image" }],
     });
     expect(out.media).toHaveLength(1);
   });

@@ -27,10 +27,47 @@ const ALLOWED_CONTENT_TYPES = new Set([
   "text/csv",
   "application/json",
   "application/octet-stream",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/aac",
+  "audio/ogg",
+  "audio/webm",
+  "audio/wav",
+  "audio/wave",
+  "audio/x-wav",
+  "audio/flac",
+  "video/mp4",
+  "video/webm",
+  "video/ogg",
+  "video/quicktime",
+  "video/x-msvideo",
 ]);
 
-const MAX_OBJECT_BYTES = 5 * 1024 * 1024; // 5 MiB per object
+const MAX_OBJECT_BYTES = 5 * 1024 * 1024; // 5 MiB per object (default)
 const MAX_INSTANCE_QUOTA_BYTES = 200 * 1024 * 1024; // 200 MiB per instance
+
+/**
+ * Per-kind object caps for USER uploads (§2). Heavier kinds (audio/video/voice)
+ * get headroom beyond the 5 MiB engine-default cap so product photos, voice notes
+ * and recorded videos actually fit.
+ */
+export const MAX_BYTES_BY_KIND: Record<string, number> = {
+  image: 10 * 1024 * 1024, // 10 MiB (product photos)
+  audio: 10 * 1024 * 1024, // 10 MiB (voice memos, music)
+  voice: 10 * 1024 * 1024, // 10 MiB (voice notes)
+  video: 50 * 1024 * 1024, // 50 MiB (recorded/video)
+  file: 5 * 1024 * 1024, // 5 MiB (documents)
+};
+
+export const ALLOWED_CONTENT_TYPES_SET: ReadonlySet<string> = ALLOWED_CONTENT_TYPES;
+
+/** Per-kind cap for a content type (defaults to the 5 MiB file cap). */
+export function maxBytesForContentType(contentType: string): number {
+  if (contentType.startsWith("image/")) return MAX_BYTES_BY_KIND.image;
+  if (contentType.startsWith("video/")) return MAX_BYTES_BY_KIND.video;
+  if (contentType.startsWith("audio/")) return MAX_BYTES_BY_KIND.audio;
+  return MAX_BYTES_BY_KIND.file;
+}
 
 const EXT_BY_TYPE: Record<string, string> = {
   "image/png": "png",
@@ -42,6 +79,20 @@ const EXT_BY_TYPE: Record<string, string> = {
   "text/plain": "txt",
   "text/csv": "csv",
   "application/json": "json",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "audio/ogg": "ogg",
+  "audio/webm": "webm",
+  "audio/wav": "wav",
+  "audio/wave": "wav",
+  "audio/x-wav": "wav",
+  "audio/flac": "flac",
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/ogg": "ogv",
+  "video/quicktime": "mov",
+  "video/x-msvideo": "avi",
 };
 
 function extFor(contentType: string): string {
@@ -72,13 +123,14 @@ export function storageAdapter(bucket: R2Bucket, options: StorageAdapterOptions 
   const base = options.publicBaseUrl ? options.publicBaseUrl.replace(/\/$/, "") : "";
 
   return {
-    async put({ key, data, contentType, instanceId, sessionId }) {
+    async put({ key, data, contentType, instanceId, sessionId, maxObjectBytes }) {
       if (!ALLOWED_CONTENT_TYPES.has(contentType)) {
         throw new Error(`Unsupported content type "${contentType}" for engine media`);
       }
       const bytes = toBytes(data);
-      if (bytes.byteLength > maxObject) {
-        throw new Error(`Media object exceeds ${maxObject} byte limit`);
+      const cap = maxObjectBytes ?? maxObject;
+      if (bytes.byteLength > cap) {
+        throw new Error(`Media object exceeds ${cap} byte limit`);
       }
       // instance quota guard (best-effort; R2 list is eventually consistent, so
       // this is a soft cap — a hard cap needs a counter in D1/KV).

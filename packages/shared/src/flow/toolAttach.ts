@@ -15,7 +15,7 @@ import type { InputFieldType } from "./functionInputs";
 import { parseFunctionInputs, getDeclaredFields } from "./functionInputs";
 
 /** Built-in block tools an agent can call; slug keys must not collide with these. */
-export const AGENT_TOOL_BLOCK_KEYS = ["http_request", "browser", "data_store", "media", "web_search"] as const;
+export const AGENT_TOOL_BLOCK_KEYS = ["http_request", "browser", "data_store", "media", "web_search", "vision", "image_gen"] as const;
 
 /** A single parameter the model should pass for a callable function. */
 export interface FunctionToolParam {

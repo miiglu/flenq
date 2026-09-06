@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { FlowGraph, parseFlowGraph, outgoingEdgeIndex, incomingEdgeIndex } from "../src/flow/graph";
 import { Message, InboundEvent } from "../src/message/message";
+import { MediaAttachment, kindFor } from "../src/message/media";
 import { ConditionSchema, EXAMPLE_CONDITION } from "../src/conditions/schema";
 import { BLOCK_TYPES, listBlockTypes, getBlockType } from "../src/catalog/blocks";
 import { TABLES } from "../src/db/schema";
@@ -52,6 +53,57 @@ describe("Message", () => {
 
   it("rejects an unknown role", () => {
     expect(() => Message.parse({ session_id: "s1", sender: "Bot", text: "hi" })).toThrow();
+  });
+});
+
+describe("MediaAttachment", () => {
+  it("parses a full attachment with kind/meta", () => {
+    const m = MediaAttachment.parse({
+      kind: "image",
+      url: "/media/media/i/s/p.png",
+      key: "media/i/s/p.png",
+      contentType: "image/png",
+      size: 1234,
+      name: "photo.png",
+      meta: { prompt: "x", model: "y" },
+    });
+    expect(m.kind).toBe("image");
+    expect(m.meta).toEqual({ prompt: "x", model: "y" });
+  });
+
+  it("accepts a minimal url-only attachment (legacy producers)", () => {
+    const m = MediaAttachment.parse({ url: "/media/media/i/s/p.png" });
+    expect(m.kind).toBeUndefined();
+  });
+
+  it("rejects an attachment without a url", () => {
+    expect(() => MediaAttachment.parse({ kind: "image" })).toThrow();
+  });
+
+  it("rides the Message envelope", () => {
+    const msg = Message.parse({
+      session_id: "s1",
+      sender: "User",
+      text: "hi",
+      media: [{ kind: "image", url: "/media/x.png" }],
+    });
+    expect(msg.media).toHaveLength(1);
+    expect(msg.media![0]!.url).toBe("/media/x.png");
+  });
+});
+
+describe("kindFor", () => {
+  it("infers from content type", () => {
+    expect(kindFor("image/png")).toBe("image");
+    expect(kindFor("audio/webm")).toBe("audio");
+    expect(kindFor("video/mp4")).toBe("video");
+    expect(kindFor("text/plain")).toBe("file");
+  });
+
+  it("infers from file extension", () => {
+    expect(kindFor(undefined, "screenshot.png")).toBe("image");
+    expect(kindFor(undefined, "note.mp3")).toBe("audio");
+    expect(kindFor(undefined, "clip.mov")).toBe("video");
   });
 });
 

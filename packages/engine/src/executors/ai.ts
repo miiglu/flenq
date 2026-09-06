@@ -38,6 +38,8 @@ export const MODEL_METRICS: Record<string, ModelMetrics> = {
   "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": { context: 80_000, maxOutput: 64_000 },
   "@cf/openai/gpt-oss-20b": { context: 128_000, maxOutput: 16_384 },
   "@cf/openai/gpt-oss-120b": { context: 128_000, maxOutput: 16_384 },
+  // Vision models (see `visionModelFor`). 8K window, 2K output ceiling.
+  "@cf/meta/llama-3.2-11b-vision-instruct": { context: 8_000, maxOutput: 2_048 },
   // Anthropic Claude (current lineup per platform.claude.com)
   "claude-haiku-4-5": { context: 200_000, maxOutput: 8_192 },
   "claude-haiku-4-5-20251001": { context: 200_000, maxOutput: 8_192 },
@@ -187,6 +189,77 @@ export function parseContextOverflow(
   };
 }
 
+/**
+ * A normalized image reference accepted by the AI layer (spec §2.3 vision).
+ * Either a base64 payload (raw or `data:`-URIs — the only form Workers AI
+ * accepts) or a fetchable URL (adapter downloads it to base64 when needed).
+ */
+export interface MediaRef {
+  /** Base64 image bytes (raw or `data:image/...;base64,...`). */
+  base64?: string;
+  mimeType?: string;
+  /** Remote http(s) URL to download when no `base64` is given. */
+  url?: string;
+}
+
+/** Models that natively accept image content (spec §2.3). */
+export const MODEL_VISION = new Set<string>(["@cf/meta/llama-3.2-11b-vision-instruct"]);
+
+/** Default vision model for Workers AI — the catalog's free Llama 3.2 11B vision. */
+export const DEFAULT_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+
+/**
+ * Resolve the model that should handle a multimodal request (spec §2.3).
+ * BYOK models (openai/claude/gemini) are multimodal as-is; a Workers AI
+ * `@cf/` text model is swapped to the vision model when images are present
+ * (the user keeps the text model for non-vision turns). Returns the original
+ * model when there are no images.
+ */
+export function visionModelFor(
+  model: string | undefined,
+  images: MediaRef[] | undefined,
+  override?: string,
+): string | undefined {
+  if (!model || !images || images.length === 0) return model;
+  const provider = model.split("/")[0];
+  if (provider === "openai" || provider === "claude" || provider === "gemini") return model;
+  // Explicit "no vision": never swap, and the caller also drops the images.
+  // Honest escape hatch for flows that want to ignore attachments.
+  if (override && /^(none|off|disabled)$/i.test(override.trim())) return model;
+  // Block-level override (e.g. a workers-ai vision model other than the default).
+  if (override && override.trim()) return override.trim();
+  return MODEL_VISION.has(model) ? model : DEFAULT_VISION_MODEL;
+}
+
+/** True when a `visionModel` value says "do not process images at all". */
+export function visionDisabled(visionModel?: string): boolean {
+  return !!visionModel && /^(none|off|disabled)$/i.test(visionModel.trim());
+}
+
+/** Normalize a block config `image`/`images` value into a `MediaRef[]`. */
+export function toMediaRefs(raw: unknown): MediaRef[] {
+  if (raw == null) return [];
+  if (typeof raw === "string") return [{ url: raw }];
+  if (Array.isArray(raw)) return raw.flatMap((entry) => toMediaRefs(entry));
+  if (typeof raw === "object") {
+    const o = raw as Record<string, unknown>;
+    if (typeof o.url === "string" || typeof o.base64 === "string") {
+      return [
+        {
+          ...(typeof o.url === "string" ? { url: o.url } : {}),
+          ...(typeof o.base64 === "string" ? { base64: o.base64 } : {}),
+          ...(typeof o.mimeType === "string" || typeof o.mime_type === "string"
+            ? { mimeType: (o.mimeType ?? o.mime_type) as string }
+            : {}),
+        },
+      ];
+    }
+  }
+  // Unknown entries are tolerated (config authoring errors surface at runtime
+  // inside the provider payload builder) but skipped rather than crashing.
+  return [];
+}
+
 /** The model-call egress boundary (spec §5.6). Wired to the AI worker later. */
 export interface AiAdapter {
   generate(params: {
@@ -196,6 +269,12 @@ export interface AiAdapter {
     temperature?: number;
     /** Output budget. Senders must set `max_tokens` from this (see `maxOutputTokensFor`). */
     maxOutputTokens?: number;
+    /** Images to attach to the prompt (spec §2.3 vision). Empty when text-only. */
+    images?: MediaRef[];
+    /** Block-level override for the image-handling model. Empty = automatic
+     *  (Workers AI text models swap to `DEFAULT_VISION_MODEL` when images are
+     *  present; "none"/"off"/"disabled" keeps the base model and drops images). */
+    visionModel?: string;
     signal?: AbortSignal;
   }): Promise<{ text: string; usage?: { inputTokens?: number; outputTokens?: number } }>;
   /**
@@ -212,6 +291,10 @@ export interface AiAdapter {
     temperature?: number;
     /** Output budget. Senders must set `max_tokens` from this (see `maxOutputTokensFor`). */
     maxOutputTokens?: number;
+    /** Images to attach to the prompt (spec §2.3 vision). Empty when text-only. */
+    images?: MediaRef[];
+    /** Block-level override for the image-handling model (see `generate`). */
+    visionModel?: string;
     signal?: AbortSignal;
   }): AsyncIterable<{
     delta?: string;
@@ -221,6 +304,14 @@ export interface AiAdapter {
     /** Terminal finish signal from the provider: "stop" (clean end) or "length" (output capped → reply truncated). */
     finish?: string;
   }>;
+  /** Optional: generate an image from a prompt (spec §4 image_gen). Absent on
+   *  adapters that only support text/multimodal understanding. */
+  generateImage?(params: {
+    model: string;
+    prompt: string;
+    negativePrompt?: string;
+    signal?: AbortSignal;
+  }): Promise<{ bytes: ArrayBuffer; contentType: string }>;
 }
 
 /**
@@ -236,6 +327,10 @@ export const aiExecutor = (adapter: AiAdapter | undefined): Executor => {
       const model = field<string>(config, "model", "");
       const prompt = field<string>(config, "prompt", "");
       const temperature = field<number>(config, "temperature", 0.7);
+      const visionModel = field<string>(config, "visionModel", "");
+      const images = visionDisabled(visionModel)
+        ? []
+        : toMediaRefs(field<unknown>(config, "image", undefined) ?? field<unknown>(config, "images", undefined));
 
       if (!adapter) {
         throw new Error(`AI adapter not configured — bind the AI resource (or gateway) before using the ${operation} operation`);
@@ -244,7 +339,7 @@ export const aiExecutor = (adapter: AiAdapter | undefined): Executor => {
         throw new Error(`AI block requires a model — pick one in the inspector (e.g. @cf/meta/llama-3.2-3b-instruct)`);
       }
       const out = await step(`ai:${operation}`, () =>
-        adapter.generate({ provider, model, prompt, temperature, signal: input.signal }),
+        adapter.generate({ provider, model, prompt, temperature, images, visionModel: visionModel || undefined, signal: input.signal }),
       );
       return { operation, provider, model, ...out };
     });

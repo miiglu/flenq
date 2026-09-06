@@ -13,7 +13,9 @@ export type {
 export { buildRegistry, type Adapters } from "./registry";
 export { conditionExecutor, delayExecutor } from "./executors/logic";
 export { httpExecutor } from "./executors/http";
-export { aiExecutor, type AiAdapter, MODEL_CONTEXT_WINDOWS, MODEL_MAX_OUTPUTS, MODEL_METRICS, type ModelMetrics, contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, maxOutputTokensFor, resolveMaxOutputTokens, modelMetricsFor, budgetMaxTokens, parseContextOverflow, type MaxTokensBudget, DEFAULT_MAX_OUTPUT_TOKENS } from "./executors/ai";
+export { aiExecutor, type AiAdapter, type MediaRef, MODEL_CONTEXT_WINDOWS, MODEL_MAX_OUTPUTS, MODEL_METRICS, type ModelMetrics, MODEL_VISION, DEFAULT_VISION_MODEL, visionModelFor, visionDisabled, toMediaRefs, contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, maxOutputTokensFor, resolveMaxOutputTokens, modelMetricsFor, budgetMaxTokens, parseContextOverflow, type MaxTokensBudget, DEFAULT_MAX_OUTPUT_TOKENS } from "./executors/ai";
+export { visionExecutor } from "./executors/vision";
+export { imageGenExecutor } from "./executors/image-gen";
 export { browserExecutor, type BrowserAdapter, type QuickActionKind } from "./executors/browser";
 export { dataExecutor, type DataAdapter } from "./executors/data";
 export { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";

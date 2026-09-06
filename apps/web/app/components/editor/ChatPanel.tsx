@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, InlineLoading, InlineNotification, Tile } from "@carbon/react";
-import { Send, Chat, Renew, Warning, Copy, Checkmark, Share } from "@carbon/icons-react";
+import { Send, Chat, Renew, Warning, Copy, Checkmark, Share, Document, Download, Attachment, Close, ErrorOutline } from "@carbon/icons-react";
 import { currentUser } from "~/lib/auth";
 import { FormattedText } from "./FormattedText";
 import { startHeartbeat } from "./heartbeat";
@@ -9,6 +9,10 @@ export type ChatMedia = {
   url: string;
   key?: string;
   contentType?: string;
+  kind?: "image" | "audio" | "video" | "voice" | "file";
+  name?: string;
+  size?: number;
+  durationMs?: number;
 };
 
 export type ChatMessage = {
@@ -18,6 +22,21 @@ export type ChatMessage = {
   at: string;
   error?: string;
   media?: ChatMedia[];
+};
+
+// An attachment being uploaded before it's attached to a send. Mirrors the
+// server MediaAttachment (packages/shared §1) once `status` is "done".
+export type PendingDraft = {
+  id: string;
+  name: string;
+  contentType: string;
+  size: number;
+  status: "uploading" | "done" | "error";
+  preview?: string;
+  url?: string;
+  key?: string;
+  kind?: ChatMedia["kind"];
+  error?: string;
 };
 
 export type ToolCard = {
@@ -72,6 +91,15 @@ function engineBase(): string {
   if (API_URL) return API_URL.replace("-api-", "-engine-").replace(/\/$/, "");
   return "";
 }
+// Engine media is stored under a relative `/media/{key}` proxy path; the engine
+// worker (which owns R2) serves it. Prefix relative refs with the engine host —
+// the page origin does not host /media — so uploaded + produced attachments render.
+function resolveMediaUrl(url: string): string {
+  if (!url || /^(https?:)?\/\//.test(url) || /^(data|blob):/i.test(url)) return url;
+  const base = engineBase();
+  if (!base) return url;
+  return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
+}
 function chatWsUrl(sessionId: string): string {
   // Prefer the engine host (owns the ChatSession DO) to avoid the broken multi-hop proxy.
   const engine = engineBase();
@@ -110,6 +138,14 @@ function humanize(name: string): string {
   };
   if (known[name]) return known[name];
   return name.replace(/[_-]+/g, " ").replace(/\S+/g, (w) => w.charAt(0).toUpperCase() + w.slice(1));
+}
+
+function kindFromType(contentType: string): ChatMedia["kind"] {
+  const ct = contentType.toLowerCase();
+  if (ct.startsWith("image/")) return "image";
+  if (ct.startsWith("audio/")) return "audio";
+  if (ct.startsWith("video/")) return "video";
+  return "file";
 }
 
 function ToolCardView({ card }: { card: ToolCard }) {
@@ -179,6 +215,74 @@ function ToolCardView({ card }: { card: ToolCard }) {
   );
 }
 
+// Live chain-of-thought as a compact card (mirrors the tool cards): spinner
+// while the model is thinking, green checkmark when the answer lands, and the
+// trace hidden behind a click — so reasoning never renders as loose text with a
+// cursor, it reads as a UI element like every other activity in the panel.
+function ReasoningCardView({ reasoning, active }: { reasoning: string; active: boolean }) {
+  const [open, setOpen] = useState(true);
+  useEffect(() => {
+    setOpen(active);
+  }, [active]);
+  return (
+    <div style={{ alignSelf: "flex-start", maxWidth: "92%", minWidth: 0, display: "flex", flexDirection: "column", gap: "0.25rem", width: "min(92%, 560px)" }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "0.5rem",
+          padding: "0.35rem 0.6rem",
+          borderRadius: 8,
+          background: "var(--cds-layer-02)",
+          border: "1px solid var(--cds-border-subtle-01)",
+          fontSize: "0.8rem",
+          cursor: "pointer",
+        }}
+        onClick={() => setOpen((v) => !v)}
+        title={open ? "Hide reasoning" : "Show reasoning"}
+      >
+        {active ? (
+          <InlineLoading status="active" />
+        ) : (
+          <Checkmark size={14} color="var(--cds-support-success)" style={{ flexShrink: 0 }} />
+        )}
+        <span style={{ fontWeight: 600, whiteSpace: "nowrap" }}>Reasoning</span>
+        <span
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            color: "var(--cds-text-secondary)",
+            fontSize: "0.75rem",
+          }}
+        >
+          {active ? "Thinking…" : "Done"}
+        </span>
+      </div>
+      {open && reasoning && (
+        <div
+          style={{
+            padding: "0.5rem 0.6rem",
+            borderRadius: 8,
+            background: "var(--cds-layer-01)",
+            border: "1px solid var(--cds-border-subtle-01)",
+            fontSize: "0.76rem",
+            lineHeight: 1.5,
+            color: "var(--cds-text-secondary)",
+            fontStyle: "italic",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+          }}
+        >
+          {reasoning}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Resolve the bubble role from a history/broadcast entry. History items carry an
 // explicit `role`; older broadcasts lack it and fall back to `sender`.
 function roleOf(m: { role?: string; sender?: string }): "user" | "assistant" {
@@ -195,10 +299,15 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<PendingDraft[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileCache = useRef<Map<string, File>>(new Map());
   const [connected, setConnected] = useState(false);
   const [thinking, setThinking] = useState<string | null>(null);
   const [live, setLive] = useState<{ id: string; text: string } | null>(null);
   const [reasoning, setReasoning] = useState("");
+  const [reasoningComplete, setReasoningComplete] = useState(false);
   const [tools, setTools] = useState<ToolCard[]>([]);
   const [handoff, setHandoff] = useState<HandoffState | null>(null);
   const [reconnectKey, setReconnectKey] = useState(0);
@@ -339,7 +448,10 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
           // pinned above the current answer bubble.
           if (t === "reasoning") {
             const delta = String((data as { delta?: unknown }).delta ?? "");
-            if (delta) setReasoning((prev) => prev + delta);
+            if (delta) {
+              setReasoningComplete(false);
+              setReasoning((prev) => prev + delta);
+            }
             return;
           }
           // Live streaming answer deltas: append to the in-progress assistant bubble.
@@ -370,6 +482,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
             });
             setLive(null);
             setThinking(null);
+            setReasoningComplete(true);
           }
         } catch {
           // ignore malformed
@@ -390,12 +503,116 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     };
   }, [sessionId, hasWebChat, reconnectKey]);
 
+  const uploadMedia = useCallback(
+    async (draft: PendingDraft) => {
+      const file = fileCache.current.get(draft.id);
+      if (!file || !sessionId) {
+        setDrafts((prev) => prev.map((d) => (d.id === draft.id ? { ...d, status: "error", error: "Missing session" } : d)));
+        return;
+      }
+      const base = chatBase();
+      const url = base ? `${base}/media/upload?session=${encodeURIComponent(sessionId)}` : `/media/upload?session=${encodeURIComponent(sessionId)}`;
+      const form = new FormData();
+      form.append("file", file, draft.name);
+      form.append("session", sessionId);
+      if (draft.kind) form.append("kind", draft.kind);
+      const user = (() => {
+        try {
+          return currentUser();
+        } catch {
+          return null;
+        }
+      })();
+      const headers: Record<string, string> = {};
+      if (user) {
+        headers["x-user-id"] = user.id;
+        headers["x-user-role"] = user.role;
+      }
+      try {
+        const res = await fetch(url, { method: "POST", headers, body: form });
+        const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!res.ok) {
+          const msg = typeof payload?.error === "string" ? payload.error : `Upload failed ${res.status}`;
+          throw new Error(msg);
+        }
+        if (typeof payload?.url !== "string") throw new Error("Upload returned no url");
+        setDrafts((prev) =>
+          prev.map((d) =>
+            d.id === draft.id
+              ? {
+                  ...d,
+                  status: "done",
+                  url: payload.url as string,
+                  key: typeof payload?.key === "string" ? (payload.key as string) : d.key,
+                  kind: (payload?.kind as ChatMedia["kind"]) ?? d.kind,
+                }
+              : d,
+          ),
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setDrafts((prev) => prev.map((d) => (d.id === draft.id ? { ...d, status: "error", error: msg } : d)));
+      }
+    },
+    [sessionId],
+  );
+
+  const addFiles = useCallback(
+    (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (!list.length || !sessionId) return;
+      const seen = new Set(drafts.map((d) => `${d.name}\u0000${d.size}\u0000${d.contentType}`));
+      const added: PendingDraft[] = [];
+      for (const f of list) {
+        if (!f.size) continue;
+        const sig = `${f.name}\u0000${f.size}\u0000${f.type}`;
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        const id = `d-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        fileCache.current.set(id, f);
+        const kind = kindFromType(f.type || "application/octet-stream");
+        added.push({
+          id,
+          name: f.name,
+          contentType: f.type || "application/octet-stream",
+          size: f.size,
+          status: "uploading",
+          kind,
+          preview: kind === "image" ? URL.createObjectURL(f) : undefined,
+        });
+      }
+      if (!added.length) return;
+      setDrafts((prev) => [...prev, ...added]);
+      for (const d of added) void uploadMedia(d);
+    },
+    [drafts, sessionId, uploadMedia],
+  );
+
+  const removeDraft = useCallback((id: string) => {
+    setDrafts((prev) => {
+      const gone = prev.find((d) => d.id === id);
+      if (gone?.preview) URL.revokeObjectURL(gone.preview);
+      return prev.filter((d) => d.id !== id);
+    });
+  }, []);
+
   const send = useCallback(async () => {
     const text = input.trim();
-    if (!text || !sessionId) return;
+    const ready = drafts
+      .filter((d) => d.status === "done" && d.url)
+      .map((d) => ({
+        url: d.url as string,
+        key: d.key,
+        contentType: d.contentType,
+        size: d.size,
+        name: d.name,
+        kind: d.kind,
+      }));
+    if ((!text && !ready.length) || drafts.some((d) => d.status === "uploading") || !sessionId) return;
     setSending(true);
     setSendError(null);
     setReasoning("");
+    setReasoningComplete(false);
     setTools([]);
     setHandoff(null);
     const optimistic: ChatMessage = {
@@ -403,16 +620,21 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
       role: "user",
       text,
       at: new Date().toISOString(),
+      media: ready.length ? ready : undefined,
     };
     setMessages((prev) => [...prev, optimistic]);
     setInput("");
+    setDrafts((prev) => {
+      for (const d of prev) if (d.preview) URL.revokeObjectURL(d.preview);
+      return [];
+    });
 
     // eslint-disable-next-line no-console
-    console.log("[ChatPanel] send try", { sessionId, text: text.slice(0, 80), wsOpen: wsRef.current?.readyState === WebSocket.OPEN });
+    console.log("[ChatPanel] send try", { sessionId, text: text.slice(0, 80), media: ready.length, wsOpen: wsRef.current?.readyState === WebSocket.OPEN });
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
-        ws.send(JSON.stringify({ text }));
+        ws.send(JSON.stringify({ text, media: ready.length ? ready : undefined }));
         setSending(false);
         return;
       } catch (e) {
@@ -441,7 +663,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
       const res = await fetch(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({ text, sessionId, channel: "web-chat" }),
+        body: JSON.stringify({ text, media: ready.length ? ready : undefined, sessionId, channel: "web-chat" }),
       });
       if (!res.ok) {
         const t = await res.text().catch(() => "");
@@ -454,7 +676,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
     } finally {
       setSending(false);
     }
-  }, [input, sessionId]);
+  }, [input, drafts, sessionId]);
 
   const sendHandoffDecision = (action: "approve" | "deny") => {
     const ws = wsRef.current;
@@ -515,6 +737,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
   }
 
   const reasoningVisible = reasoning.length > 0;
+  const canSend = !sending && !drafts.some((d) => d.status === "uploading") && (input.trim().length > 0 || drafts.some((d) => d.status === "done" && !!d.url));
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "var(--cds-layer-01)", overflow: "hidden" }}>
@@ -584,12 +807,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
               <MessageBubble key={m.id} message={m} />
             ))}
             {reasoningVisible && (
-              <div
-                key="reasoning"
-                style={{ alignSelf: "flex-start", maxWidth: "92%", fontSize: "0.82rem", color: "var(--cds-text-helper)", lineHeight: 1.4, whiteSpace: "pre-wrap", opacity: 0.85, fontStyle: "italic" }}
-              >
-                {reasoning}
-              </div>
+              <ReasoningCardView reasoning={reasoning} active={reasoningVisible && !reasoningComplete} />
             )}
             {tools.map((t) => (
               <ToolCardView key={t.id} card={t} />
@@ -664,86 +882,189 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
       <div
         style={{
           display: "flex",
-          alignItems: "center",
-          gap: "0.5rem",
-          padding: "0.6rem 0.75rem",
+          flexDirection: "column",
+          gap: "0.35rem",
+          padding: "0.6rem 0.75rem 0",
           borderTop: "1px solid var(--cds-border-subtle-01)",
           background: "var(--cds-layer-01)",
           flexShrink: 0,
         }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!dragging) setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          void addFiles(e.dataTransfer.files);
+        }}
       >
+        {/* Pending attachments — upload state + remove, cleared on send. */}
+        {drafts.length > 0 && (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", maxHeight: 96, overflowY: "auto" }}>
+            {drafts.map((d) => (
+              <div
+                key={d.id}
+                title={d.status === "error" ? d.error : d.name}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "0.4rem",
+                  maxWidth: 220,
+                  padding: "0.25rem 0.4rem",
+                  borderRadius: 8,
+                  border: "1px solid var(--cds-border-subtle-01)",
+                  background: "var(--cds-field-01)",
+                  fontSize: "0.72rem",
+                }}
+              >
+                {d.preview ? (
+                  <img src={d.preview} alt="" style={{ width: 28, height: 28, borderRadius: 5, objectFit: "cover", flexShrink: 0 }} />
+                ) : (
+                  <Document size={16} style={{ flexShrink: 0 }} color="var(--cds-text-secondary)" />
+                )}
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--cds-text-primary)" }}>
+                  {d.name}
+                </span>
+                <span style={{ flexShrink: 0 }}>
+                  {d.status === "uploading" && <InlineLoading description="" status="active" />}
+                  {d.status === "error" && <ErrorOutline size={14} color="var(--cds-text-error)" />}
+                  {d.status === "done" && <Checkmark size={14} color="var(--cds-support-success)" />}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${d.name}`}
+                  title="Remove"
+                  onClick={() => removeDraft(d.id)}
+                  style={{ display: "inline-flex", flexShrink: 0, background: "transparent", border: "none", cursor: "pointer", color: "var(--cds-text-secondary)", padding: 2 }}
+                >
+                  <Close size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <div
           style={{
-            flex: 1,
-            minWidth: 0,
             display: "flex",
             alignItems: "center",
-            borderRadius: 999,
-            border: `1px solid ${input.trim() ? "var(--cds-border-interactive)" : "var(--cds-border-subtle-01)"}`,
-            background: "var(--cds-field-01)",
-            padding: "0.15rem 0.35rem 0.15rem 0.9rem",
-            transition: "border-color 0.15s ease",
+            gap: "0.5rem",
+            flexShrink: 0,
           }}
         >
-          <input
-            id="chat-composer"
-            type="text"
-            value={input}
-            onChange={(e) => setInput((e.target as HTMLInputElement).value)}
-            onKeyDown={onKeyDown}
-            disabled={sending}
-            placeholder={connected ? "Message…" : "Reconnecting… Message will send via HTTP"}
+          <div
             style={{
               flex: 1,
-              border: "none",
-              outline: "none",
-              background: "transparent",
-              color: "var(--cds-text-primary)",
-              fontSize: "0.875rem",
-              padding: "0.5rem 0",
-              boxSizing: "border-box",
               minWidth: 0,
-            }}
-          />
-          {/* Circular send button — appears once there is text to send */}
-          <span
-            style={{
-              display: "inline-flex",
-              width: 34,
-              height: 34,
-              flexShrink: 0,
-              borderRadius: "50%",
+              display: "flex",
               alignItems: "center",
-              justifyContent: "center",
-              background: input.trim() ? "#0f62fe" : "var(--cds-layer-02)",
-              color: input.trim() ? "var(--cds-text-on-color)" : "var(--cds-text-disabled)",
-              cursor: input.trim() && !sending ? "pointer" : "default",
-              border: "none",
-              opacity: input.trim() ? 1 : 0,
-              transform: input.trim() ? "scale(1)" : "scale(0.6)",
-              transition: "opacity 0.18s ease, transform 0.18s ease, background 0.15s ease",
-              boxShadow: input.trim() ? "0 1px 4px rgba(0,0,0,0.25)" : "none",
-            }}
-            role="button"
-            tabIndex={input.trim() ? 0 : -1}
-            aria-label="Send"
-            title="Send"
-            onClick={() => {
-              if (input.trim() && !sending) void send();
-            }}
-            onKeyDown={(e) => {
-              if ((e.key === "Enter" || e.key === " ") && input.trim() && !sending) {
-                e.preventDefault();
-                void send();
-              }
+              borderRadius: 999,
+              border: `1px solid ${canSend ? "var(--cds-border-interactive)" : dragging ? "var(--cds-border-interactive)" : "var(--cds-border-subtle-01)"}`,
+              background: "var(--cds-field-01)",
+              padding: "0.15rem 0.35rem 0.15rem 0.15rem",
+              transition: "border-color 0.15s ease",
             }}
           >
-            <Send size={16} style={{ pointerEvents: "none" }} />
-          </span>
+            <button
+              type="button"
+              aria-label="Attach a file"
+              title="Attach a file (or paste / drop)"
+              disabled={sending}
+              onClick={() => fileInputRef.current?.click()}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 34,
+                height: 34,
+                flexShrink: 0,
+                borderRadius: "50%",
+                border: "none",
+                background: "transparent",
+                color: "var(--cds-text-secondary)",
+                cursor: "pointer",
+              }}
+            >
+              <Attachment size={18} />
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                void addFiles(e.target.files ?? []);
+                e.target.value = "";
+              }}
+            />
+            <input
+              id="chat-composer"
+              type="text"
+              value={input}
+              onChange={(e) => setInput((e.target as HTMLInputElement).value)}
+              onKeyDown={onKeyDown}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files ?? []);
+                if (files.length) {
+                  e.preventDefault();
+                  void addFiles(files);
+                }
+              }}
+              disabled={sending || drafts.some((d) => d.status === "uploading")}
+              placeholder={connected ? (drafts.some((d) => d.status === "uploading") ? "Uploading…" : "Message…") : "Reconnecting… Message will send via HTTP"}
+              style={{
+                flex: 1,
+                border: "none",
+                outline: "none",
+                background: "transparent",
+                color: "var(--cds-text-primary)",
+                fontSize: "0.875rem",
+                padding: "0.5rem 0",
+                boxSizing: "border-box",
+                minWidth: 0,
+              }}
+            />
+            {/* Circular send button — appears once there is something to send */}
+            <span
+              style={{
+                display: "inline-flex",
+                width: 34,
+                height: 34,
+                flexShrink: 0,
+                borderRadius: "50%",
+                alignItems: "center",
+                justifyContent: "center",
+                background: canSend ? "#0f62fe" : "var(--cds-layer-02)",
+                color: canSend ? "var(--cds-text-on-color)" : "var(--cds-text-disabled)",
+                cursor: canSend ? "pointer" : "default",
+                border: "none",
+                opacity: canSend ? 1 : 0,
+                transform: canSend ? "scale(1)" : "scale(0.6)",
+                transition: "opacity 0.18s ease, transform 0.18s ease, background 0.15s ease",
+                boxShadow: canSend ? "0 1px 4px rgba(0,0,0,0.25)" : "none",
+              }}
+              role="button"
+              tabIndex={canSend ? 0 : -1}
+              aria-label="Send"
+              title="Send"
+              onClick={() => {
+                if (canSend) void send();
+              }}
+              onKeyDown={(e) => {
+                if ((e.key === "Enter" || e.key === " ") && canSend) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            >
+              <Send size={16} style={{ pointerEvents: "none" }} />
+            </span>
+          </div>
         </div>
-      </div>
-      <div style={{ fontSize: "0.68rem", color: "var(--cds-text-helper)", padding: "0 0.75rem 0.5rem" }}>
-        {connected ? "Live" : "Reconnecting"} · Session {sessionId.slice(0, 8)} · Enter to send
+        <div style={{ fontSize: "0.68rem", color: "var(--cds-text-helper)", padding: "0 0 0.5rem" }}>
+          {connected ? "Live" : "Reconnecting"} · Session {sessionId.slice(0, 8)} · Enter to send · attach / paste / drop files
+        </div>
       </div>
     </div>
   );
@@ -790,19 +1111,23 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         alignItems: isUser ? "flex-end" : "flex-start",
       }}
     >
-      {/* Media attachments render as cards (structured results). */}
-      {hasMedia && (
-        <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", width: "100%", marginBottom: "0.25rem" }}>
-          {message.media!.map((m, i) => (
-            <MediaCard key={`${m.url}-${i}`} media={m} />
-          ))}
-        </div>
-      )}
-      {message.text && (
-        <div
-          style={
-            isUser
-              ? {
+      {/* Media + text render in ONE bubble. Order follows how each side composes:
+          assistant replies put produced media AFTER the answer (tools return
+          material trailing the explanation); user uploads show the photo first
+          then the caption. No hardcoded position — direction-aware only. */}
+      {isUser ? (
+        <>
+          {hasMedia && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", width: "100%", marginBottom: "0.25rem" }}>
+              {message.media!.map((m, i) => (
+                <MediaCard key={`${m.url}-${i}`} media={m} />
+              ))}
+            </div>
+          )}
+          {message.text && (
+            <div
+              style={
+                {
                   background: "#0f62fe",
                   color: "var(--cds-text-on-color)",
                   borderRadius: 12,
@@ -812,18 +1137,35 @@ function MessageBubble({ message }: { message: ChatMessage }) {
                   wordBreak: "break-word",
                   whiteSpace: "pre-wrap",
                 }
-              : // Assistant blends into the chat background — no card treatment.
-                {
-                  color: "var(--cds-text-primary)",
-                  fontSize: "0.875rem",
-                  lineHeight: 1.5,
-                  wordBreak: "break-word",
-                  whiteSpace: "pre-wrap",
-                }
-          }
-        >
-          {isUser ? message.text : <FormattedText text={message.text} />}
-        </div>
+              }
+            >
+              {message.text}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          {message.text && (
+            <div
+              style={{
+                color: "var(--cds-text-primary)",
+                fontSize: "0.875rem",
+                lineHeight: 1.5,
+                wordBreak: "break-word",
+                whiteSpace: "pre-wrap",
+              }}
+            >
+              <FormattedText text={message.text} />
+            </div>
+          )}
+          {hasMedia && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", width: "100%", marginTop: "0.35rem" }}>
+              {message.media!.map((m, i) => (
+                <MediaCard key={`${m.url}-${i}`} media={m} />
+              ))}
+            </div>
+          )}
+        </>
       )}
       <div style={{ display: "flex", gap: "0.35rem", alignItems: "center", marginTop: "0.15rem", opacity: 0.6 }}>
         <span style={{ fontSize: "0.68rem" }}>{formatTime(message.at)}</span>
@@ -877,20 +1219,41 @@ const actionBtnStyle: React.CSSProperties = {
   transition: "background 0.15s ease, color 0.15s ease",
 };
 
+function formatSize(bytes?: number): string {
+  if (bytes === undefined || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function MediaCard({ media }: { media: ChatMedia }) {
-  const isImage = media.contentType?.startsWith("image/") ?? /\.(png|jpe?g|gif|webp|svg)$/i.test(media.url);
+  const src = resolveMediaUrl(media.url);
+  const isImage = media.kind === "image" || (media.contentType?.startsWith("image/") ?? /\.(png|jpe?g|gif|webp|svg)$/i.test(src));
   if (isImage) {
     return (
-      <div style={{ maxWidth: 240, borderRadius: 10, overflow: "hidden", border: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)" }}>
-        <img src={media.url} alt="attachment" style={{ display: "block", width: "100%", maxHeight: 240, objectFit: "cover" }} />
-      </div>
+      <a
+        href={src}
+        target="_blank"
+        rel="noreferrer"
+        title="Open image"
+        style={{ maxWidth: 240, borderRadius: 10, overflow: "hidden", border: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)", display: "block", textDecoration: "none" }}
+      >
+        <img src={src} alt={media.name ?? "attachment"} loading="lazy" style={{ display: "block", width: "100%", maxHeight: 240, objectFit: "cover" }} />
+      </a>
     );
   }
+  const label = media.name ?? media.key ?? media.url;
+  const size = formatSize(media.size);
   return (
-    <div style={{ maxWidth: 240, display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.4rem 0.6rem", borderRadius: 8, border: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)" }}>
-      <span style={{ fontSize: "0.75rem", color: "var(--cds-text-primary)", wordBreak: "break-all" }}>
-        {media.key ?? media.url}
+    <div style={{ maxWidth: 260, display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.45rem 0.6rem", borderRadius: 8, border: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-01)" }}>
+      <Document size={16} style={{ flexShrink: 0 }} color="var(--cds-text-secondary)" />
+      <span style={{ flex: 1, minWidth: 0, fontSize: "0.75rem", color: "var(--cds-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={src}>
+        {label}
       </span>
+      {size && <span style={{ flexShrink: 0, fontSize: "0.68rem", color: "var(--cds-text-secondary)" }}>{size}</span>}
+      <a href={src} download={media.name} title="Download" style={{ display: "inline-flex", flexShrink: 0 }}>
+        <Download size={14} color="var(--cds-text-secondary)" />
+      </a>
     </div>
   );
 }

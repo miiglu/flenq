@@ -11,6 +11,7 @@ export * from "./conditions/switch";
 
 // Conversation Message model (Langflow baseline §C2)
 export * from "./message/message";
+export * from "./message/media";
 
 // Flow graph + binding resolution
 export * from "./flow/graph";

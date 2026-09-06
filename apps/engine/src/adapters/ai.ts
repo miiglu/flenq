@@ -7,10 +7,10 @@
  * `estimateTokens`) lives in the shared @flenq/engine library so the agent
  * executor and callers share one source of truth — re-exported here.
  */
-import type { AiAdapter } from "@flenq/engine";
-import { maxOutputTokensFor, budgetMaxTokens, parseContextOverflow } from "@flenq/engine";
+import type { AiAdapter, MediaRef } from "@flenq/engine";
+import { maxOutputTokensFor, budgetMaxTokens, parseContextOverflow, visionModelFor } from "@flenq/engine";
 
-export { MODEL_CONTEXT_WINDOWS, contextWindowFor, estimateTokens, maxOutputTokensFor, resolveMaxOutputTokens, budgetMaxTokens, parseContextOverflow } from "@flenq/engine";
+export { MODEL_CONTEXT_WINDOWS, contextWindowFor, estimateTokens, maxOutputTokensFor, resolveMaxOutputTokens, budgetMaxTokens, parseContextOverflow, visionModelFor, type MediaRef, MODEL_VISION, DEFAULT_VISION_MODEL } from "@flenq/engine";
 
 const CHAT_MODELS = new Set([
   "@cf/meta/llama-3.2-3b-instruct",
@@ -24,11 +24,11 @@ const CHAT_MODELS = new Set([
   "@cf/openai/gpt-oss-120b",
 ]);
 
-async function callOpenAI(model: string, prompt: string, temperature: number | undefined, apiKey: string, maxTokens: number, signal?: AbortSignal) {
+async function callOpenAI(model: string, prompt: string, temperature: number | undefined, apiKey: string, maxTokens: number, signal?: AbortSignal, images?: MediaRef[], mediaResolver?: MediaResolver) {
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model: model.replace(/^openai\//, ""), messages: [{ role: "user", content: prompt }], temperature: temperature ?? 0.7, max_completion_tokens: maxTokens }),
+    body: JSON.stringify({ model: model.replace(/^openai\//, ""), messages: [{ role: "user", content: await openAiUserContent(prompt, images, mediaResolver) }], temperature: temperature ?? 0.7, max_completion_tokens: maxTokens }),
     signal,
   });
   if (!res.ok) throw new Error(`OpenAI ${res.status}: ${await res.text()}`);
@@ -36,11 +36,11 @@ async function callOpenAI(model: string, prompt: string, temperature: number | u
   return { text: data.choices[0]?.message?.content ?? "", usage: data.usage as never };
 }
 
-async function callClaude(model: string, prompt: string, temperature: number | undefined, apiKey: string, maxTokens: number, signal?: AbortSignal) {
+async function callClaude(model: string, prompt: string, temperature: number | undefined, apiKey: string, maxTokens: number, signal?: AbortSignal, images?: MediaRef[], mediaResolver?: MediaResolver) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: model.replace(/^claude\//, ""), max_tokens: maxTokens, messages: [{ role: "user", content: prompt }], temperature: temperature ?? 0.7 }),
+    body: JSON.stringify({ model: model.replace(/^claude\//, ""), max_tokens: maxTokens, messages: [{ role: "user", content: await claudeUserContent(prompt, images, mediaResolver) }], temperature: temperature ?? 0.7 }),
     signal,
   });
   if (!res.ok) throw new Error(`Claude ${res.status}: ${await res.text()}`);
@@ -48,12 +48,12 @@ async function callClaude(model: string, prompt: string, temperature: number | u
   return { text: data.content[0]?.text ?? "", usage: data.usage as never };
 }
 
-async function callGemini(model: string, prompt: string, temperature: number | undefined, apiKey: string, maxTokens: number, signal?: AbortSignal) {
+async function callGemini(model: string, prompt: string, temperature: number | undefined, apiKey: string, maxTokens: number, signal?: AbortSignal, images?: MediaRef[], mediaResolver?: MediaResolver) {
   const key = model.replace(/^gemini\//, "");
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${key}:generateContent?key=${apiKey}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: temperature ?? 0.7, maxOutputTokens: maxTokens } }),
+    body: JSON.stringify({ contents: [await geminiContents(prompt, images, mediaResolver)], generationConfig: { temperature: temperature ?? 0.7, maxOutputTokens: maxTokens } }),
     signal,
   });
   if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
@@ -61,25 +61,149 @@ async function callGemini(model: string, prompt: string, temperature: number | u
   return { text: data.candidates[0]?.content?.parts[0]?.text ?? "", usage: data.usageMetadata as never };
 }
 
+// ---- Vision (spec §2.3) ------------------------------------------------------
+
+/** Strip a `data:...;base64,` prefix, leaving raw base64 bytes. */
+function stripDataPrefix(b64: string): string {
+  if (b64.startsWith("data:")) {
+    const comma = b64.indexOf(",");
+    if (comma >= 0) return b64.slice(comma + 1);
+  }
+  return b64;
+}
+
+/** Pull the mime type out of a `data:image/png;base64,...` URI, if any. */
+function mimeFromDataUri(uri: string): string | undefined {
+  if (!uri.startsWith("data:")) return undefined;
+  const semi = uri.indexOf(";");
+  return semi > 5 ? uri.slice(5, semi) : undefined;
+}
+
+/** Resolve a `MediaRef` to raw base64 + mime (downloads when only a URL is given). */
+async function toBase64(ref: MediaRef, mediaResolver?: MediaResolver): Promise<{ b64: string; mime: string }> {
+  if (ref.base64) {
+    return { b64: stripDataPrefix(ref.base64), mime: ref.mimeType ?? mimeFromDataUri(ref.base64) ?? "image/png" };
+  }
+  if (ref.url && !ref.url.startsWith("data:")) {
+    // Engine-owned media (`/media/{key}`) can't be refetched from inside a
+    // Workflow run by URL — resolve it from R2 first when a resolver is wired.
+    if (mediaResolver) {
+      const resolved = await mediaResolver(ref.url);
+      if (resolved) return resolved;
+    }
+    const res = await fetch(ref.url, { redirect: "follow" });
+    if (!res.ok) throw new Error(`Unable to load image for vision: ${ref.url} (${res.status})`);
+    const buffer = await res.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    const b64 = btoa(binary);
+    return { b64, mime: ref.mimeType ?? res.headers.get("content-type") ?? "image/png" };
+  }
+  throw new Error("Image reference for vision needs base64 data or a fetchable URL");
+}
+
+/** Resolves an engine `/media/{key}` URL to bytes straight from R2 (no HTTP round-trip). */
+export type MediaResolver = (url: string) => Promise<{ b64: string; mime: string } | null>;
+
+export function r2MediaResolver(bucket: R2Bucket): MediaResolver {
+  return async (url) => {
+    const mark = "/media/";
+    const idx = url.indexOf(mark);
+    if (idx < 0) return null;
+    try {
+      const key = decodeURIComponent(url.slice(idx + mark.length));
+      if (!key.startsWith("media/")) return null;
+      const object = await bucket.get(key);
+      if (!object) return null;
+      const buffer = await object.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      return { b64: btoa(binary), mime: object.httpMetadata?.contentType ?? "image/png" };
+    } catch {
+      return null;
+    }
+  };
+}
+
+/** OpenAI content blocks: image_url entries then a trailing text block. */
+async function openAiUserContent(prompt: string, images?: MediaRef[], mediaResolver?: MediaResolver): Promise<unknown> {
+  if (!images || images.length === 0) return prompt;
+  const blocks: unknown[] = [];
+  for (const ref of images) {
+    const { b64, mime } = await toBase64(ref, mediaResolver);
+    blocks.push({ type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } });
+  }
+  blocks.push({ type: "text", text: prompt });
+  return blocks;
+}
+
+/** Claude content: image source blocks (base64) then a trailing text block. */
+async function claudeUserContent(prompt: string, images?: MediaRef[], mediaResolver?: MediaResolver): Promise<unknown> {
+  if (!images || images.length === 0) return prompt;
+  const blocks: unknown[] = [];
+  for (const ref of images) {
+    const { b64, mime } = await toBase64(ref, mediaResolver);
+    blocks.push({ type: "image", source: { type: "base64", media_type: mime, data: b64 } });
+  }
+  blocks.push({ type: "text", text: prompt });
+  return blocks;
+}
+
+/** Gemini parts: inline_data entries then a trailing text part. */
+async function geminiParts(prompt: string, images?: MediaRef[], mediaResolver?: MediaResolver): Promise<unknown[]> {
+  const parts: unknown[] = [];
+  if (images) {
+    for (const ref of images) {
+      const { b64, mime } = await toBase64(ref, mediaResolver);
+      parts.push({ inline_data: { mime_type: mime, data: b64 } });
+    }
+  }
+  parts.push({ text: prompt });
+  return parts;
+}
+
+async function geminiContents(prompt: string, images?: MediaRef[], mediaResolver?: MediaResolver): Promise<unknown> {
+  return { parts: await geminiParts(prompt, images, mediaResolver) };
+}
+
+/** Workers AI content for chat-form models: image_url blocks then a text block. */
+async function workersAiUserContent(prompt: string, images?: MediaRef[], mediaResolver?: MediaResolver): Promise<unknown> {
+  if (!images || images.length === 0) return prompt;
+  const blocks: unknown[] = [];
+  for (const ref of images) {
+    const { b64, mime } = await toBase64(ref, mediaResolver);
+    blocks.push({ type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } });
+  }
+  blocks.push({ type: "text", text: prompt });
+  return blocks;
+}
+
 export function workersAiAdapter(
   ai: Ai,
   gatewayId?: string,
-  options: { cacheTtl?: number; skipCache?: boolean } = {},
+  options: { cacheTtl?: number; skipCache?: boolean; mediaResolver?: MediaResolver } = {},
 ): AiAdapter {
   return {
-    async generate({ model, prompt, temperature, maxOutputTokens, signal }) {
+    async generate({ model, prompt, temperature, maxOutputTokens, images, visionModel, signal }) {
       if (!model) throw new Error("AI block requires a model");
       // BYOK: if model is not a Workers AI @cf/ model, treat provider prefix as external
       const provider = model.split("/")[0];
       if (provider === "openai" || provider === "claude" || provider === "gemini" || provider === "replicate") {
         throw new Error(`BYOK provider '${provider}' requires an API key — add it in Settings -> Secrets as ${provider.toUpperCase()}_API_KEY and select the model via the BYOK provider dropdown`);
       }
-      return runWithBudget(model, prompt, maxOutputTokens, (budget) => {
-        const isChat = CHAT_MODELS.has(model) || model.includes("llama") || model.includes("gpt-oss") || model.includes("gemma") || model.includes("mistral-small") || model.includes("qwen3");
+      // Vision: swap a text `@cf/` model to the vision model when images are attached.
+      // A block-level `visionModel` override (or "none") wins over the default swap.
+      const effModel = visionModelFor(model, images, visionModel) ?? model;
+      return runWithBudget(effModel, prompt, maxOutputTokens, async (budget) => {
+        const isChat = CHAT_MODELS.has(effModel) || effModel.includes("llama") || effModel.includes("gpt-oss") || effModel.includes("gemma") || effModel.includes("mistral-small") || effModel.includes("qwen3");
         const payload: Record<string, unknown> = isChat
-          ? { messages: [{ role: "user", content: prompt }], temperature: temperature ?? 0.7, max_tokens: budget.maxTokens }
+          ? { messages: [{ role: "user", content: await workersAiUserContent(prompt, images, options.mediaResolver) }], temperature: temperature ?? 0.7, max_tokens: budget.maxTokens }
           : { prompt, temperature: temperature ?? 0.7, max_tokens: budget.maxTokens };
-        return ai.run(model as string, payload as never, {
+        return ai.run(effModel as string, payload as never, {
           ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
           ...(signal ? { signal } : {}),
         }).then((result) => {
@@ -95,18 +219,43 @@ export function workersAiAdapter(
         });
       });
     },
-    async *generateStream({ model, prompt, temperature, maxOutputTokens, signal }) {
+    async generateImage({ model, prompt, negativePrompt, signal }) {
+      const provider = model.split("/")[0];
+      if (provider === "openai" || provider === "claude" || provider === "gemini" || provider === "replicate") {
+        throw new Error(`Image generation only supported on Platform (Workers AI) — provider '${provider}' needs its image API, not this binding`);
+      }
+      const result = (await ai.run(model, {
+        prompt,
+        ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+      } as never, {
+        ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
+        ...(signal ? { signal } : {}),
+      })) as unknown;
+      if (result instanceof ArrayBuffer) return { bytes: result, contentType: "image/png" };
+      if (result instanceof Uint8Array) return { bytes: result.buffer as ArrayBuffer, contentType: "image/png" };
+      // Some image models return an OpenAI-shaped reading object; salvage what
+      // we can before giving up so a bad cast fails loudly instead of silently.
+      const maybe = result as { image_base64?: string; image?: string };
+      if (typeof maybe.image_base64 === "string") {
+        const bin = atob(maybe.image_base64);
+        const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+        return { bytes: bytes.buffer as ArrayBuffer, contentType: "image/png" };
+      }
+      throw new Error(`Image generator '${model}' returned an unexpected response format`);
+    },
+    async *generateStream({ model, prompt, temperature, maxOutputTokens, images, visionModel, signal }) {
       if (!model) throw new Error("AI block requires a model");
       const provider = model.split("/")[0];
       if (provider === "openai" || provider === "claude" || provider === "gemini" || provider === "replicate") {
         throw new Error(`Streaming unsupported for BYOK provider '${provider}' — use a Workers AI @cf/ model for streaming`);
       }
-      const stream = await runWithBudget(model, prompt, maxOutputTokens, (budget) => {
-        const isChat = CHAT_MODELS.has(model) || model.includes("llama") || model.includes("gpt-oss") || model.includes("gemma") || model.includes("mistral-small") || model.includes("qwen3");
+      const effModel = visionModelFor(model, images, visionModel) ?? model;
+      const stream = await runWithBudget(effModel, prompt, maxOutputTokens, async (budget) => {
+        const isChat = CHAT_MODELS.has(effModel) || effModel.includes("llama") || effModel.includes("gpt-oss") || effModel.includes("gemma") || effModel.includes("mistral-small") || effModel.includes("qwen3");
         const payload: Record<string, unknown> = isChat
-          ? { messages: [{ role: "user", content: prompt }], temperature: temperature ?? 0.7, stream: true, max_tokens: budget.maxTokens }
+          ? { messages: [{ role: "user", content: await workersAiUserContent(prompt, images, options.mediaResolver) }], temperature: temperature ?? 0.7, stream: true, max_tokens: budget.maxTokens }
           : { prompt, temperature: temperature ?? 0.7, stream: true, max_tokens: budget.maxTokens };
-        return ai.run(model as string, payload as never, {
+        return ai.run(effModel as string, payload as never, {
           ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
           ...(signal ? { signal } : {}),
         });
@@ -175,27 +324,28 @@ async function runWithBudget<T>(
   }
 }
 
-export function byokAdapter(apiKey: string): AiAdapter {
+export function byokAdapter(apiKey: string, options: { mediaResolver?: MediaResolver } = {}): AiAdapter {
+  const mediaResolver = options.mediaResolver;
   return {
-    async generate({ model, prompt, temperature, maxOutputTokens, signal }) {
+    async generate({ model, prompt, temperature, maxOutputTokens, images, signal }) {
       if (!model) throw new Error("BYOK requires a model");
       const provider = model.split("/")[0];
       const maxTokens = budgetMaxTokens(model, maxOutputTokens ?? maxOutputTokensFor(model), prompt).maxTokens;
-      if (provider === "openai") return callOpenAI(model, prompt, temperature, apiKey, maxTokens, signal);
-      if (provider === "claude") return callClaude(model, prompt, temperature, apiKey, maxTokens, signal);
-      if (provider === "gemini") return callGemini(model, prompt, temperature, apiKey, maxTokens, signal);
+      if (provider === "openai") return callOpenAI(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
+      if (provider === "claude") return callClaude(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
+      if (provider === "gemini") return callGemini(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
       throw new Error(`Unknown BYOK provider for model '${model}'`);
     },
-    async *generateStream({ model, prompt, temperature, maxOutputTokens, signal }) {
+    async *generateStream({ model, prompt, temperature, maxOutputTokens, images, signal }) {
       if (!model) throw new Error("BYOK requires a model");
       const provider = model.split("/")[0];
       const maxTokens = budgetMaxTokens(model, maxOutputTokens ?? maxOutputTokensFor(model), prompt).maxTokens;
       if (provider === "openai") {
-        yield* streamOpenAI(model, prompt, temperature, apiKey, maxTokens, signal);
+        yield* streamOpenAI(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
       } else if (provider === "claude") {
-        yield* streamClaude(model, prompt, temperature, apiKey, maxTokens, signal);
+        yield* streamClaude(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
       } else if (provider === "gemini") {
-        yield* streamGemini(model, prompt, temperature, apiKey, maxTokens, signal);
+        yield* streamGemini(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
       } else {
         throw new Error(`Streaming unsupported for BYOK provider '${provider}' — use openai, claude, or gemini`);
       }
@@ -250,13 +400,15 @@ async function* streamOpenAI(
   apiKey: string,
   maxTokens: number,
   signal?: AbortSignal,
+  images?: MediaRef[],
+  mediaResolver?: MediaResolver,
 ): AsyncGenerator<{ delta?: string; reasoningDelta?: string; finish?: string }> {
   yield* streamViaSSE("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({
       model: model.replace(/^openai\//, ""),
-      messages: [{ role: "user", content: prompt }],
+      messages: [{ role: "user", content: await openAiUserContent(prompt, images, mediaResolver) }],
       temperature: temperature ?? 0.7,
       stream: true,
       max_completion_tokens: maxTokens,
@@ -273,6 +425,8 @@ async function* streamClaude(
   apiKey: string,
   maxTokens: number,
   signal?: AbortSignal,
+  images?: MediaRef[],
+  mediaResolver?: MediaResolver,
 ): AsyncGenerator<{ delta?: string; reasoningDelta?: string; finish?: string }> {
   yield* streamViaSSE("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -280,7 +434,7 @@ async function* streamClaude(
     body: JSON.stringify({
       model: model.replace(/^claude\//, ""),
       max_tokens: maxTokens,
-      messages: [{ role: "user", content: prompt }],
+      messages: [{ role: "user", content: await claudeUserContent(prompt, images, mediaResolver) }],
       temperature: temperature ?? 0.7,
       stream: true,
     }),
@@ -295,6 +449,8 @@ async function* streamGemini(
   apiKey: string,
   maxTokens: number,
   signal?: AbortSignal,
+  images?: MediaRef[],
+  mediaResolver?: MediaResolver,
 ): AsyncGenerator<{ delta?: string; reasoningDelta?: string; finish?: string }> {
   const key = model.replace(/^gemini\//, "");
   yield* streamViaSSE(
@@ -302,7 +458,7 @@ async function* streamGemini(
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: temperature ?? 0.7, maxOutputTokens: maxTokens } }),
+      body: JSON.stringify({ contents: [await geminiContents(prompt, images, mediaResolver)], generationConfig: { temperature: temperature ?? 0.7, maxOutputTokens: maxTokens } }),
       signal,
     },
   );
