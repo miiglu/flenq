@@ -12,6 +12,8 @@ export type {
 } from "./types";
 export { buildRegistry, type Adapters } from "./registry";
 export { conditionExecutor, delayExecutor } from "./executors/logic";
+export { agentExecutor, describeTools, blockToolSchema } from "./executors/agent";
+export { runBuilderAgent, type BuilderToolDef, type RunBuilderOptions, type RunBuilderResult } from "./executors/builder";
 export { httpExecutor } from "./executors/http";
 export { aiExecutor, type AiAdapter, type MediaRef, MODEL_CONTEXT_WINDOWS, MODEL_MAX_OUTPUTS, MODEL_METRICS, type ModelMetrics, MODEL_VISION, DEFAULT_VISION_MODEL, visionModelFor, visionDisabled, toMediaRefs, contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, maxOutputTokensFor, resolveMaxOutputTokens, modelMetricsFor, budgetMaxTokens, parseContextOverflow, type MaxTokensBudget, DEFAULT_MAX_OUTPUT_TOKENS } from "./executors/ai";
 export { visionExecutor } from "./executors/vision";

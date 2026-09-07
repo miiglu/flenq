@@ -50,6 +50,9 @@ export const agents = sqliteTable(
     name: text("name").notNull(),
     description: text("description"),
     flowGraph: text("flow_graph", { mode: "json" }).$type<unknown>(),
+    // Per-flow prompt override for the voice builder agent (docs/voice-builder-v1.md §3.4).
+    // Nullable: absent → the agent uses its hardcoded default rails only.
+    builderPrompt: text("builder_prompt"),
     defaultConfig: text("default_config", { mode: "json" }).$type<Record<string, unknown>>().notNull().default(sql`'{}'`),
     published: integer("published", { mode: "boolean" }).notNull().default(false),
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),

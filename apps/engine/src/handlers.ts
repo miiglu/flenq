@@ -70,6 +70,15 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
 async function handleFetchInner(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
 
+  // Voice flow-builder agent (docs/voice-builder-v1.md). Reached by the web
+  // client's useVoiceAgent at `/agents/flenq-builder/{userId}:{flowId}`; the
+  // agents SDK resolves the named BuilderVoiceSession DO and starts the WS
+  // upgrade. Deferred-imported so the base handler bundle stays lean.
+  if (url.pathname.startsWith("/agents/flenq-builder")) {
+    const { routeAgentRequest } = await import("agents");
+    return (await routeAgentRequest(request, env as never)) ?? new Response("Not found", { status: 404 });
+  }
+
   if (request.method === "GET" && url.pathname === "/") {
     return new Response(JSON.stringify({ ok: true, service: "flenq-engine", env: env.FLENQ_ENV }), {
       headers: { "content-type": "application/json" },

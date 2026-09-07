@@ -664,6 +664,7 @@ Minimized → corner pill; `InlineLoading` retained for minimized/handoff/waitin
 - **Platform builder agent** (voice-autonomous canvas editing): platform-level session (not a block)
   with graph-mutation tools; dedicated `BuilderSession` DO + builder-scoped memory keyspace; manual +
   voice write the same draft with a shared undo stack. Voice = a channel, TTS/STT on Workers AI.
+  **Shipped 2026-09-07 — see §6h.**
 
 ---
 
@@ -785,6 +786,48 @@ disallowed). This session replaced it with a real in-VM sandbox:
 - **Known gaps / next:** add a `run_code` test-node test with a fake `CODE_RUNNER` fetcher in
   `apps/engine/tests`; update `docs/media-and-voice-v1.md` to match the shipped editor/config contract
   (no `globalThis`, no inline `ctx`).
+
+## 6h. Session log — 2026-09-07 (Voice Builder agent shipped)
+
+Per `docs/voice-builder-v1.md`. The platform-level builder agent now edits the live canvas by voice.
+
+- **Models (verified in SDK source):** LLM `@cf/meta/llama-3.3-70b-instruct-fp8-fast` via the existing
+  agents SDK adapter (AI Gateway gateway-id path optional — direct Workers AI when unset); STT
+  `@cf/deepgram/flux` **hardcoded** in `WorkersAIFluxSTT` (no model option); TTS
+  `@cf/deepgram/aura-1` configurable via `new WorkersAITTS(ai, { model })`. Barge-in = SDK-native
+  (interrupt frame → server aborts TTS pipeline + `onInterrupt`); our agent loop wires
+  `signal: context.signal` + a `cancelCheck`.
+- **DO `apps/engine/src/durable/builder-voice.ts`:** `class BuilderVoiceSession extends withVoice(Agent)`;
+  session name = `{userId}:{flowId}`; `beforeCallStart` ownership gate (row lookup + 403); call-start
+  greeting named **"Flenq"**; `onTurn` returns a `NarrationPipe` (AsyncIterable) while a detached
+  `runTurn` drives the full agent ReAct loop (no separate voice starter — every turn, including typed
+  `"text"` turns, runs the same pipeline and is spoken back).
+- **Graph tools (`apps/engine/src/builder-tools.ts`):** pure appliers `applyGraphTool` for
+  add/delete/duplicate/connect/disconnect/set_prop/move/rename + `BUILDER_TOOL_DEFS` adding
+  test_node/run_flow/undo/redo/save_flow; every mutation re-validates via `parseFlowGraph` so the
+  canvas pull can never receive an invalid graph; `graphDigest` narrates diffs.
+- **Write-through + bridge:** every tool result is PATCHed to the API `agents` row
+  (`apps/engine/src/builder-bridge.ts`, internal route w/ token + ownership 403) and broadcast to the
+  editor as `{type:"graph"}` messages. Engine `node-run.ts` runs **in-call** `run_single_node` and
+  **in-call** `run_flow` (fresh workflow instance `instanceMode:"test"`) with a `watchTestRun` poller
+  (journals `run.finished` every 3s ≤ 90s, keep-alive held) that speaks pass/fail + failed-nodeId and
+  broadcasts live run/test events.
+- **API:** internal GET `/agents/:id` now returns `ownerName` (join `users.name`) so the prompt can
+  know the speaker's name; `builder_prompt` column (migration 0006) feeds per-flow caller guidance;
+  route `/agents/flenq-builder*` → `routeAgentRequest` in `handlers.ts`.
+- **Editor (`apps/web`):** `VoiceBuilder.tsx` floating tab (fixed bottom-center) — mic gate
+  (`getUserMedia` pre-call, released on `startCall`), listen/think/speak pill + mic level, live
+  transcript rows, event log (add/delete/link/undo/redo/save/test/run glyphs), mute, end, expandable
+  conversation-history + text-input panel (typed turns ride the same call). `editor.tsx` `applyAgentPatch`
+  bridge applies canvas mutations via `toReactFlowNodes`/`toReactFlowEdges` (skips `record()` so voice
+  edits don't spam undo history), runs run/test highlights + `saveState` toasts, and **agent undo/redo
+  use the SAME client history/future stacks and PATCH the restored graph** so D1 + the DO stay synced
+  (§3.5).
+- **Tests/verification:** `apps/engine` 199/199 (15 new builder-tools graph-applier tests), `apps/api`
+  83/83, `apps/web` `tsc --noEmit` + `react-router build` clean, engine + api `tsc` clean,
+  `@flenq/engine` rebuilt, `wrangler deploy --dry-run` lists `FLENQ_BUILDER (BuilderVoiceSession)`.
+- **Known gaps / next:** make TTS model configurable (opted to defer); wire builder-scoped memory
+  keyspace; deploy + live voice test of top-level `example` flow.
 
 ---
 

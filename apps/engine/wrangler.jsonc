@@ -123,6 +123,8 @@
     }
   ],
   // Per-session chat Durable Object (web-chat real-time delivery). New classes need a migration tag.
+  // FlenqBuilder = the voice builder agent (spec §3.13, docs/voice-builder-v1.md): live-voice
+  // flow editing over `@cloudflare/voice` (withVoice). SQLite backs its conversation + memory.
   "durable_objects": {
     "bindings": [
       {
@@ -144,6 +146,10 @@
       {
         "name": "MEMORY_DO",
         "class_name": "MemoryDO"
+      },
+      {
+        "name": "FLENQ_BUILDER",
+        "class_name": "BuilderVoiceSession"
       }
     ]
   },
@@ -182,6 +188,12 @@
       "tag": "v6",
       "new_sqlite_classes": [
         "DataStoreV2"
+      ]
+    },
+    {
+      "tag": "v7",
+      "new_sqlite_classes": [
+        "BuilderVoiceSession"
       ]
     }
   ],
@@ -325,6 +337,10 @@
           {
             "name": "MEMORY_DO",
             "class_name": "MemoryDO"
+          },
+          {
+            "name": "FLENQ_BUILDER",
+            "class_name": "BuilderVoiceSession"
           }
         ]
       }
@@ -444,6 +460,10 @@
           {
             "name": "MEMORY_DO",
             "class_name": "MemoryDO"
+          },
+          {
+            "name": "FLENQ_BUILDER",
+            "class_name": "BuilderVoiceSession"
           }
         ]
       }

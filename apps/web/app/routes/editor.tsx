@@ -11,13 +11,14 @@ import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { computeBindSources } from "~/components/editor/property-renderers/bindings";
 import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { LiveViewOverlay } from "~/components/editor/LiveViewOverlay";
+import VoiceBuilder from "~/components/editor/VoiceBuilder";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
 import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, streamJournals, testNode } from "~/lib/api";
 import type { JournalRecord } from "~/lib/api";
-import { isAuthenticated } from "~/lib/auth";
+import { currentUser, isAuthenticated } from "~/lib/auth";
 import { useAppTheme } from "~/lib/theme";
 import type { AgentRecord } from "~/lib/api";
-import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, toCallableTool, AGENT_TOOL_BLOCK_KEYS, type FunctionInputsSchema } from "@flenq/shared";
+import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, toCallableTool, AGENT_TOOL_BLOCK_KEYS, type FunctionInputsSchema, type FlowNode, type FlowEdge } from "@flenq/shared";
 import { FunctionSchemaEditor } from "~/components/editor/FunctionSchemaEditor";
 import { useFunctionsList } from "~/components/editor/hooks/useFunctions";
 import type { Node, Edge } from "@xyflow/react";
@@ -192,6 +193,103 @@ export default function Editor() {
     setRfEdgesRaw(next.e);
     syncFlags();
   }, [syncFlags]);
+
+  // ── Voice-builder bridge (docs/voice-builder-v1.md §3.5) ────────────────
+  // Agent "undo/redo" ride the SAME client undo stack as manual edits, and must
+  // persist the restored graph so D1 + the DO's mirrored copy stay in sync
+  // (normal saves would never fire again for an undone agent patch).
+  const agentUndoRedo = useCallback(
+    (dir: "undo" | "redo") => {
+      let snapshot: { n: Node[]; e: Edge[] } | null = null;
+      if (dir === "undo") {
+        if (history.current.length) {
+          snapshot = history.current.pop()!;
+          future.current.push({ n: nodesRef.current, e: edgesRef.current });
+        }
+      } else if (future.current.length) {
+        snapshot = future.current.pop()!;
+        history.current.push({ n: nodesRef.current, e: edgesRef.current });
+      }
+      if (!snapshot) return;
+      baseline.current = null;
+      if (recTimer.current) clearTimeout(recTimer.current);
+      setRfNodesRaw(snapshot.n);
+      setRfEdgesRaw(snapshot.e);
+      syncFlags();
+      if (agentId) updateAgent(agentId, { flowGraph: fromReactFlow(snapshot.n, snapshot.e) }).catch(() => {});
+    },
+    [agentId, syncFlags],
+  );
+
+  const applyAgentPatch = useCallback(
+    (msg: unknown) => {
+      if (!msg || typeof msg !== "object") return;
+      const m = msg as Record<string, unknown>;
+      if (m["type"] !== "graph") return;
+      const op = String(m["op"] ?? "");
+
+      if (op === "undo" || op === "redo") {
+        agentUndoRedo(op);
+        return;
+      }
+      if (op === "saved") {
+        setSaveState({ ok: true, msg: "Draft saved (voice builder)" });
+        setTimeout(() => setSaveState(null), 3000);
+        return;
+      }
+      if (op === "test") {
+        const nodeId = String(m["nodeId"] ?? "");
+        const run = (m["run"] as Record<string, unknown>) ?? {};
+        const ok = run["ok"] !== false;
+        if (nodeId) {
+          setRfNodesRaw((prev) => prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, execState: ok ? "success" : "error" } } : n)));
+        }
+        setSaveState({ ok, msg: ok ? `Block test passed` : `Block test failed — ${String(run["error"] ?? "")}` });
+        setTimeout(() => setSaveState(null), 4500);
+        return;
+      }
+      if (op === "run") {
+        const run = (m["run"] as Record<string, unknown>) ?? {};
+        const st = String(run["status"] ?? "");
+        const instanceId = String(run["instanceId"] ?? "");
+        if (st === "started") {
+          setRunState({ running: true, ok: true, msg: "Voice test run started…", instanceId });
+        } else if (st === "finished") {
+          const ok = run["ok"] !== false;
+          setRunState({ running: false, ok, msg: ok ? "Voice run passed" : `Voice run failed: ${String(run["error"] ?? "")}` });
+          const failedId = run["failedNodeId"] ? String(run["failedNodeId"]) : null;
+          if (failedId) {
+            setRfNodesRaw((prev) => prev.map((n) => (n.id === failedId ? { ...n, data: { ...n.data, execState: "error" } } : n)));
+          }
+          setTimeout(() => setRunState((s) => (s && !s.running ? null : s)), 6000);
+        } else if (st === "running") {
+          setRunState({ running: true, ok: true, msg: "Voice run still running — watch the canvas…" });
+        }
+        return;
+      }
+      if (op === "apply") {
+        const event = (m["event"] as { kind?: string }) ?? {};
+        const removedNode = m["removedNodeId"] ? String(m["removedNodeId"]) : null;
+        const removedEdge = m["removedEdgeId"] ? String(m["removedEdgeId"]) : null;
+        if (m["node"]) {
+          const rf = toReactFlowNodes([m["node"] as FlowNode])[0];
+          setRfNodes((prev) => (prev.some((n) => n.id === rf.id) ? prev.map((n) => (n.id === rf.id ? { ...n, ...rf } : n)) : [...prev, rf]));
+        } else if (removedNode && event.kind === "delete") {
+          setRfNodes((prev) => prev.filter((n) => n.id !== removedNode));
+          setRfEdges((prev) => prev.filter((e) => e.source !== removedNode && e.target !== removedNode));
+        }
+        if (m["edge"]) {
+          const rf = toReactFlowEdges([m["edge"] as FlowEdge])[0];
+          setRfEdges((prev) => (prev.some((e) => e.id === rf.id) ? prev.map((e) => (e.id === rf.id ? { ...e, ...rf } : e)) : [...prev, rf]));
+        }
+        if (removedEdge) setRfEdges((prev) => prev.filter((e) => e.id !== removedEdge));
+        return;
+      }
+    },
+    [agentUndoRedo],
+  );
+
+  const voiceUserId = currentUser().id;
   const selectedIds = useMemo(() => rfNodes.filter((n) => n.selected).map((n) => n.id), [rfNodes]);
   const canGroup = selectedIds.length >= 2;
 
@@ -1640,6 +1738,8 @@ export default function Editor() {
         onSave={() => setShowFunctionInputsEditor(false)}
         onClose={() => setShowFunctionInputsEditor(false)}
       />
+
+      <VoiceBuilder userId={voiceUserId} flowId={agentId} onAgentMessage={applyAgentPatch} />
     </Theme>
   );
 }

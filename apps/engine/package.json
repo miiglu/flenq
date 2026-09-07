@@ -18,8 +18,10 @@
   "dependencies": {
     "@browserbasehq/stagehand": "2.5.2",
     "@cloudflare/playwright": "^1.0.0",
+    "@cloudflare/voice": "^0.4.0",
     "@flenq/engine": "workspace:*",
     "@flenq/shared": "workspace:*",
+    "agents": "^0.22.0",
     "drizzle-orm": "^0.45.2",
     "mysql2": "^3.24.2",
     "postgres": "^3.4.9",

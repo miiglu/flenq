@@ -8,6 +8,7 @@ import type { Env } from "./env";
 
 export { AgentWorkflow } from "./workflow";
 export { ChatSession } from "./durable/chat-session";
+export { BuilderVoiceSession } from "./durable/builder-voice";
 export { DataStore, DataStoreV2 } from "./durable/data-store";
 export { PollTrigger } from "./durable/poll-trigger";
 export { SchedulerTrigger } from "./durable/schedule-trigger";

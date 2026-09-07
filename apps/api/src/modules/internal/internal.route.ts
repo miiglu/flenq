@@ -6,6 +6,9 @@ import { resolveConnectionSecret } from "../connections/connections.repo";
 import { resolveUserFlow } from "../userflows/userflows.repo";
 import { resolveScript } from "../scripts/scripts.repo";
 import { resolveSecretValue } from "../secrets/secrets.service";
+import { getAgent, updateAgent } from "../agents/agent.repo";
+import { getUser } from "../users/user.repo";
+import { validateFlowRefs } from "../agents/flow.validator";
 
 const log = createLogger({ service: "api" });
 
@@ -103,4 +106,68 @@ internalRoute.get("/secrets/:key", async (c) => {
     return c.json({ error: "Not found" } as never, 404);
   }
   return c.json({ value } as never);
+});
+
+/**
+ * Voice-builder bridge — the engine's `BuilderVoiceSession` DO edits the open
+ * flow draft (docs/voice-builder-v1.md §2/§3.2). Reads/writes the same `agents`
+ * row the editor's Save uses (D1 write-through, not a second copy). Ownership is
+ * enforced via `x-owner-id` matching the row owner. Both routes are token-gated
+ * like the resolver bridges above.
+ */
+internalRoute.get("/agents/:id", async (c) => {
+  const token = c.req.header("x-flenq-internal-token");
+  const expected = c.env.INTERNAL_TOKEN;
+  if (!expected || token !== expected) {
+    log.warn("internal.agents.token.invalid", "x-flenq-internal-token missing or mismatched", { agent: c.req.param("id") });
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const id = c.req.param("id");
+  const ownerId = c.req.header("x-owner-id") ?? undefined;
+  const row = await getAgent(createApiDb(c.env.DB), id);
+  if (!row) return c.json({ error: "Not found" } as never, 404);
+  if (ownerId && row.ownerId !== ownerId) {
+    log.warn("internal.agents.owner", "flow owner mismatch on internal read", { agent: id, ownerId });
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const owner = await getUser(createApiDb(c.env.DB), row.ownerId);
+  return c.json(
+    {
+      id: row.id,
+      ownerId: row.ownerId,
+      ownerName: owner?.name ?? null,
+      name: row.name,
+      flowGraph: row.flowGraph ?? null,
+      builderPrompt: row.builderPrompt ?? null,
+    } as never,
+    200,
+  );
+});
+
+internalRoute.patch("/agents/:id", async (c) => {
+  const token = c.req.header("x-flenq-internal-token");
+  const expected = c.env.INTERNAL_TOKEN;
+  if (!expected || token !== expected) {
+    log.warn("internal.agents.token.invalid", "x-flenq-internal-token missing or mismatched", { agent: c.req.param("id") });
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const id = c.req.param("id");
+  const ownerId = c.req.header("x-owner-id") ?? undefined;
+  const db = createApiDb(c.env.DB);
+  const row = await getAgent(db, id);
+  if (!row) return c.json({ error: "Not found" } as never, 404);
+  if (ownerId && row.ownerId !== ownerId) {
+    log.warn("internal.agents.owner", "flow owner mismatch on internal write", { agent: id, ownerId });
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { flowGraph?: unknown; builderPrompt?: string | null };
+  if (body.flowGraph !== undefined) {
+    const missing = await validateFlowRefs(db, body.flowGraph as never, row.ownerId);
+    if (missing.length) return c.json({ error: "Unknown function(s) referenced", missing } as never, 400);
+  }
+  const patch: Partial<typeof row> = {};
+  if (body.flowGraph !== undefined) patch.flowGraph = body.flowGraph as never;
+  if (body.builderPrompt !== undefined) patch.builderPrompt = body.builderPrompt;
+  const updated = await updateAgent(db, id, patch as never);
+  return c.json({ ok: true, id, updatedAt: updated?.updatedAt } as never, 200);
 });

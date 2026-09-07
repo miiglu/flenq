@@ -1,0 +1,1 @@
+ALTER TABLE `agents` ADD `builder_prompt` text;
