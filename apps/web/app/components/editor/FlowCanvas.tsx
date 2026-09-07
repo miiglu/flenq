@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
   Background,
   Controls,
   MiniMap,
+  useReactFlow,
   applyNodeChanges,
   applyEdgeChanges,
   addEdge,
@@ -50,6 +51,22 @@ menuItemStyle.cursor = "pointer";
  * reset the viewport on selection. fitView is intentionally omitted: running
  * it again would reset the camera on every update.
  */
+/** Rendered inside <ReactFlow> so it can reach the flow instance. Watches a
+ *  focus request (bumped nonce) and fits the viewport to that single node —
+ *  only on an explicit request, never on generic node/edge updates. */
+function FocusController({ request }: { request: { nodeId: string; nonce: number } | null }) {
+  const { fitView, getNode } = useReactFlow();
+  const lastNonce = useRef(-1);
+  useEffect(() => {
+    if (!request || request.nonce === lastNonce.current) return;
+    lastNonce.current = request.nonce;
+    const node = getNode(request.nodeId);
+    if (!node) return;
+    fitView({ nodes: [node], duration: 400, padding: 0.4, maxZoom: 1.15 });
+  }, [request, fitView, getNode]);
+  return null;
+}
+
 export function FlowCanvas({
   nodes,
   edges,
@@ -59,6 +76,7 @@ export function FlowCanvas({
   onAdd,
   edgeExec,
   onTestNode,
+  focusRequest,
 }: {
   nodes: Node[];
   edges: Edge[];
@@ -69,6 +87,9 @@ export function FlowCanvas({
   /** Per-edge execution state: "active" = token traveling, "done" = traveled. */
   edgeExec?: Record<string, "active" | "done">;
   onTestNode?: (nodeId: string) => void;
+  /** Voice-builder focus: pan/zoom to the node the agent just acted on. The
+   *  nonce bumps on each action so re-focusing the same node still fires. */
+  focusRequest?: { nodeId: string; nonce: number } | null;
 }) {
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => onNodesChange?.(applyNodeChanges(changes, nodes)),
@@ -216,6 +237,7 @@ export function FlowCanvas({
           proOptions={{ hideAttribution: true }}
           style={{ background: "var(--cds-background)" }}
         >
+          <FocusController request={focusRequest} />
           <Background gap={16} size={1} color="var(--cds-border-subtle-01)" />
           <Controls
             style={

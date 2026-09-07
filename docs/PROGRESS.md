@@ -829,6 +829,18 @@ Per `docs/voice-builder-v1.md`. The platform-level builder agent now edits the l
 - **Known gaps / next:** make TTS model configurable (opted to defer); wire builder-scoped memory
   keyspace; deploy + live voice test of top-level `example` flow.
 
+## 6i. Session log — 2026-09-07 (voice builder: focus UX + write_code + clean narration)
+
+Follow-ups to §6h from live user testing of the voice builder.
+
+- **Agent "focus" UX** — when the builder acts on a block (`{type:"graph", op:"apply/test}`), the editor now selects it (opens the introspector), pulses a highlight ring on the node (`data.agentFocus` + `flenq-agent-pulse` in `BaseNode.tsx`), and drives `FlowCanvas` to fit the node via a `focusRequest {nodeId, nonce}` prop handled by a `FocusController` child (uses `useReactFlow` inside `<ReactFlow>`; fitView only fires on a nonce change so normal node updates never reset the camera).
+- **`write_code` tool** (`builder-tools.ts`) — dedicated Custom-Script authoring: resolves the block by id or label, requires target be `run_code`, syntax pre-checks the body with a new Workers-safe `checkJsBalance` lexer (no `eval`/`new Function` — forbidden in workerd; balances `()[]{}` + string/comment/template states), then sets `config.code`. Errors name the problem + list run_code blocks on the canvas.
+- **`set_prop` option validation** — option-typed properties with a static list now reject out-of-list values early and name the allowed values in the error, so the model hears its choices. `graphDigest` now also emits per-node `options` guidance (static `allowed` list or a `use` hint for loader-driven pickers like `aiModels`/`aiProviders`) and a `code` summary (language/lines/head) for run_code blocks — fixing the "change the model → invented 'new model'" loop by telling the model what a real value looks like.
+- **Tool descriptions finally reach the model** — `describeTools` only renders schematic text; the builder passed tools with no description/label and the resolver overwrote schemas for non-catalog tools, so the model had to guess arg names. Fixed: `executors/builder.ts` passes `label: description` + declared schema; `executors/agent.ts` `resolveToolMap` now keeps a caller-supplied schema when the name isn't a catalog block.
+- **Clean narration (no more reading tools aloud)** — `ProtocolSpeechFilter` at the voice boundary strips `TOOL:`/`ANSWER:`/`<<role>>` lines and the brace-balanced JSON argument blocks from streamed deltas before TTS (cross-chunk brace/string state). The executor's protocol-suppression only handles replies that *open* with protocol; a model that narrates prose first flipped live-mode and every raw `TOOL: …{…}` was spoken.
+- **Verification:** `apps/engine` 211/211 (+12 new builder-tools/digest tests), `packages/engine` 196/196, `apps/engine` + `apps/web` tsc clean, `@flenq/engine` rebuilt, `apps/web` `react-router build` clean.
+- **Deploy:** engine + web both changed (write_code/set_prop/digest/narration + focus UX). User deploys independently.
+
 ---
 
 ## 7. Notable environment notes

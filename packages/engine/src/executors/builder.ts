@@ -73,7 +73,7 @@ export async function runBuilderAgent(adapter: AiAdapter, opts: RunBuilderOption
       systemPrompt: opts.systemPrompt,
       prompt: opts.transcript,
       maxSteps: opts.maxSteps ?? 8,
-      tools: opts.tools.map((t) => ({ name: t.name, schema: t.schema })),
+      tools: opts.tools.map((t) => ({ name: t.name, label: t.description, schema: t.schema })),
       memoryKey: "builder",
       retryCount: 1,
       // Text-only channel: never swap to a vision model on the voice path.

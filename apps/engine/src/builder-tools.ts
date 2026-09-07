@@ -53,6 +53,7 @@ export interface GraphToolArgs {
   path?: string;
   value?: unknown;
   config?: Record<string, unknown>;
+  tool?: unknown;
   // Natural-language aliases the model tends to use instead of the canonical
   // names above; normalizeArgs maps them before any tool runs.
   node?: string;
@@ -66,14 +67,84 @@ export interface GraphToolArgs {
   newName?: string;
   newLabel?: string;
   name?: string;
+  // write_code args
+  code?: string;
+  language?: string;
 }
 
 function removeIncidentEdges(graph: FlowGraph, nodeId: string): FlowEdge[] {
   return graph.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
 }
 
+const MAX_CODE_CHARS = 40_000;
+
+function pairOf(open: string): string {
+  return open === "{" ? "}" : open === "(" ? ")" : open === "[" ? "]" : "}";
+}
+
+/** Workers-safe syntax pre-check (no eval/`new Function` — forbidden in
+ *  workerd). Lexes the body into string/comment vs code and balances
+ *  (), [], {} pairs. Catches the classes of errors QuickJS would reject
+ *  (unbalanced delimiters, unterminated strings/templates/comments); the full
+ *  compile still happens at test_node/run time. */
+export function checkJsBalance(code: string): { ok: true } | { ok: false; message: string } {
+  type Mode = "code" | "line" | "block" | "str" | "tpl";
+  let mode: Mode = "code";
+  let quote = '"';
+  const stack: string[] = [];
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    const next = code[i + 1];
+    switch (mode) {
+      case "code":
+        if (c === "/" && next === "/") mode = "line";
+        else if (c === "/" && next === "*") {
+          mode = "block";
+          i++;
+        } else if (c === '"' || c === "'") {
+          mode = "str";
+          quote = c;
+        } else if (c === "`") {
+          mode = "tpl";
+        } else if (c === "{") stack.push("{");
+        else if (c === "(") stack.push("(");
+        else if (c === "[") stack.push("[");
+        else if (c === "}" || c === ")" || c === "]") {
+          const open = stack.pop();
+          if (!open || pairOf(open) !== c) {
+            return { ok: false, message: `mismatched "${c}"${open ? ` (opened by "${open}")` : ""} at position ${i}` };
+          }
+        }
+        break;
+      case "line":
+        if (c === "\n") mode = "code";
+        break;
+      case "block":
+        if (c === "*" && next === "/") {
+          mode = "code";
+          i++;
+        }
+        break;
+      case "str":
+        if (c === "\\") i++;
+        else if (c === quote) mode = "code";
+        else if (c === "\n") return { ok: false, message: "unterminated string literal" };
+        break;
+      case "tpl":
+        if (c === "\\") i++;
+        else if (c === "`") mode = "code";
+        break;
+    }
+  }
+  if (mode === "str") return { ok: false, message: "unterminated string literal" };
+  if (mode === "tpl") return { ok: false, message: "unterminated template literal" };
+  if (mode === "block") return { ok: false, message: "unterminated block comment" };
+  if (stack.length) return { ok: false, message: `${stack.length} unclosed paren/brace (${stack.join("")})` };
+  return { ok: true };
+}
+
 /** Collect the canonical or aliased node reference the model may have used. */
-function nodeRefOf(args: GraphToolArgs): unknown {
+export function nodeRefOf(args: GraphToolArgs): unknown {
   return args.nodeId ?? args.node ?? args.nodeLabel ?? args.targetNode;
 }
 
@@ -84,11 +155,16 @@ function canvasNames(graph: FlowGraph): string {
 
 /** Resolve a node reference that may be an id OR a visible label (case-insensitive
  *  exact, then single-match substring) so the model can address blocks by the
- *  label it sees on the canvas — ids are UUIDs models can't reliably recall. */
-function resolveNodeRef(graph: FlowGraph, ref: unknown): { ok: true; node: FlowNode } | { ok: false; error: string } {
-  const raw = ref;
-  const s = raw === undefined || raw === null ? "" : String(raw).trim();
-  if (!s) return { ok: false, error: `No block specified — pass its id or label. Blocks on the canvas: ${canvasNames(graph)}` };
+ *  label it sees on the canvas — ids are UUIDs models can't reliably recall.
+ *  When no ref is given, a single-block canvas is unambiguously the target;
+ *  with several blocks the error names them so the model asks the user which. */
+export function resolveNodeRef(graph: FlowGraph, ref: unknown): { ok: true; node: FlowNode; inferred?: boolean } | { ok: false; error: string } {
+  const s = ref === undefined || ref === null ? "" : String(ref).trim();
+  if (!s) {
+    if (graph.nodes.length === 1) return { ok: true, node: graph.nodes[0]!, inferred: true };
+    if (graph.nodes.length === 0) return { ok: false, error: "The canvas is empty — nothing to target yet, say what to add." };
+    return { ok: false, error: `Which block do you mean? Blocks on the canvas: ${canvasNames(graph)} — or add a new one.` };
+  }
   const byId = graph.nodes.find((n) => n.id === s);
   if (byId) return { ok: true, node: byId };
   const lower = s.toLowerCase();
@@ -239,13 +315,68 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
       break;
     }
 
+    case "add_tool": {
+      const resolved = resolveNodeRef(graph, nodeRefOf(args));
+      if (!resolved.ok) return resolved;
+      const target = resolved.node;
+      const def = getBlockType(target.type);
+      const toolsProp = def?.properties.find((p) => p.type === "collection" && p.name === "tools");
+      if (!toolsProp) {
+        return {
+          ok: false,
+          error: `"${target.name}" (${target.type}) has no tools collection — add_tool targets an AI Agent block`,
+        };
+      }
+      const tool = args.tool;
+      const current: unknown[] = Array.isArray((target.config ?? {}).tools) ? ((target.config as Record<string, unknown>).tools as unknown[]) : [];
+      let entry: unknown;
+      let keyForDedupe: string;
+      if (typeof tool === "string") {
+        if (!getBlockType(tool)) {
+          return {
+            ok: false,
+            error: `"${tool}" is not a catalog block type. Known types include ${Object.keys(BLOCK_TYPES).slice(0, 14).join(", ")}…`,
+            hint: `A block tool is a block type string (e.g. "web_search"). A callable is {name, subFlow}.`,
+          };
+        }
+        entry = tool;
+        keyForDedupe = tool;
+      } else if (tool && typeof tool === "object") {
+        const o = tool as Record<string, unknown>;
+        const name = typeof o.name === "string" && o.name ? o.name : undefined;
+        const subFlow = typeof o.subFlow === "string" && o.subFlow ? o.subFlow : undefined;
+        if (!name || !/^[a-zA-Z0-9_-]+$/.test(name)) {
+          return { ok: false, error: "a callable tool needs {name, subFlow} where name is a slug (letters, digits, _, -)" };
+        }
+        if (!subFlow) return { ok: false, error: "a callable tool is {name, subFlow} — give the saved sub-flow id too" };
+        entry = { ...o };
+        keyForDedupe = `${name}|${subFlow}`;
+      } else {
+        return { ok: false, error: "add_tool needs the tool: a block type string, or an object {name, subFlow} for a callable sub-flow" };
+      }
+      const exists = (current as unknown[]).some((item) => {
+        if (typeof item === "string") return item === keyForDedupe;
+        if (item && typeof item === "object") {
+          const io = item as Record<string, unknown>;
+          return (io.name ?? io.blockType ?? io.type ?? io.value ?? `|${io.subFlow ?? ""}`) === keyForDedupe;
+        }
+        return false;
+      });
+      if (exists) return { ok: false, error: `"${target.name}" already has that tool` };
+      const config = { ...(target.config ?? {}), tools: [...current, entry] };
+      next = { nodes: graph.nodes.map((n) => (n.id === target.id ? { ...n, config } : n)), edges: graph.edges };
+      event = { kind: "prop", nodeId: target.id };
+      note = `added the ${typeof tool === "string" ? `"${tool}" block` : `"${keyForDedupe.split("|")[0]}" sub-flow`} tool to "${target.name}"`;
+      break;
+    }
+
     case "set_prop": {
       const resolved = resolveNodeRef(graph, nodeRefOf(args));
       if (!resolved.ok) return resolved;
       const target = resolved.node;
       const split = splitPropPath(args.path ?? args.prop ?? args.property);
       if (!split) return { ok: false, error: "set_prop needs a path like \"config.model\" (or \"model\") or \"label\"" };
-      const value = args.value;
+      let value = args.value;
       if (split.kind === "name") {
         const label = String(value ?? "").trim();
         if (!label) return { ok: false, error: "label cannot be empty" };
@@ -256,12 +387,86 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
         event = { kind: "rename", nodeId: target.id, label };
         note = `renamed "${target.name}" to "${label}"`;
       } else {
+        // A brand-new key that the block doesn't declare is almost always the
+        // model guessing a property name — reject with the block's actual
+        // properties so it can ask the user instead of writing phantoms.
+        const def = getBlockType(target.type);
+        const topKey = split.parts[0];
+        if (typeof topKey === "string") {
+          const declared = def?.properties.some((p) => p.name === topKey && p.type !== "notice");
+          const alreadySet = (target.config as Record<string, unknown> | undefined)?.[topKey] !== undefined;
+          const menu = (def?.properties ?? []).filter((p) => p.type !== "notice").map((p) => p.name);
+          if (!declared && !alreadySet && menu.length > 0) {
+            return {
+              ok: false,
+              error: `"${topKey}" is not a property of "${target.name}". Available properties: ${menu.join(", ")}`,
+              hint: menu.slice(0, 8).join(", "),
+            };
+          }
+        }
+        // Option-typed properties with a static list only accept one of their
+        // allowed values — reject early with the list in the error so the model
+        // (and the user, via the observation) hears what it can actually pick.
+        if (typeof topKey === "string") {
+          const prop = def?.properties.find((p) => p.type === "options" && p.name === topKey);
+          if (prop?.type === "options" && prop.options?.length) {
+            const allowed = prop.options.map((o) => o.value);
+            if (typeof value === "string" && !allowed.includes(value)) {
+              return {
+                ok: false,
+                error: `"${topKey}" must be one of: ${allowed.join(", ")} — got "${value}"`,
+                hint: allowed.slice(0, 8).join(", "),
+              };
+            }
+          }
+        }
+        // Number-typed properties declare a legal [min, max]; clamp out-of-range
+        // writes to the cadence of the pickers (the executors clamp at run time
+        // too, so this just keeps the on-canvas value honest).
+        if (typeof topKey === "string" && typeof value === "number") {
+          const numProp = def?.properties.find((p) => p.type === "number" && p.name === topKey);
+          if (numProp?.type === "number") {
+            const min = typeof numProp.min === "number" ? numProp.min : -Infinity;
+            const max = typeof numProp.max === "number" ? numProp.max : Infinity;
+            if (value < min || value > max) {
+              value = Math.min(max, Math.max(min, value));
+            }
+          }
+        }
         const config = JSON.parse(JSON.stringify(target.config ?? {})) as Record<string, unknown>;
         deepSet(config, split.parts, value);
         next = { nodes: graph.nodes.map((n) => (n.id === target.id ? { ...n, config } : n)), edges: graph.edges };
         event = { kind: "prop", nodeId: target.id };
         note = `set ${split.parts.join(".")} to ${compactValue(value)} on "${target.name}"`;
       }
+      break;
+    }
+
+    case "write_code": {
+      const resolved = resolveNodeRef(graph, nodeRefOf(args));
+      if (!resolved.ok) return resolved;
+      const target = resolved.node;
+      if (target.type !== "run_code") {
+        const scripts = graph.nodes.filter((n) => n.type === "run_code").map((n) => n.name ?? n.type);
+        return {
+          ok: false,
+          error: `"${target.name}" is not a Custom Script block — write_code targets run_code blocks${scripts.length ? ` on this canvas: ${scripts.join(", ")}` : ""}`,
+        };
+      }
+      const lang = (args.language ?? "js") as string;
+      if (["js", "javascript"].includes(lang.trim().toLowerCase()) === false) {
+        return { ok: false, error: "write_code only supports JavaScript (js) for Custom Script blocks" };
+      }
+      const code = typeof args.code === "string" ? args.code : null;
+      if (!code || !code.trim()) return { ok: false, error: "write_code needs the code text to write" };
+      if (code.length > MAX_CODE_CHARS) return { ok: false, error: `code is too long (${code.length} chars, max ${MAX_CODE_CHARS})` };
+      const check = checkJsBalance(code);
+      if (!check.ok) return { ok: false, error: `code has a syntax problem: ${check.message}` };
+      const config = { ...(target.config ?? {}), code };
+      next = { nodes: graph.nodes.map((n) => (n.id === target.id ? { ...n, config } : n)), edges: graph.edges };
+      const lines = code.trim().split("\n").length;
+      event = { kind: "prop", nodeId: target.id };
+      note = `wrote ${lines} ${lines === 1 ? "line" : "lines"} of code into "${target.name}"`;
       break;
     }
 
@@ -313,22 +518,96 @@ function compactValue(value: unknown): string {
   return String(JSON.stringify(value)?.slice(0, 40) ?? "");
 }
 
+/** Loader-driven option properties the model can't query at runtime — short
+ *  static guidance so it sets real values instead of inventing strings (the
+ *  "change the model → 'new model'" failure). */
+const LOAD_HINTS: Record<string, string> = {
+  aiModels: "a Workers AI model id starting with @cf/ (e.g. @cf/meta/llama-3.3-70b-instruct-fp8-fast)",
+  aiProviders: "workers-ai, openai, anthropic, google-gemini",
+  connections: "a connected database name from Settings",
+  timezones: "an IANA timezone (e.g. UTC)",
+  visionModels: "none, automatic, or a @cf/… vision model id",
+  visionModelsAll: "none, automatic, or a vision-capable model id (OpenAI: openai/gpt-4o…; Gemini: gemini/…; Platform: @cf/… like @cf/meta/llama-3.2-11b-vision-instruct); BYOK picks need their own API key",
+  imageGenModelsAll: "an image-generation model id (Platform: @cf/black-forest-labs/flux-1-schnell; OpenAI: openai/gpt-image-1; Gemini: gemini/…)",
+  channels: "web-chat, whatsapp, gmail, email, telegram, sms",
+  imageModels: "a vision-capable model id for the chosen provider (Platform: @cf/meta/llama-3.2-11b-vision-instruct; OpenAI: openai/gpt-4o…; Gemini: gemini/…; Claude: claude/…)",
+  imageGenProviders: "workers-ai (Platform, no key), openai, gemini — OpenAI/Gemini need their API key from Vault",
+  imageGenModels: "an image-generation model id for the chosen provider (Platform: @cf/black-forest-labs/flux-1-schnell; OpenAI: openai/gpt-image-1; Gemini: gemini/…)",
+};
+
+/** Shape guidance for structured (filter/switch/datetime) properties — the
+ *  model must emit the whole object via set_prop, so it needs the exact grammar
+ *  (option pickers can't cover a nested condition tree). */
+const STRUCTURE_HINTS: Record<string, string> = {
+  filter:
+    '{"combinator":"and"|"or", "options":{"caseSensitive":boolean,"typeValidation":"strict"|"loose","version":1}, "conditions":[{"leftValue":<string|number|boolean — may be a {{ step.<id>.<field> }} binding>, "operator":{"type":"string"|"number"|"boolean"|"array"|"object"|"dateTime"|"any","operation":one of equals, notEquals, contains, notContains, startsWith, notStartsWith, endsWith, notEndsWith, regex, notRegex, gt, lt, gte, lte, after, before, afterOrEquals, beforeOrEquals, empty, notEmpty, true, false, lengthEquals, lengthGt, lengthLt}, "rightValue":any}]}',
+  switch:
+    '{"cases":[{"name":"<unique handle label>","condition":<same If-conditions grammar>}], "default":"default"} — first matching case wins; unmatched routes to the default handle',
+  datetime: "an epoch-milliseconds number since Unix epoch",
+};
+
 /** Read-only snapshot of the current graph for the model's context (`get_graph`
  *  and the system prompt digest). Config values are compacted (not truncated
  *  crudely) so the model can see which properties exist and what they hold —
- *  otherwise it can't name a property path on first try. */
+ *  otherwise it can't name a property path on first try. Option-typed pickers
+ *  also surface their allowed values (or a loader hint) and run_code blocks a
+ *  code summary, so selection/rewrite requests succeed first time. */
 export function graphDigest(graph: FlowGraph): unknown {
   return {
-    nodes: graph.nodes.map((n) => ({
-      id: n.id,
-      type: n.type,
-      label: n.name,
-      position: n.position,
-      config: Object.fromEntries(
-        Object.entries(n.config ?? {}).map(([k, v]) => [k, compactDigestValue(v)]),
-      ),
-      outputs: (getBlockType(n.type)?.outputNames ?? getBlockType(n.type)?.outputs) ?? ["main"],
-    })),
+    nodes: graph.nodes.map((n) => {
+      const block = getBlockType(n.type);
+      const optionsHints = (block?.properties ?? [])
+        .filter((p) => p.type === "options")
+        .map((p) =>
+          p.loadOptionsMethod && LOAD_HINTS[p.loadOptionsMethod]
+            ? { name: p.name, use: LOAD_HINTS[p.loadOptionsMethod] }
+            : p.options?.length
+              ? { name: p.name, allowed: p.options.map((o) => o.value) }
+              : { name: p.name },
+        );
+      const code =
+        n.type === "run_code" && typeof n.config?.code === "string"
+          ? { language: "js", lines: n.config.code.split("\n").length, head: `${n.config.code.slice(0, 120)}${n.config.code.length > 120 ? "…" : ""}` }
+          : undefined;
+      // Structured properties get grammar guidance so set_prop writes land valid.
+      const structureHints = (block?.properties ?? [])
+        .filter((p) => p.type === "filter" || p.type === "switch" || p.type === "datetime")
+        .map((p) => ({ name: p.name, use: STRUCTURE_HINTS[p.type] }));
+      // collection-typed config arrays (e.g. an agent's tools) render their FULL
+      // item list so the model can extend or replace without unseen-truncation
+      // clobbering it. Strings join inline; objects summarize to name(subflow).
+      const collectionProps = new Set(
+        (block?.properties ?? []).filter((p) => p.type === "collection").map((p) => p.name),
+      );
+      // filter/switch condition trees render their full JSON (bounded ~1.5 KB)
+      // so the model can mirror an existing rule instead of guessing a shape.
+      const shapeProps = new Set(
+        (block?.properties ?? []).filter((p) => p.type === "filter" || p.type === "switch" || p.type === "datetime").map((p) => p.name),
+      );
+      const config = Object.fromEntries(
+        Object.entries(n.config ?? {}).map(([k, v]) => {
+          if (collectionProps.has(k) && Array.isArray(v)) {
+            return [k, (v as unknown[]).map(collectionItemSummary).join(", ")];
+          }
+          if (shapeProps.has(k) && v !== null && typeof v === "object") {
+            const json = JSON.stringify(v);
+            return [k, json && json.length > 1500 ? `${json.slice(0, 1500)}…` : json];
+          }
+          return [k, compactDigestValue(v)];
+        }),
+      );
+      return {
+        id: n.id,
+        type: n.type,
+        label: n.name,
+        position: n.position,
+        config,
+        outputs: block?.outputNames ?? block?.outputs ?? ["main"],
+        ...(optionsHints.length ? { options: optionsHints } : {}),
+        ...(structureHints.length ? { structure: structureHints } : {}),
+        ...(code ? { code } : {}),
+      };
+    }),
     edges: graph.edges.map((e) => ({
       id: e.id,
       source: e.source,
@@ -337,6 +616,21 @@ export function graphDigest(graph: FlowGraph): unknown {
       targetHandle: e.targetHandle ?? undefined,
     })),
   };
+}
+
+/** One collection entry → a compact, one-line description the model can echo
+ *  back to add_tool/set_prop (block type string, or `name(subflow)` for a
+ *  callable). */
+function collectionItemSummary(item: unknown): string {
+  if (typeof item === "string") return item;
+  if (item && typeof item === "object") {
+    const o = item as Record<string, unknown>;
+    const name = o.name ?? o.blockType ?? o.type ?? o.value;
+    return typeof o.subFlow === "string" && o.subFlow
+      ? `${String(name ?? "?")}(${o.subFlow})`
+      : String(name ?? JSON.stringify(o).slice(0, 60));
+  }
+  return String(compactDigestValue(item));
 }
 
 /** Bytes-conscious but still informative: scalars as-is, strings/JSON capped. */
@@ -400,11 +694,22 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   {
     name: "set_prop",
     description:
-      "Set a property on an existing block. nodeId can be the block's id or its visible label. path is the config key shown in the graph snapshot — use the bare config key (e.g. \"model\", \"timeout\") or dotted \"config.model\". use \"label\" to rename. value is the parsed value (number, string, boolean, object).",
+      "Set a property on an existing block. nodeId can be the block's id or its visible label. path is the config key shown in the graph snapshot — use the bare config key (e.g. \"model\", \"timeout\") or dotted \"config.model\". use \"label\" to rename. value is the parsed value (number, string, boolean, object). Option pickers only accept one of the values listed after \"allowed\".",
     schema: [
       S("nodeId", "string", "target node id or label"),
       S("path", "string", "config key to set (e.g. model) or label to rename"),
       S("value", "any", "the value to set"),
+    ],
+  },
+  {
+    name: "write_code",
+    description:
+      "Replace the code of a Custom Script (run_code) block with a new full body. nodeId/label picks the block; code is the COMPLETE JavaScript body (bare `return …` becomes the block's output). The code is syntax pre-checked before being saved; errors are reported with the problem. Prefer this over set_prop for code.",
+    schema: [
+      S("nodeId", "string", "target run_code node id or label"),
+      S("node", "string", "alias for nodeId"),
+      S("code", "string", "the complete JS body, e.g. return { doubled: input.number * 2 }"),
+      S("language", "string", "javascript (js is the only supported language)"),
     ],
   },
   {
@@ -419,7 +724,7 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   },
   {
     name: "delete_node",
-    description: "Remove a block and its connections. nodeId can be the block's id or its visible label.",
+    description: "DESTRUCTIVE: remove a block and its connections. Only call this when the user explicitly asked to delete or remove a block — never for testing, updating, renaming, or running a block. To test a block use test_node instead. nodeId can be the block's id or its visible label.",
     schema: [S("nodeId", "string", "target node id or label")],
   },
   {
@@ -428,9 +733,21 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
     schema: [S("nodeId", "string", "target node id or label")],
   },
   {
+    name: "add_tool",
+    description:
+      "Grant an AI Agent block an extra tool WITHOUT rewriting its whole tools list. nodeId/label picks the agent; tool is a block type string (e.g. \"web_search\", \"http_request\", \"run_code\" — any catalog block the agent may call) OR a callable object {\"name\":\"slug\",\"subFlow\":\"saved-flow-id\"}. Duplicates are rejected; the current tools list is shown in the graph snapshot.",
+    schema: [
+      S("nodeId", "string", "target agent node id or label"),
+      S("tool", "string", "block type to grant, or a JSON callable object {name, subFlow}"),
+    ],
+  },
+  {
     name: "test_node",
-    description: "Run a single block for real and report whether it passed. nodeId is required.",
-    schema: [S("nodeId", "string", "node to test")],
+    description: "Run ONE block for real and report whether it passed. Use this when the user asks to test, try, or check a single block. Never use delete_node for this — testing does NOT remove anything. Pass nodeId (id or label) and optionally testInput (a sample text or JSON payload the block should run on, e.g. text for a Chat Output block).",
+    schema: [
+      S("nodeId", "string", "node to test (id or label)"),
+      S("testInput", "any", "optional sample text or JSON payload to feed the block"),
+    ],
   },
   {
     name: "run_flow",

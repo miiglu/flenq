@@ -221,6 +221,33 @@ export default function Editor() {
     [agentId, syncFlags],
   );
 
+  const [focusRequest, setFocusRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
+  const [focusNonce, setFocusNonce] = useState(0);
+  const agentFocusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Voice-builder attention: select the block (opens the inspector), pulse a
+  // ring on it via data.agentFocus, and tell FlowCanvas to fit the viewport.
+  const focusOnNode = useCallback(
+    (nodeId: string) => {
+      setSelectedId(nodeId);
+      const nonce = focusNonce + 1;
+      setFocusNonce(nonce);
+      setFocusRequest({ nodeId, nonce });
+      setRfNodesRaw((prev) =>
+        prev.map((n) =>
+          n.id === nodeId
+            ? { ...n, selected: true, data: { ...n.data, agentFocus: nonce } }
+            : { ...n, selected: false, data: (n.data as Record<string, unknown>)?.agentFocus ? { ...n.data, agentFocus: undefined } : n.data },
+        ),
+      );
+      if (agentFocusTimer.current) clearTimeout(agentFocusTimer.current);
+      agentFocusTimer.current = setTimeout(() => {
+        setRfNodesRaw((prev) => prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, agentFocus: undefined } } : n)));
+      }, 2600);
+    },
+    [focusNonce],
+  );
+
   const applyAgentPatch = useCallback(
     (msg: unknown) => {
       if (!msg || typeof msg !== "object") return;
@@ -243,6 +270,7 @@ export default function Editor() {
         const ok = run["ok"] !== false;
         if (nodeId) {
           setRfNodesRaw((prev) => prev.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, execState: ok ? "success" : "error" } } : n)));
+          focusOnNode(nodeId);
         }
         setSaveState({ ok, msg: ok ? `Block test passed` : `Block test failed — ${String(run["error"] ?? "")}` });
         setTimeout(() => setSaveState(null), 4500);
@@ -278,6 +306,8 @@ export default function Editor() {
               ? prev.map((n) => (n.id === rf.id ? { ...n, ...rf, data: { ...n.data, ...rf.data } } : n))
               : [...prev, rf],
           );
+          const acted = event.nodeId && event.kind !== "delete" ? String(event.nodeId) : null;
+          if (acted) focusOnNode(acted);
         } else if (removedNode && event.kind === "delete") {
           setRfNodes((prev) => prev.filter((n) => n.id !== removedNode));
           setRfEdges((prev) => prev.filter((e) => e.source !== removedNode && e.target !== removedNode));
@@ -290,7 +320,7 @@ export default function Editor() {
         return;
       }
     },
-    [agentUndoRedo],
+    [agentUndoRedo, focusOnNode],
   );
 
   const voiceUserId = currentUser().id;
@@ -1367,6 +1397,7 @@ export default function Editor() {
               onSelectionChange={setSelectedId}
               onAdd={handleAddBlock}
               onTestNode={handleTestNode}
+              focusRequest={focusRequest}
             />
 
             <InspectorShell

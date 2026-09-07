@@ -26,7 +26,7 @@ import type { FlowGraph } from "@flenq/shared";
 import { runBuilderAgent } from "@flenq/engine";
 import { workersAiAdapter } from "../adapters/ai";
 import { createFlowBridge } from "../builder-bridge";
-import { applyGraphTool, BUILDER_TOOL_DEFS, graphDigest } from "../builder-tools";
+import { applyGraphTool, BUILDER_TOOL_DEFS, graphDigest, nodeRefOf, resolveNodeRef } from "../builder-tools";
 import type { GraphEvent } from "../builder-tools";
 import { runSingleNode, startTestInstance } from "../node-run";
 import { createEngineDb } from "../db/client";
@@ -42,6 +42,29 @@ const BUILDER_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 /** The builder's persona name — what it introduces itself as and recognizes
  *  when the user addresses it ("Flenq", "Flenq voice builder"). */
 const BUILDER_NAME = "Flenq";
+
+/** Deepgram Aura-1 (Workers AI `@cf/deepgram/aura-1`) speaker ids the voice can
+ *  be set to — the full 12-voice enum from Cloudflare's model reference:
+ *  angus, asteria, arcas, orion, orpheus, athena, luna, zeus, perseus, helios,
+ *  hera, stella. */
+const BUILDER_SPEAKERS = [
+  "asteria",
+  "luna",
+  "stella",
+  "athena",
+  "hera",
+  "orion",
+  "arcas",
+  "perseus",
+  "angus",
+  "orpheus",
+  "helios",
+  "zeus",
+] as const;
+
+/** DO-storage key that mirrors the current flow's voice across hibernation
+ *  wakes (class fields reset, so the speaker must come back from storage). */
+const VOICE_SPEAKER_KEY = "voice.speaker";
 
 const VoiceAgent = withVoice(Agent, { historyLimit: 20, maxMessageCount: 300 });
 
@@ -118,6 +141,114 @@ class NarrationPipe implements AsyncIterable<string> {
   }
 }
 
+/**
+ * Strips ReAct protocol out of streamed narration before the TTS reads it, so
+ * the voice never speaks the working protocol (`TOOL:`, `ANSWER:`, `<<role>>`
+ * lines and the brace-balanced JSON argument that follows a `TOOL:` call).
+ * Prose around calls survives verbatim; spans may split across streamed chunks
+ * (brace depth + string state carry across lines). The executor's own
+ * protocol-suppression only slashes protocol when a reply *opens* with it — a
+ * weak model that narrates prose before a tool call flips live-mode on, and
+ * every subsequent `TOOL: …{…}` token is streamed to the user. This filter
+ * runs at the voice boundary where the raw deltas actually arrive.
+ */
+class ProtocolSpeechFilter {
+  private pending = "";
+  private inJson = false;
+  private jsonDepth = 0;
+  private quote: string | null = null;
+  private esc = false;
+
+  push(raw: string, out: (speak: string) => void): void {
+    this.pending += raw;
+    let nl = this.pending.indexOf("\n");
+    while (nl !== -1) {
+      this.classify(this.pending.slice(0, nl), out);
+      this.pending = this.pending.slice(nl + 1);
+      nl = this.pending.indexOf("\n");
+    }
+  }
+
+  flush(out: (speak: string) => void): void {
+    if (!this.pending) return;
+    this.classify(this.pending, out);
+    this.pending = "";
+  }
+
+  private classify(line: string, out: (speak: string) => void): void {
+    let t = line.trim();
+    if (!t) return;
+    if (this.inJson) {
+      this.scanJson(line);
+      if (this.jsonDepth <= 0) this.inJson = false;
+      return;
+    }
+    if (/^TOOL\s*:/i.test(t)) return;
+    if (/^(ANSWER\s*:|<{2}\s*[a-zA-Z0-9_]+\s*>{2})/i.test(t)) return;
+    if (t.startsWith("{")) {
+      this.inJson = true;
+      this.scanJson(line);
+      if (this.jsonDepth <= 0) this.inJson = false;
+      return;
+    }
+    // Strip inline JSON objects mid-line (e.g. prose + {"type":...}) so the
+    // model's bare tool-call JSON is never spoken aloud.
+    const cleaned = this.stripInlineJson(line);
+    if (cleaned) out(cleaned);
+  }
+
+  /** Remove balanced {…} sub-objects from a line, returning the remaining prose. */
+  private stripInlineJson(line: string): string {
+    let out = "";
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] === "{") {
+        // Walk a brace-balanced JSON object, skipping it entirely.
+        let depth = 0;
+        let q: string | null = null;
+        let esc = false;
+        for (; i < line.length; i++) {
+          const c = line[i]!;
+          if (q) {
+            if (esc) esc = false;
+            else if (c === "\\") esc = true;
+            else if (c === q) q = null;
+          } else {
+            if (c === '"') q = '"';
+            else if (c === "{") depth++;
+            else if (c === "}") {
+              depth--;
+              if (depth === 0) { i++; break; }
+            }
+          }
+        }
+        // Skip trailing whitespace after the closing brace.
+        while (i < line.length && line[i] === " ") i++;
+      } else {
+        out += line[i]!;
+        i++;
+      }
+    }
+    return out.trim();
+  }
+
+  /** Track brace balance across (string-aware) JSON lines. */
+  private scanJson(line: string): void {
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i]!;
+      if (this.quote) {
+        if (this.esc) this.esc = false;
+        else if (c === "\\") this.esc = true;
+        else if (c === this.quote) this.quote = null;
+        continue;
+      }
+      if (c === '"') this.quote = '"';
+      else if (c === "{") this.jsonDepth++;
+      else if (c === "}") this.jsonDepth--;
+    }
+  }
+}
+
 /** Turn/connection-scoped identity captured at onTurn so detached tool calls
  *  can't read a stale `this` after the next turn starts. */
 interface TurnScope {
@@ -129,6 +260,14 @@ interface TurnScope {
 export class BuilderVoiceSession extends VoiceAgent<Env> {
   transcriber = new WorkersAIFluxSTT(this.env.AI);
   tts = new WorkersAITTS(this.env.AI);
+
+  /** Voice/personality selected by the user. Class fields reset on every
+   *  hibernation wake (onConnect does NOT rerun), so the current speaker is
+   *  mirrored in DO storage (`VOICE_SPEAKER_KEY`) and re-applied from there at
+   *  the top of each turn — otherwise the voice silently reverts to the SDK
+   *  default (asteria) after the first idle. */
+  private activeTtsSpeaker: string | null | undefined; // undefined = not loaded this wake
+  private ttsSpeakerApplied: string | null = null;
 
   /** In-memory write-through copy of the flow row's graph (mutated by tools,
    *  saved via PATCH after every change). `null` until a call authenticates. */
@@ -198,12 +337,51 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
     }
   }
 
-  async onCallStart(conn: Connection): Promise<void> {
+  /** Read the caller's requested voice/tone (`speaker`) from the WS upgrade
+   *  query and swap the flow's TTS voice to match (Deepgram Aura-1 id). */
+  onConnect(conn: Connection): void {
+    try {
+      const speaker = conn.uri ? new URL(conn.uri).searchParams.get("speaker") : null;
+      if (speaker && (BUILDER_SPEAKERS as readonly string[]).includes(speaker)) {
+        this.activeTtsSpeaker = speaker;
+        this.commitTtsSpeaker(speaker);
+        // Persisted so the choice survives hibernation (onConnect won't rerun).
+        void this.ctx.storage.put(VOICE_SPEAKER_KEY, speaker).catch(() => {});
+        log.info("builder.voice.speaker", "voice set", { speaker });
+      }
+    } catch {
+      // Malformed URL — keep the default voice.
+    }
+  }
+
+  /** Rebuild `this.tts` for the effective speaker. Called on connect and at the
+   *  top of every turn (class fields reset per wake, so the stored speaker is
+   *  reloaded from DO storage once — in-memory afterward for that wake). */
+  private async applyTtsSpeaker(): Promise<void> {
+    if (this.activeTtsSpeaker === undefined) {
+      try {
+        this.activeTtsSpeaker = ((await this.ctx.storage.get<string>(VOICE_SPEAKER_KEY)) as string | null) ?? null;
+      } catch {
+        this.activeTtsSpeaker = null;
+      }
+    }
+    this.commitTtsSpeaker(this.activeTtsSpeaker);
+  }
+
+  private commitTtsSpeaker(speaker: string | null): void {
+    if (speaker === this.ttsSpeakerApplied) return;
+    this.tts = speaker ? new WorkersAITTS(this.env.AI, { speaker }) : new WorkersAITTS(this.env.AI);
+    this.ttsSpeakerApplied = speaker;
+  }
+
+  async onCallStart(_conn: Connection): Promise<void> {
     this.broadcastJson({ type: "builder", status: "live" });
-    await this.speak(
-      conn,
-      `Hey — I'm ${BUILDER_NAME}, your voice flow builder. Tell me what to add, change, wire up, or test — or say undo to step back.`,
-    ).catch(() => {});
+    // No one-shot speak() here: it emits the transcript immediately but its audio
+    // is dropped when the user's first utterance arrives mid-synthesis (the SDK
+    // aborts the connection-wide TTS pipeline) or on a cold TTS call — the text
+    // shows but nothing is heard. The model introduces itself on the first turn
+    // instead (systemPrompt below), which rides the same streaming narration
+    // path every subsequent reply uses, so the intro is always audible.
   }
 
   onCallEnd(_conn: Connection): void {
@@ -215,6 +393,9 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
   }
 
   async onTurn(transcript: string, context: VoiceTurnContext): Promise<AsyncIterable<string>> {
+    // Re-apply the flow's chosen voice before any narration (it's lost from
+    // `this` on hibernation wakes unless reloaded from storage).
+    await this.applyTtsSpeaker();
     const identity = this.parseIdentity();
     if (!identity) {
       return this.pipeSingle("Sorry — I can't tell which flow this call is for. Reopen me from the editor.");
@@ -259,6 +440,7 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         return { role, content: m.content };
       });
       const adapter = workersAiAdapter(this.env.AI, this.env.FLENQ_AI_GATEWAY);
+      const filter = new ProtocolSpeechFilter();
       const result = await runBuilderAgent(adapter, {
         model: BUILDER_MODEL,
         systemPrompt,
@@ -269,10 +451,11 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         signal: context.signal,
         cancelCheck: () => Promise.resolve(context.signal.aborted),
         onEvent: (evt) => {
-          if (evt.type === "stream" && typeof evt.delta === "string") pipe.push(evt.delta);
+          if (evt.type === "stream" && typeof evt.delta === "string") filter.push(evt.delta, (s) => pipe.push(s));
         },
-        runTool: (name, args) => this.runGraphTool(name, args, scope),
+        runTool: (name, args) => this.runGraphTool(name, args, scope, transcript),
       });
+      filter.flush((s) => pipe.push(s));
       if (context.signal.aborted) pipe.finish("");
       else pipe.finish(result?.text ?? "");
     } catch (err) {
@@ -293,7 +476,12 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
 
   /** Tool dispatch — the model's observations are returned verbatim to the loop,
    *  so keep them short and name concrete outcomes (block label, run status). */
-  private async runGraphTool(name: string, args: Record<string, unknown>, scope: TurnScope): Promise<unknown> {
+  private async runGraphTool(
+    name: string,
+    args: Record<string, unknown>,
+    scope: TurnScope,
+    userText?: string,
+  ): Promise<unknown> {
     try {
       switch (name) {
         case "get_graph": {
@@ -314,20 +502,21 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         }
 
         case "test_node": {
-          const nodeId = String(args.nodeId ?? "");
           const graph = this.requireGraph();
-          const node = graph.nodes.find((n) => n.id === nodeId);
-          if (!node) return { ok: false, error: `No block with id "${nodeId}"` };
+          const resolved = resolveNodeRef(graph, nodeRefOf(args as never));
+          if (!resolved.ok) return resolved;
+          const node = resolved.node;
           const res = await runSingleNode(this.env, {
             type: node.type,
             config: node.config,
-            nodeId,
+            nodeId: node.id,
             ownerId: scope.userId,
+            input: normalizeTestInput(args.testInput),
           });
           this.broadcastJson({
             type: "graph",
             op: "test",
-            nodeId,
+            nodeId: node.id,
             run: { ok: res.ok, ...(res.error ? { error: res.error } : {}) },
           });
           if (res.ok) {
@@ -351,6 +540,22 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
 
         default: {
           const graph = this.requireGraph();
+          if (name === "delete_node") {
+            // Hard guard so a misread tool call can never wipe blocks: touching
+            // a delete tool requires the user to have actually asked for it in
+            // this exchange. "Test this block" must NOT delete it.
+            const asked =
+              /\b(delete|remove|take\s+out|take\s+off|get\s+rid\s+of|drop|erase|clear|trash)\b/i.test(
+                userText ?? "",
+              );
+            if (!asked) {
+              return {
+                ok: false,
+                error:
+                  "Removing blocks is destructive and you didn't ask to remove anything. If you want to delete a block, name it and say delete or remove.",
+              };
+            }
+          }
           const out = applyGraphTool(graph, name, args as never);
           if (!out.ok) return { ok: false, error: out.error };
           this.currentGraph = out.graph;
@@ -399,10 +604,10 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
               ...(ok
                 ? {}
                 : {
-                    error: String(extra.error ?? "a block failed"),
-                    failedNodeId: extra.failedNodeId ? String(extra.failedNodeId) : null,
-                    failedCount: typeof extra.failedCount === "number" ? extra.failedCount : null,
-                  }),
+                  error: String(extra.error ?? "a block failed"),
+                  failedNodeId: extra.failedNodeId ? String(extra.failedNodeId) : null,
+                  failedCount: typeof extra.failedCount === "number" ? extra.failedCount : null,
+                }),
             },
           });
           await this.speak(
@@ -410,7 +615,7 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
             ok
               ? "Your flow ran end to end without errors."
               : `Your flow had a failure, ${String(extra.error ?? "a block failed")}.`,
-          ).catch(() => {});
+          ).catch(() => { });
           return;
         }
       }
@@ -418,7 +623,7 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
       await this.speak(
         conn,
         "Still running. Watch the canvas for the live trace — I'll let you know the moment it finishes.",
-      ).catch(() => {});
+      ).catch(() => { });
     } finally {
       dispose();
     }
@@ -472,6 +677,10 @@ function buildSystemPrompt(
     "",
     "Rules:",
     "- Never claim an edit you did not make. Your edit is only real once its tool returned ok.",
+    "- If a request lacks a crucial detail — which block, which property, or what value — ASK the user",
+    "  up front, listing the concrete options you have (for example the blocks on the canvas, or",
+    "  the properties that block supports). Never guess a block, property, or value when more than",
+    "  one is possible. A tool error that names candidates is a signal to ask, not to guess.",
     "- If a tool errors, tell the user in one short sentence and try once more with corrected arguments;",
     "  after two failures, stop and ask them to rephrase.",
     "- Do not mention node ids, tool names, or JSON. Call blocks by their labels.",
@@ -489,4 +698,13 @@ function buildSystemPrompt(
     )
     .concat("## Canvas right now", JSON.stringify(graphDigest(graph)), "")
     .join("\n");
+}
+
+/** Turn a free-text testInput value into the inbound-event shape executors read:
+ *  a string becomes an inbound chat message ({ message: { text } }), an object
+ *  is passed through untouched, anything else yields no input. */
+function normalizeTestInput(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "string") return value ? { message: { text: value } } : undefined;
+  if (value && typeof value === "object") return value as Record<string, unknown>;
+  return undefined;
 }

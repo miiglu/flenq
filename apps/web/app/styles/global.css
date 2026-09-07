@@ -129,3 +129,12 @@ body {
   background: var(--cds-layer-02);
   color: var(--cds-text-primary);
 }
+
+/* Carbon tooltips/popovers use z('floating') = 6000, which is BELOW the modal
+   (z('modal') = 9000) — so tooltips on controls under a modal get hidden.
+   Bump the floating layers above the modal. */
+.cds--popover,
+.cds--tooltip,
+.cds--toggletip {
+  z-index: 10000 !important;
+}

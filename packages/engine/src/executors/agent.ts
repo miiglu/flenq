@@ -146,7 +146,14 @@ function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef
         kind: subFlow ? "callable" : "block",
         ...(subFlow ? { subFlow } : {}),
         ...(label && label !== name ? { label } : {}),
-        schema: subFlow ? parseSchema(o.schema) : blockToolSchema(name),
+        // Block tools derive their schema from the block catalog; a caller
+        // that supplied an explicit schema (e.g. the voice builder's graph
+        // tools, which are not catalog blocks) keeps its declared schema.
+        schema: subFlow
+          ? parseSchema(o.schema)
+          : blockToolSchema(name).length
+            ? blockToolSchema(name)
+            : parseSchema(o.schema),
       };
     }
   }
@@ -412,7 +419,12 @@ function extractBareJsonCalls(
     if (!name) {
       for (const [candidate, def] of Object.entries(toolMap)) {
         if (def.kind === "callable" || !Array.isArray(def.schema) || !def.schema.length) continue;
-        if (def.schema.every((p) => keys.includes(p.name))) {
+        const schemaNames = def.schema.map((p) => p.name);
+        // Match if every key the model provided is a declared param for this
+        // tool.  Requiring the schema to be a *superset* of keys (rather than
+        // the schema being a subset of keys) lets optional params like x/y or
+        // sourceHandle be omitted without breaking the match.
+        if (keys.every((k) => schemaNames.includes(k))) {
           name = candidate;
           break;
         }

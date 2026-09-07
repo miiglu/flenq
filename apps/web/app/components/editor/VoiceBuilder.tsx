@@ -20,7 +20,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useVoiceAgent } from "@cloudflare/voice/react";
 import type { TranscriptMessage } from "@cloudflare/voice";
-import { Button } from "@carbon/react";
+import { Button, Dropdown } from "@carbon/react";
 import {
   ChevronDown,
   ChevronUp,
@@ -98,6 +98,21 @@ const DOT: Record<string, string> = {
   run: "#f1c21b",
 };
 
+const VOICE_HOSTS = [
+  { id: "asteria", name: "Asteria (feminine, energized)" },
+  { id: "luna", name: "Luna (feminine, friendly)" },
+  { id: "stella", name: "Stella (feminine, clear)" },
+  { id: "athena", name: "Athena (feminine, calm)" },
+  { id: "hera", name: "Hera (feminine, warm)" },
+  { id: "orion", name: "Orion (masculine, calm)" },
+  { id: "arcas", name: "Arcas (masculine, natural)" },
+  { id: "perseus", name: "Perseus (masculine, confident)" },
+  { id: "angus", name: "Angus (masculine, warm Irish)" },
+  { id: "orpheus", name: "Orpheus (masculine, professional)" },
+  { id: "helios", name: "Helios (masculine, British)" },
+  { id: "zeus", name: "Zeus (masculine, authoritative)" },
+];
+
 export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBuilderProps) {
   const [open, setOpen] = useState(false);
   const [micStage, setMicStage] = useState<"idle" | "requesting" | "denied">("idle");
@@ -106,12 +121,15 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
   const [logs, setLogs] = useState<GraphLog[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [speaker, setSpeaker] = useState("asteria");
+  const [showSettings, setShowSettings] = useState(false);
 
   const voice = useVoiceAgent({
     agent: "flenq-builder",
     name: flowId ? `${userId}:${flowId}` : `${userId}:no-flow`,
     host: engineHost(),
     enabled: !!flowId,
+    query: { speaker },
   });
 
   const lastMsg = voice.lastCustomMessage as unknown;
@@ -175,19 +193,49 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
     }
   };
 
-  const active = voice.connected;
+const active = voice.connected;
   const statusLabel =
     voice.status === "listening"
-      ? "Listening…"
+      ? "Listening"
       : voice.status === "thinking"
-        ? "Thinking…"
+        ? "Thinking"
         : voice.status === "speaking"
-          ? "Speaking…"
-          : active
-            ? "Connected"
-            : "Ready";
+          ? "Speaking"
+          : voice.status === "idle"
+            ? "Ready"
+            : "…";
   const live = voice.status !== "idle";
+  const speaking = voice.status === "speaking";
   const dotColor = voice.error ? "#fa4d56" : live ? "#24a148" : active ? "#0f62fe" : "#6f6f6f";
+
+  // Voice-synced starburst: a 24-spoke ring behind the floating tab whose spoke
+  // length dances with a smoothed random walk, driven by requestAnimationFrame
+  // while the agent is actually speaking (status === "speaking"). rAF + direct
+  // style writes keep it cheap — no React re-renders per frame.
+  const burstRef = useRef<HTMLDivElement | null>(null);
+  const burstCount = 24;
+  useEffect(() => {
+    if (!speaking || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
+    const heights = Array.from({ length: burstCount }, () => 0.4 + Math.random() * 0.35);
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      const node = burstRef.current;
+      if (node) {
+        for (let i = 0; i < heights.length; i++) {
+          const target = 0.4 + Math.random() * 0.6;
+          heights[i] += (target - heights[i]) * Math.min(1, dt * 7);
+          const el = node.children[i] as HTMLElement | undefined;
+          el?.style.setProperty("--h", heights[i].toFixed(3));
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [speaking]);
 
   const submitText = () => {
     const t = text.trim();
@@ -305,6 +353,7 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
               <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", padding: "0.5rem 0.75rem", borderTop: "1px solid var(--cds-border-subtle-01, #e0e0e0)" }}>
                 <Button kind="ghost" size="sm" hasIconOnly renderIcon={showText ? ChevronUp : ChevronDown} iconDescription="Type a message" onClick={() => setShowText((s) => !s)} tooltipPosition="top" />
                 <Button kind="ghost" size="sm" hasIconOnly renderIcon={voice.isMuted ? MicrophoneOffFilled : MicrophoneFilled} iconDescription={voice.isMuted ? "Unmute" : "Mute"} onClick={voice.toggleMute} tooltipPosition="top" />
+                <Button kind="ghost" size="sm" hasIconOnly renderIcon={ChevronUp} iconDescription={showSettings ? "Hide voice settings" : "Voice settings"} onClick={() => setShowSettings((s) => !s)} tooltipPosition="top" />
                 {live ? (
                   <Button kind="danger" size="sm" renderIcon={PhoneFilled} onClick={voice.endCall} style={{ marginLeft: "auto" }}>
                     End call
@@ -315,6 +364,25 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
                   </Button>
                 )}
               </div>
+
+              {/* Voice settings (tone/personality via Deepgram Aura-1 speaker) */}
+              {showSettings && (
+                <div style={{ padding: "0.5rem 0.75rem", borderTop: "1px solid var(--cds-border-subtle-00, #e0e0e0)", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                  <span style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)" }}>Voice</span>
+                  <Dropdown
+                    id="voice-speaker"
+                    titleText=""
+                    label={VOICE_HOSTS.find((v) => v.id === speaker)?.name ?? "Choose a voice"}
+                    items={VOICE_HOSTS}
+                    itemToString={(v) => (v ? v.name : "")}
+                    selectedItem={VOICE_HOSTS.find((v) => v.id === speaker) ?? null}
+                    onChange={(e) => {
+                      if (e.selectedItem) setSpeaker(e.selectedItem.id);
+                    }}
+                  />
+                  <span style={{ fontSize: "0.66rem", color: "var(--cds-text-placeholder)" }}>Takes effect on the next call.</span>
+                </div>
+              )}
 
               {/* Text fallback (chevron, default off) */}
               {showText && (
@@ -341,25 +409,52 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
         </div>
       )}
 
-      {/* Floating tab */}
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        title={flowId ? "Voice builder" : "Open a flow first to use the voice builder"}
-        style={{
-          display: "flex", alignItems: "center", gap: "0.45rem", cursor: flowId ? "pointer" : "not-allowed",
-          background: "var(--cds-layer-02, #fff)", border: "1px solid var(--cds-border-subtle-01, #e0e0e0)",
-          borderRadius: 999, height: 38, padding: "0 0.9rem",
-          boxShadow: "0 4px 14px rgba(0,0,0,0.12)", color: "var(--cds-text-primary)",
-          opacity: flowId ? 1 : 0.55, fontFamily: "Geist", fontSize: "0.8rem", fontWeight: 500,
-        }}
-        aria-expanded={open}
-      >
-        <Headset size={18} aria-hidden />
-        <span>Voice</span>
-        <span style={{ width: 7, height: 7, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
-        {open ? <ChevronDown size={14} aria-hidden /> : <ChevronUp size={14} aria-hidden />}
-      </button>
+      {/* Floating tab — starburst ring sits BEHIND the pill */}
+      <div style={{ position: "relative" }}>
+        {speaking && (
+          <div
+            ref={burstRef}
+            aria-hidden
+            style={{ position: "absolute", left: "50%", top: "50%", width: 0, height: 0, zIndex: 0 }}
+          >
+            {Array.from({ length: burstCount }).map((_, i) => (
+              <span
+                key={i}
+                style={{
+                  position: "absolute",
+                  width: 4,
+                  height: 200,
+                  left: -2,
+                  top: -100,
+                  transform: `rotate(${i * (360 / burstCount)}deg) scaleY(var(--h, 0.5))`,
+                  transformOrigin: "50% 50%",
+                  background: "linear-gradient(to top, rgba(36,161,72,0) 0%, #24a148 45%, rgba(36,161,72,0.7) 100%)",
+                  borderRadius: 999,
+                  opacity: 0.55,
+                }}
+              />
+            ))}
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          title={flowId ? "Voice builder" : "Open a flow first to use the voice builder"}
+          style={{
+            display: "flex", alignItems: "center", gap: "0.45rem", cursor: flowId ? "pointer" : "not-allowed",
+            background: "var(--cds-layer-02, #fff)", border: "1px solid var(--cds-border-subtle-01, #e0e0e0)",
+            borderRadius: 999, height: 38, padding: "0 0.9rem", position: "relative",
+            boxShadow: "0 4px 14px rgba(0,0,0,0.12)", color: "var(--cds-text-primary)",
+            opacity: flowId ? 1 : 0.55, fontFamily: "Geist", fontSize: "0.8rem", fontWeight: 500,
+          }}
+          aria-expanded={open}
+        >
+          <Headset size={18} aria-hidden />
+          <span>Voice</span>
+          <span style={{ width: 7, height: 7, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
+          {open ? <ChevronDown size={14} aria-hidden /> : <ChevronUp size={14} aria-hidden />}
+        </button>
+      </div>
     </div>
   );
 }

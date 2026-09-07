@@ -54,6 +54,8 @@ export interface SingleNodeRequest {
   config?: Record<string, unknown>;
   nodeId?: string;
   ownerId?: string;
+  /** Sample inbound payload for the block to run on (test_node testInput). */
+  input?: Record<string, unknown>;
   signal?: AbortSignal;
 }
 
@@ -81,6 +83,7 @@ export async function runSingleNode(env: Env, req: SingleNodeRequest): Promise<S
       step: inlineStep,
       callFlow,
       globals: req.ownerId ? { ownerId: req.ownerId } : {},
+      input: req.input,
       log: () => {},
       signal,
     } as never);

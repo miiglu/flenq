@@ -79,7 +79,7 @@ const groupColor: Record<string, string> = {
 
 export const BaseNode = memo(function BaseNode(props: NodeProps) {
   const type = props.type ?? "unknown";
-  const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string; fnKind?: string; execState?: "running" | "success" | "error" };
+  const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string; fnKind?: string; execState?: "running" | "success" | "error"; agentFocus?: number };
   // Function blocks reuse the palette logo: fx for a plain Function, Flow for a callable.
   const Icon =
     type === "custom"
@@ -110,6 +110,16 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
             }
           : undefined;
 
+  // Voice-builder focus pulse: a brief ring when the agent just acted on this
+  // block (data.agentFocus set by the editor on {type:"graph"} apply/test).
+  const agentFocusStyle: React.CSSProperties = data.agentFocus
+    ? {
+        boxShadow: `0 0 0 3px ${accent}, 0 0 20px ${accent}`,
+        borderColor: accent,
+        animation: "flenq-agent-pulse 1.2s ease-out 2",
+      }
+    : undefined;
+
   // Output handles: switch -> one per case name + default; condition -> Match/Else;
   // everything else -> single main output.
   const outputs: Array<{ id: string; label: string }> =
@@ -136,6 +146,7 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         boxShadow: selected ? "0 0 0 1px var(--cds-focus)" : "0 1px 3px rgba(0,0,0,0.08)",
         transition: "box-shadow 150ms ease, border-color 150ms ease",
         ...execStyle,
+        ...agentFocusStyle,
       }}
     >
       {/* Execution status badge — corner icon: ✓ success / ✕ error / ⏳ running */}
@@ -261,6 +272,11 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         @keyframes flenq-exec-pulse {
           0%, 100% { box-shadow: 0 0 0 2px ${accent}, 0 0 6px ${accent}; }
           50% { box-shadow: 0 0 0 3px ${accent}, 0 0 18px ${accent}; }
+        }
+        @keyframes flenq-agent-pulse {
+          0% { box-shadow: 0 0 0 0 ${accent}; }
+          40%, 60% { box-shadow: 0 0 0 8px ${accent}, 0 0 24px ${accent}; }
+          100% { box-shadow: 0 0 0 3px ${accent}, 0 0 16px ${accent}; }
         }
         @keyframes flenq-badge-spin {
           from { transform: rotate(0deg); }
