@@ -140,7 +140,30 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
     if (voice.connected) setMicStage("idle");
   }, [voice.connected]);
 
+  const [micPerm, setMicPerm] = useState<PermissionState | null>(null);
+
+  // Browser mic-permission state, surfaced so the gate never silently fails.
+  useEffect(() => {
+    if (typeof navigator.permissions?.query !== "function") return;
+    let cancelled = false;
+    navigator.permissions
+      .query({ name: "microphone" as PermissionName })
+      .then((s) => {
+        if (cancelled) return;
+        setMicPerm(s.state);
+        s.onchange = () => setMicPerm(s.state);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleStart = async () => {
+    // startCall() silently no-ops (and never opens the mic) unless the SDK
+    // transport is already connected — so only allow it once the socket is
+    // live, or the "call" looks started but has no audio/mic.
+    if (!voice.connected) return;
     setMicStage("requesting");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -214,13 +237,23 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
               <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--cds-text-secondary)", lineHeight: 1.45 }}>
                 Build flows by voice — tell Flenq what to add, change, wire up, or test. Use a quiet room; you can also type below once connected.
               </p>
+              {typeof micPerm === "string" && (
+                <p style={{ margin: 0, fontSize: "0.72rem", color: micPerm === "denied" ? "#da1e28" : "var(--cds-text-secondary)", fontWeight: micPerm === "denied" ? 600 : 500 }}>
+                  {micPerm === "granted" ? "Mic access: granted" : micPerm === "denied" ? "Mic access: blocked — allow it in your browser settings" : "Mic access: will ask on start"}
+                </p>
+              )}
               {micStage === "denied" && (
                 <p style={{ margin: 0, fontSize: "0.75rem", color: "#da1e28" }}>
                   Microphone blocked. Allow mic access for this site in your browser, then try again.
                 </p>
               )}
-              <Button kind="tertiary" size="sm" renderIcon={PhoneFilled} onClick={handleStart} disabled={micStage === "requesting" || !flowId}>
-                {micStage === "requesting" ? "Requesting mic…" : "Start call"}
+              {!voice.connected && flowId && (
+                <p style={{ margin: 0, fontSize: "0.75rem", color: "#fa4d56", fontWeight: 600 }}>
+                  {voice.error ? String(voice.error) : "Connecting to the voice builder — if this stays, check that the engine is deployed with the builder."}
+                </p>
+              )}
+              <Button kind="tertiary" size="sm" renderIcon={PhoneFilled} onClick={handleStart} disabled={micStage === "requesting" || !flowId || !voice.connected} tooltipPosition="bottom">
+                {micStage === "requesting" ? "Requesting mic…" : !voice.connected ? "Connecting…" : "Start call"}
               </Button>
               {!flowId && (
                 <p style={{ margin: 0, fontSize: "0.72rem", color: "var(--cds-text-placeholder)" }}>Open and save a flow first — the builder edits the flow you have open.</p>
@@ -271,9 +304,15 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
               <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", padding: "0.5rem 0.75rem", borderTop: "1px solid var(--cds-border-subtle-01, #e0e0e0)" }}>
                 <Button kind="ghost" size="sm" hasIconOnly renderIcon={showText ? ChevronUp : ChevronDown} iconDescription="Type a message" onClick={() => setShowText((s) => !s)} tooltipPosition="top" />
                 <Button kind="ghost" size="sm" hasIconOnly renderIcon={voice.isMuted ? MicrophoneOffFilled : MicrophoneFilled} iconDescription={voice.isMuted ? "Unmute" : "Mute"} onClick={voice.toggleMute} tooltipPosition="top" />
-                <Button kind="danger" size="sm" renderIcon={PhoneFilled} onClick={voice.endCall} style={{ marginLeft: "auto" }}>
-                  End call
-                </Button>
+                {live ? (
+                  <Button kind="danger" size="sm" renderIcon={PhoneFilled} onClick={voice.endCall} style={{ marginLeft: "auto" }}>
+                    End call
+                  </Button>
+                ) : (
+                  <Button kind="tertiary" size="sm" renderIcon={PhoneFilled} onClick={handleStart} disabled={micStage === "requesting" || !voice.connected} style={{ marginLeft: "auto" }}>
+                    {micStage === "requesting" ? "Requesting mic…" : "Start call"}
+                  </Button>
+                )}
               </div>
 
               {/* Text fallback (chevron, default off) */}
