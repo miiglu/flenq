@@ -230,7 +230,7 @@ billing under premium", "name all blocks with prefix `shop-`", "never add more t
 
 | Step | File | Change |
 |---|---|---|
-| 1 | `apps/engine/wrangler.jsonc` | `FlenqBuilder`/`BuilderVoiceSession` DO binding + SQLite migration; confirm AI binding present |
+| 1 | `apps/engine/package.json` + `wrangler.jsonc` | add deps `agents`, `@cloudflare/voice` (+ `@cloudflare/voice/react` for the hook types); `FlenqBuilder`/`BuilderVoiceSession` DO binding + SQLite migration (AI binding already present) |
 | 2 | `apps/engine/src/durable/builder-voice.ts` (new) | the `withVoice` agent + lifecycle hooks (§3.1) |
 | 3 | `apps/engine/src/builder-tools.ts` (new) | graph tool appliers sharing `validateGraph`/catalog (pure, unit-testable, no DO imports) |
 | 4 | `apps/engine/src/handlers.ts` | route `/agents/flenq-builder/*` via `routeAgentRequest` (non-conflicting prefix) |
