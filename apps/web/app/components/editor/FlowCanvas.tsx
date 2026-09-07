@@ -15,7 +15,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Tile, ClickableTile, Button } from "@carbon/react";
-import { Plug, Calendar, Chat } from "@carbon/icons-react";
+import { Plug, Calendar } from "@carbon/icons-react";
 import { BaseNode } from "./nodes/BaseNode";
 import { createNodeId } from "~/lib/graph";
 import { BLOCK_TYPES } from "@flenq/shared";
@@ -59,8 +59,6 @@ export function FlowCanvas({
   onAdd,
   edgeExec,
   onTestNode,
-  hasWebChat,
-  onOpenChat,
 }: {
   nodes: Node[];
   edges: Edge[];
@@ -71,8 +69,6 @@ export function FlowCanvas({
   /** Per-edge execution state: "active" = token traveling, "done" = traveled. */
   edgeExec?: Record<string, "active" | "done">;
   onTestNode?: (nodeId: string) => void;
-  hasWebChat?: boolean;
-  onOpenChat?: () => void;
 }) {
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => onNodesChange?.(applyNodeChanges(changes, nodes)),
@@ -278,21 +274,6 @@ export function FlowCanvas({
           >
             Delete
           </button>
-        </div>
-      )}
-
-      {hasWebChat && onOpenChat && (
-        <div style={{ position: "absolute", right: 16, bottom: 16, zIndex: 5 }}>
-          <Button
-            kind="primary"
-            size="lg"
-            hasIconOnly
-            iconDescription="Open chat"
-            tooltipPosition="top"
-            renderIcon={Chat}
-            onClick={onOpenChat}
-            style={{ borderRadius: "50%", width: 48, height: 48, boxShadow: "0 4px 12px rgba(0,0,0,0.18)" }}
-          />
         </div>
       )}
 

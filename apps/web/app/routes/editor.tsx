@@ -1265,11 +1265,6 @@ export default function Editor() {
               onSelectionChange={setSelectedId}
               onAdd={handleAddBlock}
               onTestNode={handleTestNode}
-              hasWebChat={hasWebChat}
-              onOpenChat={() => {
-                setInspectorCollapsed(false);
-                setInspectorTab("chat");
-              }}
             />
 
             <InspectorShell

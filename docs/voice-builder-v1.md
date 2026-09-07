@@ -36,21 +36,23 @@ Status legend: 🟡 planned · ⬜ not built · ✅ built
 
 ## 1. What the user experiences
 
-1. In the editor, click the **headset button** in the canvas toolbar (next to Run). A slim
-   **Voice Builder strip** docks at the bottom (same home as the ChatPanel dock, separate tab).
-2. **Start Call** — mic opens; status pill: `listening → thinking → speaking`, with live
-   `interimTranscript` (fast feedback), `audioLevel`, mute.
+1. In the editor, click the **headset button** in a **floating tab at bottom-center**, below/next to
+   the floating **Run** pill (the existing chat panel stays untouched).
+2. **Start Call** opens the pre-call mic-permission gate (explains "build flows by voice — need mic
+   access"), then the browser prompt. Status pill: `listening → thinking → speaking`, with live
+   `interimTranscript`, `audioLevel`, mute.
 3. Talk like: *"add a webhook block named Orders, connect it to a Custom Script, and have the script
    score each order. Use 5000ms timeout."*
 4. Blocks light up on the canvas **as the agent applies each tool** (same node highlight/edge
    animation the editor already uses for runs). The agent narrates: *"Added Orders webhook, connected
    to Score script, timeout set to 5 seconds."*
-5. Say *"undo"* → the last change reverts (shared undo stack). Say *"save and run it"* → draft saved
-   to D1 and one test run executes; the agent reads back pass/fail.
-6. **End Call** closes the mic-only session. The transcript stays in the strip for review.
+5. Say *"test that node"* → `test_node` runs with the spoken result. Say *"run the flow"* → full
+   `run_flow` executes and the agent reads back pass/fail + key output. Say *"undo"* → last change
+   reverts (shared undo stack). Say *"save"* → draft persisted to D1.
+6. **End Call** closes the mic-only session. The transcript stays in the tab for review.
 
-Controls on the strip: Start/End, Mute, status pill, live transcript, last graph events (`➕ node`,
-`🔗 edge`, `✏️ prop`, `↩️ undo`, `💾 saved`, `▶️ ran: ok/fail`).
+Controls on the tab: Start/End, Mute, status pill, live transcript, last graph events (`➕ node`,
+`🔗 edge`, `✏️ prop`, `↩️ undo`, `💾 saved`, `▶️ ran: ok/fail`, `🧪 node: ok/fail`).
 
 ---
 
@@ -119,10 +121,13 @@ export class BuilderVoiceSession extends BuilderVoice<Env> {
   }
   onCallStart(conn) { /* broadcast {type:"builder-status", status:"live"} */ }
   onCallEnd(conn)   { /* save memory, cleanup */ }
-  onInterrupt(conn) { /* user started talking mid-TTS → cancel loop */ }
+  onInterrupt(conn) { /* user started talking mid-TTS → abort the running onTurn
+                        (signal.abort) so the next utterance drives a clean turn */ }
 
   async onTurn(transcript, ctx) {
     // graph applier + agent loop; returns AsyncIterable<string> narrations
+    // — each narration chunk is spoken as it streams (sentence-chunked TTS),
+    // so feedback is real-time even while a step is still running.
   }
 }
 ```
@@ -164,17 +169,31 @@ batched (each speech utterance = one agent step, maxSteps 8) — parallel-write 
 
 Reuse the existing engine agent executor (`packages/engine/src/executors/agent.ts` ReAct loop +
 `describeTools`), fed with:
-- **system prompt** = hardcoded builder rails + optional per-flow user prompt;
+- **system prompt** = hardcoded builder rails + conversational rails + optional per-flow user prompt;
 - **tool map** = the graph tools above (ToolDefs `kind:"block"` reusing `blockToolSchema`, or explicit
   `schema` params);
 - **transcript** as the user turn; **context.messages** (SQLite) as prior turns;
-- **maxSteps 8** clamp; reuse the cancel/memory machinery.
+- **maxSteps 8** clamp; reuse the cancel/memory machinery;
+- **`context.signal` → `input.signal` + `cancelCheck`**: a barge-in during TTS aborts the running
+  loop so the new utterance starts fresh.
+
+**Conversational rails (must be in the system prompt — this is what makes it a conversation, not a
+command bot):**
+- Understand intent from full call context (`context.messages`), not just the last utterance —
+  implicit references resolve ("that webhook we added", "the timeout on it").
+- **Confirm before acting when ambiguous**: restate the plan ("so: webhook named Orders, then a
+  Script that scores — right?") and only act on a yes. Ambiguity → ask one targeted question, never
+  guess silently.
+- **Narrate outcomes conversationally, one short line each** ("added Orders, connected it to the
+  script — it'll fire on every webhook call"). No "tool executed" jargon, no long dumps.
+- **Never interrupt yourself mid-action**; if the user speaks, stop and address what they said.
+- Keep spoken replies short (voice); on completing a requested edit, hand control back
+  ("want me to connect the next block too?").
 
 Speaker rails (hardcoded, not overridable):
 - Only catalog blocks (`packages/shared/catalog/blocks.ts`); never invent a type.
 - Never touch deployed instances — edits target the **draft** only.
 - Confirm destructive edits (delete, disconnect) by restating the action first; undo always available.
-- Keep spoken replies short (voice); narrate tool results in one line each.
 
 ### 3.4 Prompt control
 
@@ -195,7 +214,11 @@ billing under premium", "name all blocks with prefix `shop-`", "never add more t
 
 - `useVoiceAgent({ agent: "flenq-builder", name: ownerKey, host })` (owned by the signed-in user;
   `beforeCallStart` enforces ownership server-side).
-- Renders the dock strip (§1); `sendText` fallback input hidden behind a chevron (default off).
+- **Placement (locked):** a **floating tab at bottom-center**, below/adjacent to the floating Run
+  pill; `ChatPanel` floating button removed as redundant (voice replaces the builder-chat role).
+- **Mic gate (locked):** Start Call → pre-call gate ("build flows by voice — need mic access") →
+  browser permission → `startCall()`.
+- Renders the tab UI (§1); `sendText` fallback input hidden behind a chevron (default off).
 - `lastCustomMessage` (type `"graph"`) → `applyAgentPatch` → action log; `"builder-status"` →
   status pill; narration arrives as TTS audio (no extra rendering needed) + transcript row.
 - Mute, output-device pick (`setSinkId` where available), mic level, interim transcript.
@@ -234,7 +257,7 @@ billing under premium", "name all blocks with prefix `shop-`", "never add more t
 | 2 | `apps/engine/src/durable/builder-voice.ts` (new) | the `withVoice` agent + lifecycle hooks (§3.1) |
 | 3 | `apps/engine/src/builder-tools.ts` (new) | graph tool appliers sharing `validateGraph`/catalog (pure, unit-testable, no DO imports) |
 | 4 | `apps/engine/src/handlers.ts` | route `/agents/flenq-builder/*` via `routeAgentRequest` (non-conflicting prefix) |
-| 5 | `packages/engine/src/executors/builder.ts` (new) | builder agent loop: build system prompt + tool map → reuse agent executor; register if it should be a block (it is NOT — platform surface, but executor reused) |
+| 5 | `packages/engine/src/executors/builder.ts` (new) | builder agent loop: conversational system prompt + tool map → reuse agent executor; wire `signal`/`cancelCheck` from the voice turn for barge-in abort; streaming narration via `for await` chunks |
 | 6 | `apps/web/app/components/editor/VoiceBuilder.tsx` (new) | dock strip + `useVoiceAgent` (§3.6) |
 | 7 | `apps/web/app/routes/editor.tsx` | `applyAgentPatch` bridge → action log; headset toggle; undo/redo command handler |
 | 8 | `packages/shared/src/flow/graph.ts` (+ catalog) | export `blockToolSchema`-style schemas for the graph tools so `describeTools` renders correctly |
@@ -258,12 +281,14 @@ harmless "Status: connecting").
 
 ---
 
-## 8. Open decisions (answer before build)
+## 8. Open decisions (ANSWERED 2026-09-07)
 
-- **Mic-permission flow:** browser prompts on Start Call — accept the platform default Chrome prompt,
-  or build a small pre-call gate explaining what voice will do?
-- **`test_node` / `run_flow` depth in v1:** full test-run with spoken result, or narration-only
-  ("saved, ready to test") in the first cut?
-- **Builder prompt location:** a per-flow `builderPrompt` on the flow row (my default), or a
-  user-scoped global default that flows inherit?
-- **Voice strip vs ChatPanel dock:** replace the ChatPanel dock, or side-by-side tabs?
+All three locked with the user:
+
+- **Mic-permission gate: YES** — a small pre-call gate explaining "this lets you build flows by
+  voice — need mic access" before the browser prompt fires.
+- **Agent tests in v1 — BOTH**: single-node `test_node` AND full `run_flow`, with the result spoken
+  back (pass/fail + key output). No narration-only cut.
+- **Voice UI = separate floating tab at bottom-center**, below/adjacent to the floating Run pill.
+  The **floating chat FAB icon** on the canvas (`FlowCanvas.tsx`) is **removed** as redundant — the
+  chat **panel itself stays** and remains reachable via the inspector's Chat tab.
