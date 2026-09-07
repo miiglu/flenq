@@ -757,6 +757,37 @@ Custom Script (`run_code`) scoped + specced in `docs/spec.md` §3.15. Decisions 
 
 ---
 
+## 6g. Session log — 2026-09-07 (Custom Script: QuickJS-WASM runner implemented + verified)
+
+The phrase from §6f was **"we run the wrapped user body as a plain async function"** — that plan relied on
+`new Function`/`eval`, which **Cloudflare Workers bans at request time** (Code generation from strings
+disallowed). This session replaced it with a real in-VM sandbox:
+
+- **Decision:** `apps/code-runner` executes user code inside **QuickJS compiled to WASM**
+  (`quickjs-emscripten-core` + `@jitl/quickjs-wasmfile-release-sync`). Sync variant: regular async
+  functions work, and we don't need asyncify (no host-async-called-from-JS); `new Function`/`eval` and
+  `node:vm` are both unavailable on Workers — this is the sandbox.
+- **`.wasm` static import:** `wrangler deploy --dry-run` confirms `quickjs.wasm` ships as a sibling
+  asset and is loaded via a static `import wasmModule from "...quickjs.wasm"` (pre-compiled module,
+  no runtime fetch/compile — the sanctioned Workers pattern). Total bundle 595KB gzip 252KB.
+- **Runner shape:** fresh runtime+context per request; wraps user code as
+  `"use strict"; const input = <literal>; const globals = <literal>; (async () => { <code> })()`;
+  `memoryLimitBytes: 256MB`; interrupt handler + low-frequency microtask polling (`POLL_INTERVAL_MS=4`)
+  replace naive `Promise.all` waiting — a never-resolving async now returns
+  `{ok:false,error:"code timed out",durationMs:5000}` instead of a Cloudflare 1102; host
+  `setTimeout`/`setInterval`/`setImmediate`/clears are bridged so async bodies can await real delays;
+  `resultHandle` always disposed; QuickJS `setProp` **borrows** (caller disposes handles it passes).
+- **Tests/verification:** `apps/code-runner` 11/11, `packages/engine` 196/196, repo `pnpm typecheck`
+  clean, web `pnpm build` clean. **Deployed to `flenq-code-runner` and verified live:** `return 1` →
+  `{"ok":true,"result":1,"durationMs":0}`; input/globals aggregation; real `setTimeout` → result 7;
+  never-resolving async → clean timeout error; thrown error + syntax error captured;
+  `typeof process === "undefined"`.
+- **Known gaps / next:** add a `run_code` test-node test with a fake `CODE_RUNNER` fetcher in
+  `apps/engine/tests`; update `docs/media-and-voice-v1.md` to match the shipped editor/config contract
+  (no `globalThis`, no inline `ctx`).
+
+---
+
 ## 7. Notable environment notes
 - Node v22.18.0 triggers a React Router warning (wants >22.22.0); build/dev still run.
 - Shared package must be **rebuilt** (`pnpm --filter @flenq/shared build`) after editing any

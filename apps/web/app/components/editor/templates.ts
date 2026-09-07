@@ -60,10 +60,18 @@ export const TEMPLATES: Template[] = [
     nodes: [
       { id: "n_wh1", type: "trigger_http_webhook", position: { x: 0, y: 80 }, data: { label: "Ticket Webhook", config: { method: "POST", path: "tickets", respondImmediately: true } } },
       { id: "n_ai1", type: "ai", position: { x: 260, y: 80 }, data: { label: "Classify", config: { operation: "generate", provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", prompt: "Classify this ticket as billing, tech, or general, and reply with just one word: {{ step.n_wh1.body.text }}", temperature: 0.3, retryCount: 1 } } },
-      { id: "n_sw1", type: "switch", position: { x: 520, y: 80 }, data: { label: "Route", config: { cases: { default: "default", cases: [
-        { name: "billing", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_b", leftValue: "{{ step.n_ai1.text }}", operator: { type: "string", operation: "contains" }, rightValue: "billing" }] } },
-        { name: "tech", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_t", leftValue: "{{ step.n_ai1.text }}", operator: { type: "string", operation: "contains" }, rightValue: "tech" }] } },
-      ] } } } },
+      {
+        id: "n_sw1", type: "switch", position: { x: 520, y: 80 }, data: {
+          label: "Route", config: {
+            cases: {
+              default: "default", cases: [
+                { name: "billing", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_b", leftValue: "{{ step.n_ai1.text }}", operator: { type: "string", operation: "contains" }, rightValue: "billing" }] } },
+                { name: "tech", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_t", leftValue: "{{ step.n_ai1.text }}", operator: { type: "string", operation: "contains" }, rightValue: "tech" }] } },
+              ]
+            }
+          }
+        }
+      },
       { id: "n_ds1", type: "data_store", position: { x: 780, y: 20 }, data: { label: "Save Ticket", config: { operation: "insert", connection: "platform", table: "tickets", values: { text: "{{ step.n_wh1.body.text }}", bucket: "{{ step.n_sw1.match }}", priority: "{{ step.n_ai1.text }}" }, retryCount: 1 } } },
       { id: "n_ws1", type: "web_search", position: { x: 780, y: 140 }, data: { label: "KB Search", config: { provider: "platform", query: "{{ step.n_wh1.body.text }}", count: 5, retryCount: 1 } } },
       { id: "n_chat1", type: "chat_output", position: { x: 1040, y: 80 }, data: { label: "Notify", config: { channel: "web-chat", stream: true } } },
@@ -204,6 +212,50 @@ export const TEMPLATES: Template[] = [
       { id: "s3", source: "n_ag1", target: "n_chat1" },
       { id: "s4", source: "n_chat1", target: "n_wait1" },
       { id: "s5", source: "n_wait1", target: "n_ag1" },
+    ],
+  },
+  {
+    id: "order-scoring",
+    name: "Order Scoring Pipeline",
+    business: "E-commerce",
+    description: "Order webhook + catalog lookup -> Custom Script scores the order -> route premium vs standard -> persist + notify",
+    nodes: [
+      { id: "n_w1", type: "trigger_http_webhook", position: { x: 0, y: 80 }, data: { label: "Order Webhook", config: { method: "POST", path: "orders", respondImmediately: true } } },
+      { id: "n_h1", type: "http_request", position: { x: 260, y: 80 }, data: { label: "Fetch Catalog", config: { method: "GET", url: "https://fakestoreapi.com/products/1", retryCount: 1 } } },
+      {
+        id: "n_sc1", type: "run_code", position: { x: 520, y: 80 }, data: {
+          label: "Score Order",
+          config: {
+            code: "const order = (input && input.order) || (input && typeof input === 'object' ? input : {});\nconst qty = Number(order.qty) || 0;\nconst unitPrice = Number(order.unitPrice) || 0;\nconst subtotal = Number((qty * unitPrice).toFixed(2));\nconst margin = order.category === 'premium' ? 0.55 : 0.3;\nconst gross = Number((subtotal * margin).toFixed(2));\nconst score = Math.min(100, Math.round((subtotal / 500) * 100));\nreturn {\n  orderId: order.id || 'unknown',\n  sku: order.sku || null,\n  qty,\n  unitPrice,\n  subtotal,\n  margin,\n  gross,\n  score,\n  verdict: score > 80 ? 'premium' : 'standard',\n  needsReview: qty > 100 || subtotal > 10000,\n  ts: (globals && globals.ts) || null\n};",
+            timeoutMs: 5000,
+          },
+        }
+      },
+      {
+        id: "n_sw1", type: "switch", position: { x: 780, y: 80 }, data: {
+          label: "Route", config: {
+            cases: {
+              default: "default", cases: [
+                { name: "premium", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_p", leftValue: "{{ step.n_sc1.score }}", operator: { type: "number", operation: "gt" }, rightValue: 80 }] } },
+              ]
+            }
+          }
+        },
+      },
+      { id: "n_a1", type: "ai", position: { x: 1040, y: 20 }, data: { label: "VIP Note", config: { operation: "generate", provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", prompt: "Write a short thank-you note for {{ step.n_sc1.orderId }} (order value {{ step.n_sc1.subtotal }}), mentioning priority handling. Two sentences, warm tone.", temperature: 0.7, retryCount: 1 } } },
+      { id: "n_ds1", type: "data_store", position: { x: 1040, y: 80 }, data: { label: "Log Standard Order", config: { operation: "insert", connection: "platform", table: "orders_scored", values: { orderId: "{{ step.n_sc1.orderId }}", sku: "{{ step.n_sc1.sku }}", subtotal: "{{ step.n_sc1.subtotal }}", score: "{{ step.n_sc1.score }}", verdict: "{{ step.n_sc1.verdict }}", needsReview: "{{ step.n_sc1.needsReview }}" }, retryCount: 1 } } },
+      { id: "n_ds2", type: "data_store", position: { x: 1040, y: 140 }, data: { label: "Log Premium Order", config: { operation: "insert", connection: "platform", table: "orders_scored", values: { orderId: "{{ step.n_sc1.orderId }}", sku: "{{ step.n_sc1.sku }}", subtotal: "{{ step.n_sc1.subtotal }}", score: "{{ step.n_sc1.score }}", verdict: "{{ step.n_sc1.verdict }}", note: "{{ step.n_a1.text }}" }, retryCount: 1 } } },
+      { id: "n_chat1", type: "chat_output", position: { x: 1300, y: 80 }, data: { label: "Notify", config: { channel: "web-chat", stream: true } } },
+    ],
+    edges: [
+      { id: "e1", source: "n_w1", target: "n_h1" },
+      { id: "e2", source: "n_h1", target: "n_sc1" },
+      { id: "e3", source: "n_sc1", target: "n_sw1" },
+      { id: "e4", source: "n_sw1", sourceHandle: "premium", target: "n_a1" },
+      { id: "e5", source: "n_sw1", sourceHandle: "default", target: "n_ds1" },
+      { id: "e6", source: "n_a1", target: "n_ds2" },
+      { id: "e7", source: "n_ds1", target: "n_chat1" },
+      { id: "e8", source: "n_ds2", target: "n_chat1" },
     ],
   },
 ];
