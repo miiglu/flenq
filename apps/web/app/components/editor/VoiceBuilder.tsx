@@ -169,6 +169,7 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((t) => t.stop());
       await voice.startCall();
+      setMicStage("idle");
     } catch {
       setMicStage("denied");
     }

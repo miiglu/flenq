@@ -53,10 +53,52 @@ export interface GraphToolArgs {
   path?: string;
   value?: unknown;
   config?: Record<string, unknown>;
+  // Natural-language aliases the model tends to use instead of the canonical
+  // names above; normalizeArgs maps them before any tool runs.
+  node?: string;
+  nodeLabel?: string;
+  targetNode?: string;
+  from?: string;
+  to?: string;
+  edge?: string;
+  prop?: string;
+  property?: string;
+  newName?: string;
+  newLabel?: string;
+  name?: string;
 }
 
 function removeIncidentEdges(graph: FlowGraph, nodeId: string): FlowEdge[] {
   return graph.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+}
+
+/** Collect the canonical or aliased node reference the model may have used. */
+function nodeRefOf(args: GraphToolArgs): unknown {
+  return args.nodeId ?? args.node ?? args.nodeLabel ?? args.targetNode;
+}
+
+function canvasNames(graph: FlowGraph): string {
+  const names = graph.nodes.map((n) => n.name ?? n.type);
+  return names.length ? names.join(", ") : "(empty canvas)";
+}
+
+/** Resolve a node reference that may be an id OR a visible label (case-insensitive
+ *  exact, then single-match substring) so the model can address blocks by the
+ *  label it sees on the canvas — ids are UUIDs models can't reliably recall. */
+function resolveNodeRef(graph: FlowGraph, ref: unknown): { ok: true; node: FlowNode } | { ok: false; error: string } {
+  const raw = ref;
+  const s = raw === undefined || raw === null ? "" : String(raw).trim();
+  if (!s) return { ok: false, error: `No block specified — pass its id or label. Blocks on the canvas: ${canvasNames(graph)}` };
+  const byId = graph.nodes.find((n) => n.id === s);
+  if (byId) return { ok: true, node: byId };
+  const lower = s.toLowerCase();
+  const byLabel = graph.nodes.filter((n) => (n.name ?? n.type ?? "").toLowerCase() === lower);
+  if (byLabel.length === 1) return { ok: true, node: byLabel[0]! };
+  if (byLabel.length > 1)
+    return { ok: false, error: `Several blocks are named "${s}" — pass the id instead. Blocks on the canvas: ${canvasNames(graph)}` };
+  const bySubstring = graph.nodes.filter((n) => (n.name ?? n.type ?? "").toLowerCase().includes(lower));
+  if (bySubstring.length === 1) return { ok: true, node: bySubstring[0]! };
+  return { ok: false, error: `No block matches "${s}". Blocks on the canvas: ${canvasNames(graph)}` };
 }
 
 /** Normalize a set_prop path: "label"/"name" → node.name; dotted "config.a.b" or
@@ -115,20 +157,19 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
     }
 
     case "delete_node": {
-      const id = args.nodeId as string;
-      const exists = graph.nodes.some((n) => n.id === id);
-      if (!id || !exists) return { ok: false, error: `No node with id "${id}"` };
-      const node = graph.nodes.find((n) => n.id === id)!;
-      next = { nodes: graph.nodes.filter((n) => n.id !== id), edges: removeIncidentEdges(graph, id) };
-      event = { kind: "delete", nodeId: id, label: node.name };
+      const resolved = resolveNodeRef(graph, nodeRefOf(args));
+      if (!resolved.ok) return resolved;
+      const node = resolved.node;
+      next = { nodes: graph.nodes.filter((n) => n.id !== node.id), edges: removeIncidentEdges(graph, node.id) };
+      event = { kind: "delete", nodeId: node.id, label: node.name };
       note = `removed "${node.name}" and its connections`;
       break;
     }
 
     case "duplicate_node": {
-      const id = args.nodeId as string;
-      const src = graph.nodes.find((n) => n.id === id);
-      if (!id || !src) return { ok: false, error: `No node with id "${id}"` };
+      const resolved = resolveNodeRef(graph, nodeRefOf(args));
+      if (!resolved.ok) return resolved;
+      const src = resolved.node;
       const copyNode: FlowNode = {
         ...src,
         id: createNodeId(),
@@ -142,12 +183,13 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
     }
 
     case "connect": {
-      const source = args.source as string;
-      const target = args.target as string;
-      if (!source || !target) return { ok: false, error: "connect needs both source and target node ids" };
+      const src = resolveNodeRef(graph, args.source ?? args.from);
+      if (!src.ok) return src;
+      const tgt = resolveNodeRef(graph, args.target ?? args.to);
+      if (!tgt.ok) return tgt;
+      const source = src.node.id;
+      const target = tgt.node.id;
       if (source === target) return { ok: false, error: "A node cannot connect to itself" };
-      if (!graph.nodes.some((n) => n.id === source)) return { ok: false, error: `No source node "${source}"` };
-      if (!graph.nodes.some((n) => n.id === target)) return { ok: false, error: `No target node "${target}"` };
       const dup = graph.edges.some(
         (e) =>
           e.source === source &&
@@ -155,11 +197,7 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
           (e.sourceHandle ?? undefined) === (args.sourceHandle ?? undefined) &&
           (e.targetHandle ?? undefined) === (args.targetHandle ?? undefined),
       );
-      if (dup) {
-        const sourceNode = graph.nodes.find((n) => n.id === source)!;
-        const targetNode = graph.nodes.find((n) => n.id === target)!;
-        return { ok: false, error: `"${sourceNode.name}" is already connected to "${targetNode.name}"` };
-      }
+      if (dup) return { ok: false, error: `"${src.node.name}" is already connected to "${tgt.node.name}"` };
       const edge: FlowEdge = {
         id: createEdgeId(),
         source,
@@ -168,29 +206,30 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
         ...(args.targetHandle ? { targetHandle: args.targetHandle } : {}),
       };
       next = { nodes: graph.nodes, edges: [...graph.edges, edge] };
-      const srcName = graph.nodes.find((n) => n.id === source)!.name;
-      const tgtName = graph.nodes.find((n) => n.id === target)!.name;
-      event = { kind: "edge", edgeId: edge.id, nodeId: target };
-      note = `connected "${srcName}" to "${tgtName}"`;
+      event = { kind: "edge", edgeId: edge.id, nodeId: target, label: tgt.node.name };
+      note = `connected "${src.node.name}" to "${tgt.node.name}"`;
       break;
     }
 
     case "disconnect": {
       let edge: FlowEdge | undefined;
-      if (args.edgeId) {
-        edge = graph.edges.find((e) => e.id === args.edgeId);
-        if (!edge) return { ok: false, error: `No edge with id "${args.edgeId}"` };
+      const edgeId = args.edgeId ?? args.edge;
+      if (edgeId) {
+        edge = graph.edges.find((e) => e.id === edgeId);
+        if (!edge) return { ok: false, error: `No edge with id "${String(edgeId)}"` };
       } else {
+        const src = resolveNodeRef(graph, args.source ?? args.from);
+        if (!src.ok) return src;
+        const tgt = resolveNodeRef(graph, args.target ?? args.to);
+        if (!tgt.ok) return tgt;
         edge = graph.edges.find(
           (e) =>
-            e.source === args.source &&
-            e.target === args.target &&
+            e.source === src.node.id &&
+            e.target === tgt.node.id &&
             (e.sourceHandle ?? undefined) === (args.sourceHandle ?? undefined) &&
             (e.targetHandle ?? undefined) === (args.targetHandle ?? undefined),
         );
-        if (!edge) {
-          return { ok: false, error: `No edge between "${args.source}" and "${args.target}"` };
-        }
+        if (!edge) return { ok: false, error: `No edge between "${src.node.name}" and "${tgt.node.name}"` };
       }
       next = { nodes: graph.nodes, edges: graph.edges.filter((e) => e.id !== edge!.id) };
       const srcName = graph.nodes.find((n) => n.id === edge!.source)?.name;
@@ -201,56 +240,57 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
     }
 
     case "set_prop": {
-      const id = args.nodeId as string;
-      const target = graph.nodes.find((n) => n.id === id);
-      if (!id || !target) return { ok: false, error: `No node with id "${id}"` };
-      const split = splitPropPath(args.path);
-      if (!split) return { ok: false, error: "set_prop needs a path like \"config.timeout\" or \"label\"" };
+      const resolved = resolveNodeRef(graph, nodeRefOf(args));
+      if (!resolved.ok) return resolved;
+      const target = resolved.node;
+      const split = splitPropPath(args.path ?? args.prop ?? args.property);
+      if (!split) return { ok: false, error: "set_prop needs a path like \"config.model\" (or \"model\") or \"label\"" };
       const value = args.value;
       if (split.kind === "name") {
         const label = String(value ?? "").trim();
         if (!label) return { ok: false, error: "label cannot be empty" };
         next = {
-          nodes: graph.nodes.map((n) => (n.id === id ? { ...n, name: label } : n)),
+          nodes: graph.nodes.map((n) => (n.id === target.id ? { ...n, name: label } : n)),
           edges: graph.edges,
         };
-        event = { kind: "rename", nodeId: id, label };
+        event = { kind: "rename", nodeId: target.id, label };
         note = `renamed "${target.name}" to "${label}"`;
       } else {
         const config = JSON.parse(JSON.stringify(target.config ?? {})) as Record<string, unknown>;
         deepSet(config, split.parts, value);
-        next = { nodes: graph.nodes.map((n) => (n.id === id ? { ...n, config } : n)), edges: graph.edges };
-        event = { kind: "prop", nodeId: id };
+        next = { nodes: graph.nodes.map((n) => (n.id === target.id ? { ...n, config } : n)), edges: graph.edges };
+        event = { kind: "prop", nodeId: target.id };
         note = `set ${split.parts.join(".")} to ${compactValue(value)} on "${target.name}"`;
       }
       break;
     }
 
     case "move_node": {
-      const id = args.nodeId as string;
-      const target = graph.nodes.find((n) => n.id === id);
-      if (!id || !target) return { ok: false, error: `No node with id "${id}"` };
+      const resolved = resolveNodeRef(graph, nodeRefOf(args));
+      if (!resolved.ok) return resolved;
+      const target = resolved.node;
       const x = args.x;
       const y = args.y;
       if (typeof x !== "number" || typeof y !== "number") return { ok: false, error: "move_node needs x and y numbers" };
       next = {
-        nodes: graph.nodes.map((n) => (n.id === id ? { ...n, position: { x, y } } : n)),
+        nodes: graph.nodes.map((n) => (n.id === target.id ? { ...n, position: { x, y } } : n)),
         edges: graph.edges,
       };
-      event = { kind: "move", nodeId: id };
+      event = { kind: "move", nodeId: target.id };
       note = `moved "${target.name}" to ${x}, ${y}`;
       break;
     }
 
     case "rename": {
-      const id = args.nodeId as string;
-      const target = graph.nodes.find((n) => n.id === id);
-      if (!id || !target) return { ok: false, error: `No node with id "${id}"` };
-      const label = (args.label as string | undefined)?.trim();
-      if (!label) return { ok: false, error: "rename needs a label" };
-      next = { nodes: graph.nodes.map((n) => (n.id === id ? { ...n, name: label } : n)), edges: graph.edges };
-      event = { kind: "rename", nodeId: id, label };
-      note = `renamed "${target.name}" to "${label}"`;
+      const resolved = resolveNodeRef(graph, nodeRefOf(args));
+      if (!resolved.ok) return resolved;
+      const target = resolved.node;
+      const label = (args.label ?? args.newName ?? args.newLabel ?? args.name) as string | undefined;
+      const trimmed = label?.trim();
+      if (!trimmed) return { ok: false, error: "rename needs a label" };
+      next = { nodes: graph.nodes.map((n) => (n.id === target.id ? { ...n, name: trimmed } : n)), edges: graph.edges };
+      event = { kind: "rename", nodeId: target.id, label: trimmed };
+      note = `renamed "${target.name}" to "${trimmed}"`;
       break;
     }
 
@@ -273,7 +313,10 @@ function compactValue(value: unknown): string {
   return String(JSON.stringify(value)?.slice(0, 40) ?? "");
 }
 
-/** Read-only snapshot of the current graph for the model's context (`get_graph`). */
+/** Read-only snapshot of the current graph for the model's context (`get_graph`
+ *  and the system prompt digest). Config values are compacted (not truncated
+ *  crudely) so the model can see which properties exist and what they hold —
+ *  otherwise it can't name a property path on first try. */
 export function graphDigest(graph: FlowGraph): unknown {
   return {
     nodes: graph.nodes.map((n) => ({
@@ -281,6 +324,9 @@ export function graphDigest(graph: FlowGraph): unknown {
       type: n.type,
       label: n.name,
       position: n.position,
+      config: Object.fromEntries(
+        Object.entries(n.config ?? {}).map(([k, v]) => [k, compactDigestValue(v)]),
+      ),
       outputs: (getBlockType(n.type)?.outputNames ?? getBlockType(n.type)?.outputs) ?? ["main"],
     })),
     edges: graph.edges.map((e) => ({
@@ -291,6 +337,14 @@ export function graphDigest(graph: FlowGraph): unknown {
       targetHandle: e.targetHandle ?? undefined,
     })),
   };
+}
+
+/** Bytes-conscious but still informative: scalars as-is, strings/JSON capped. */
+function compactDigestValue(value: unknown): unknown {
+  if (value === null || typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") return value.length > 80 ? `${value.slice(0, 80)}…` : value;
+  const json = JSON.stringify(value);
+  return json && json.length > 120 ? `${json.slice(0, 120)}…` : json;
 }
 
 export interface BuilderToolDef {
@@ -325,37 +379,38 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   },
   {
     name: "connect",
-    description: "Wire one block's output to another block's input. Use source and target node ids; connect only blocks that already exist.",
+    description:
+      "Wire one block's output to another block's input. source and target can be a block id OR its visible label (e.g. \"AI Agent\").",
     schema: [
-      S("source", "string", "source node id"),
-      S("target", "string", "target node id"),
+      S("source", "string", "source node id or label"),
+      S("target", "string", "target node id or label"),
       S("sourceHandle", "string", "output port (e.g. true/false)"),
       S("targetHandle", "string", "input port (e.g. main or a parameter name)"),
     ],
   },
   {
     name: "disconnect",
-    description: "Remove an existing connection. Give edgeId, or source+target (with optional handles).",
+    description: "Remove an existing connection. Give edgeId, or source+target (with optional handles) as ids or labels.",
     schema: [
       S("edgeId", "string", "connection id"),
-      S("source", "string", "source node id"),
-      S("target", "string", "target node id"),
+      S("source", "string", "source node id or label"),
+      S("target", "string", "target node id or label"),
     ],
   },
   {
     name: "set_prop",
     description:
-      "Set a property on an existing block. path is a dotted path like \"config.timeout\" or \"config.model\", or \"label\" to rename. value is the parsed value (number, string, boolean, object).",
+      "Set a property on an existing block. nodeId can be the block's id or its visible label. path is the config key shown in the graph snapshot — use the bare config key (e.g. \"model\", \"timeout\") or dotted \"config.model\". use \"label\" to rename. value is the parsed value (number, string, boolean, object).",
     schema: [
-      S("nodeId", "string", "target node id"),
-      S("path", "string", "property path (config.<name> or label)"),
+      S("nodeId", "string", "target node id or label"),
+      S("path", "string", "config key to set (e.g. model) or label to rename"),
       S("value", "any", "the value to set"),
     ],
   },
   {
     name: "rename",
-    description: "Rename an existing block.",
-    schema: [S("nodeId", "string", "target node id"), S("label", "string", "new name")],
+    description: "Rename an existing block. nodeId can be the block's id or its visible label.",
+    schema: [S("nodeId", "string", "target node id or label"), S("label", "string", "new name")],
   },
   {
     name: "move_node",
@@ -364,13 +419,13 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   },
   {
     name: "delete_node",
-    description: "Remove a block and its connections.",
-    schema: [S("nodeId", "string", "target node id")],
+    description: "Remove a block and its connections. nodeId can be the block's id or its visible label.",
+    schema: [S("nodeId", "string", "target node id or label")],
   },
   {
     name: "duplicate_node",
-    description: "Copy an existing block (offset automatically).",
-    schema: [S("nodeId", "string", "target node id")],
+    description: "Copy an existing block (offset automatically). nodeId can be the block's id or its visible label.",
+    schema: [S("nodeId", "string", "target node id or label")],
   },
   {
     name: "test_node",

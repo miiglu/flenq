@@ -140,6 +140,44 @@ describe("builder-tools graph appliers", () => {
     expect(applyGraphTool(empty, "set_prop", { nodeId: "n_zzz", path: "label", value: "x" }).ok).toBe(false);
   });
 
+  it("accepts natural-language aliases and label references the model uses", () => {
+    const g = graphWith(triggerA, condB);
+    const prop = applyGraphTool(g, "set_prop", { node: "Is new order", prop: "model", value: "LLaMA" });
+    expect(prop.ok).toBe(true);
+    if (!prop.ok) return;
+    expect(prop.graph.nodes.find((n) => n.id === condB.id)!.config.model).toBe("LLaMA");
+    expect(prop.note).toContain("model");
+    expect(prop.event.kind).toBe("prop");
+
+    const rename = applyGraphTool(g, "rename", { node: "Is new order", newName: "Big order" });
+    expect(rename.ok).toBe(true);
+    if (!rename.ok) return;
+    expect(rename.graph.nodes.find((n) => n.id === condB.id)!.name).toBe("Big order");
+
+    const conn = applyGraphTool(g, "connect", { from: "Orders webhook", to: "Is new order" });
+    expect(conn.ok).toBe(true);
+    if (!conn.ok) return;
+    expect(conn.graph.edges).toHaveLength(1);
+    expect(conn.graph.edges[0].source).toBe(triggerA.id);
+    expect(conn.graph.edges[0].target).toBe(condB.id);
+  });
+
+  it("resolves an id passed through the `node` alias", () => {
+    const out = applyGraphTool(graphWith(condB), "set_prop", { node: condB.id, prop: "model", value: "X" });
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.graph.nodes[0].config.model).toBe("X");
+  });
+
+  it("reports unresolved labels with the canvas roster so the model can retry", () => {
+    const out = applyGraphTool(graphWith(condB), "rename", { node: "does-not-exist", newName: "X" });
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.error).toContain("does-not-exist");
+      expect(out.error).toContain("Is new order");
+    }
+  });
+
   it("never returns an invalid graph — every successful mutation re-validates", () => {
     const out = applyGraphTool(empty, "add_node", { type: "run_code", label: "transform" });
     expect(out.ok).toBe(true);

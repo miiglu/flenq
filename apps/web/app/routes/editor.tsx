@@ -273,7 +273,11 @@ export default function Editor() {
         const removedEdge = m["removedEdgeId"] ? String(m["removedEdgeId"]) : null;
         if (m["node"]) {
           const rf = toReactFlowNodes([m["node"] as FlowNode])[0];
-          setRfNodes((prev) => (prev.some((n) => n.id === rf.id) ? prev.map((n) => (n.id === rf.id ? { ...n, ...rf } : n)) : [...prev, rf]));
+          setRfNodes((prev) =>
+            prev.some((n) => n.id === rf.id)
+              ? prev.map((n) => (n.id === rf.id ? { ...n, ...rf, data: { ...n.data, ...rf.data } } : n))
+              : [...prev, rf],
+          );
         } else if (removedNode && event.kind === "delete") {
           setRfNodes((prev) => prev.filter((n) => n.id !== removedNode));
           setRfEdges((prev) => prev.filter((e) => e.source !== removedNode && e.target !== removedNode));
