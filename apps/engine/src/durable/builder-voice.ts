@@ -39,7 +39,7 @@ const log = createLogger({ service: "engine" });
 /** Newest cheap Workers AI chat model with strong instruction/tool-following
  *  (Gemma 4, Gemini-3 lineage: 256k ctx, $0.10/$0.30 per M tokens, 4B active);
  *  the free default model is the 3b — too small for reliable tool-calling. */
-const BUILDER_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const BUILDER_MODEL = "@cf/moonshotai/kimi-k2.6";
 
 /** The builder's persona name — what it introduces itself as and recognizes
  *  when the user addresses it ("Flenq", "Flenq voice builder"). */

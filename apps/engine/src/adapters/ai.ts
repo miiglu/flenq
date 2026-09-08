@@ -22,6 +22,7 @@ const CHAT_MODELS = new Set([
   "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
   "@cf/openai/gpt-oss-20b",
   "@cf/openai/gpt-oss-120b",
+  "@cf/moonshotai/kimi-k2.6",
 ]);
 
 // ---- Per-model wire profiles -------------------------------------------------
@@ -40,6 +41,10 @@ interface WorkersAiProfile {
   /** CoT/reasoning field name this model uses inside message/delta when thinking
    *  is enabled (OpenAI-compat models say `reasoning`; some say `reasoning_content`). */
   reasoningKey?: "reasoning" | "reasoning_content";
+  /** chat_template_kwargs knob that disables hidden CoT — gemma/gpt-oss family
+   *  use `enable_thinking`, kimi-k2.6 uses `thinking` (K2.6 dropping K2's
+   *  enable_thinking in favor of `thinking`). */
+  thinkingKey?: "enable_thinking" | "thinking";
   /** Thinking is on by default for this family; the request builder pins it off
    *  for the low-latency chat/tool-loop path. */
   thinkingByDefault?: boolean;
@@ -49,6 +54,7 @@ const WORKERS_AI_PROFILES: Record<string, WorkersAiProfile> = {
   "@cf/google/gemma-4-26b-a4b-it": { wire: "chat-completions", reasoningKey: "reasoning", thinkingByDefault: true },
   "@cf/openai/gpt-oss-20b": { wire: "chat-completions" },
   "@cf/openai/gpt-oss-120b": { wire: "chat-completions" },
+  "@cf/moonshotai/kimi-k2.6": { wire: "chat-completions", reasoningKey: "reasoning", thinkingByDefault: true, thinkingKey: "thinking" },
   "@cf/meta/llama-3.2-3b-instruct": { wire: "native-chat" },
   "@cf/meta/llama-3.2-1b-instruct": { wire: "native-chat" },
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { wire: "native-chat" },
@@ -66,6 +72,7 @@ const WORKERS_AI_FAMILIES: Array<{ re: RegExp; wire: WorkersAiWire }> = [
   { re: /^@cf\/meta\/llama/, wire: "native-chat" },
   { re: /^@cf\/mistral/, wire: "native-chat" },
   { re: /^@cf\/qwen/, wire: "native-chat" },
+  { re: /^@cf\/moonshotai\//, wire: "chat-completions" },
 ];
 
 function profileFor(model: string): WorkersAiProfile {
@@ -111,9 +118,12 @@ async function buildCompletionPayload(
     ...base,
     messages: [{ role: "user", content: await workersAiUserContent(prompt, images, mediaResolver) }],
   };
-  // gemma-4 default-enables thinking; pin it off so the answer (and its spoken
-  // audio) start right away instead of spending the budget on hidden CoT.
-  if (profile.thinkingByDefault) payload.chat_template_kwargs = { enable_thinking: false };
+  // gemma-4/kimi-k2.6 default-enable thinking; pin it off so the answer (and
+  // its spoken audio) start right away instead of spending the budget on hidden
+  // CoT — each family uses its own knob (enable_thinking vs thinking).
+  if (profile.thinkingByDefault) {
+    payload.chat_template_kwargs = { [profile.thinkingKey ?? "enable_thinking"]: false };
+  }
   return payload;
 }
 

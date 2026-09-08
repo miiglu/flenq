@@ -38,6 +38,7 @@ export const MODEL_METRICS: Record<string, ModelMetrics> = {
   "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": { context: 80_000, maxOutput: 64_000 },
   "@cf/openai/gpt-oss-20b": { context: 128_000, maxOutput: 16_384 },
   "@cf/openai/gpt-oss-120b": { context: 128_000, maxOutput: 16_384 },
+  "@cf/moonshotai/kimi-k2.6": { context: 262_144, maxOutput: 16_384 },
   // Vision models (see `visionModelFor`). 8K window, 2K output ceiling.
   "@cf/meta/llama-3.2-11b-vision-instruct": { context: 8_000, maxOutput: 2_048 },
   // Anthropic Claude (current lineup per platform.claude.com)

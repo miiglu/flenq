@@ -18,6 +18,7 @@ const MODELS: Record<string, ResolvedOptions> = {
     { name: "deepseek-r1-distill-qwen-32b", value: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b" },
     { name: "gpt-oss-20b", value: "@cf/openai/gpt-oss-20b" },
     { name: "gpt-oss-120b", value: "@cf/openai/gpt-oss-120b" },
+    { name: "kimi-k2.6", value: "@cf/moonshotai/kimi-k2.6" },
   ],
   [AiProvider.Claude]: [
     { name: "claude-haiku-4-5", value: "claude-haiku-4-5" },
