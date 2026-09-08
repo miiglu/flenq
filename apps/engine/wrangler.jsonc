@@ -227,7 +227,9 @@
       "name": "flenq-engine-staging",
       "preview_urls": false,
       "vars": {
-        "FLENQ_ENV": "staging"
+        "FLENQ_ENV": "staging",
+        // nova-3 (default) | flux — Flux has been flaky on Workers AI (AiError 5030).
+        "FLENQ_BUILDER_STT": "nova3"
       },
       "kv_namespaces": [
         {

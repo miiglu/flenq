@@ -48,10 +48,12 @@ const MODELS: Record<string, ResolvedOptions> = {
 
 // Image-UNDERSTANDING models only — the `vision` block's dropdown. Kept apart
 // from MODELS so vision-only models never leak into the text AI picks. The
-// Workers AI text models are not multimodal; OpenAI/Claude/Gemini entries are
-// (the adAdapter feeds them image content blocks directly).
+// Workers AI entries are the platform's multimodal models (gemma-4, llama-3.2);
+// OpenAI/Claude/Gemini entries are (the adAdapter feeds them image content
+// blocks directly).
 const IMAGE_MODELS: Record<string, ResolvedOptions> = {
   [AiProvider.WorkersAi]: [
+    { name: "gemma-4-26b-a4b-it — multimodal", value: "@cf/google/gemma-4-26b-a4b-it" },
     { name: "llama-3.2-11b-vision-instruct", value: "@cf/meta/llama-3.2-11b-vision-instruct" },
   ],
   [AiProvider.Claude]: MODELS[AiProvider.Claude],

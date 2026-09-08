@@ -131,6 +131,104 @@ describe("agentExecutor", () => {
     expect(toolCalls[0]!.args).toMatchObject({ provider: "openai", model: "openai/gpt-image-2", apiKey: "sk-main" });
   });
 
+  it("executes native <|tool_call|> markers (Gemma) instead of narrating them", async () => {
+    // gemma-4 emits `TOOL:`-protocol calls in its native two-part form:
+    // `<|tool_call|>call:NAME <|tool_call|>` then `<|tool_call|>call:NAME {}<|tool_call|>`.
+    // The executor must run them (once — the paired duplicate collapses) and
+    // answer on the next step, never surface the markers.
+    const adapter = scriptedAdapter([
+      "<|tool_call|>call:http_request <|tool_call|>\n<|tool_call|>call:http_request {}<|tool_call|>",
+      "ANSWER: done",
+    ]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const events: Array<Record<string, unknown>> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { prompt: "go", tools: ["http_request"] },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { ok: true };
+      },
+      emit: (e) => events.push(e as Record<string, unknown>),
+    }));
+    expect(toolCalls).toEqual([{ type: "http_request", args: {} }]);
+    expect(out.text).toBe("done");
+    expect(out.text).not.toContain("tool_call");
+  });
+
+  it("runs a native name-only call with no args", async () => {
+    const adapter = scriptedAdapter(["<|tool_call|>call:http_request <|tool_call|>", "ANSWER: done"]);
+    const toolRunner = vi.fn(async () => ({ ok: true }));
+    const exec = agentExecutor(adapter);
+    await exec(input({ config: { prompt: "go", tools: ["http_request"] }, toolRunner }));
+    expect(toolRunner).toHaveBeenCalledTimes(1);
+    expect(toolRunner).toHaveBeenCalledWith("http_request", {});
+  });
+
+  it("parses native args written as a JSON-like object with unquoted keys and trailing commas", async () => {
+    // gemma emits arg objects like `{action: "agentic", url: "https://x.test",}` —
+    // not valid JSON. The lenient parse must recover the real values so the tool
+    // actually navigates instead of running with empty args.
+    const adapter = scriptedAdapter([
+      [
+        "<|tool_call|>call:browser ",
+        "{",
+        'action: "agentic",',
+        'instructions: "The previous click just got one result. Scan the whole page.",',
+        'url: "https://www.google.com/search?q=logistics+in+Ibadan",',
+        "}",
+        "<tool_call|>",
+      ].join("\n"),
+      "ANSWER: done",
+    ]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    await exec(input({
+      config: { prompt: "scan", tools: ["browser"] },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { ok: true };
+      },
+    }));
+    expect(toolCalls).toEqual([{
+      type: "browser",
+      args: { action: "agentic", instructions: "The previous click just got one result. Scan the whole page.", url: "https://www.google.com/search?q=logistics+in+Ibadan" },
+    }]);
+  });
+
+  it("suppresses native tool-call markers from the live stream bubble", async () => {
+    // The two-part native announce streams in as deltas; they must never reach
+    // the user's live stream (the tool cards render instead).
+    const deltas = [
+      "<|tool_call|>call:browser ",
+      '{\naction: "goto",\nurl: "https://x.test"\n}<tool_call|>',
+      "ANSWER: done",
+    ];
+    let k = 0;
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "ANSWER: done" }),
+      async *generateStream() {
+        while (k < deltas.length) yield { delta: deltas[k++] };
+      },
+    };
+    const events: Array<{ type: string; delta?: string }> = [];
+    let toolArg: unknown;
+    const exec = agentExecutor(streamAdapter);
+    const out = await exec(input({
+      config: { prompt: "open", tools: ["browser"] },
+      toolRunner: async (_type, cfg) => {
+        toolArg = cfg;
+        return { ok: true };
+      },
+      emit: (e) => events.push(e as { type: string; delta?: string }),
+    }));
+    expect(toolArg).toEqual({ action: "goto", url: "https://x.test" });
+    const stream = events.filter((e) => e.type === "stream").map((e) => e.delta ?? "").join("");
+    expect(stream).not.toContain("tool_call");
+    expect(stream).not.toContain("action:");
+    expect(out.text).toBe("done");
+  });
+
   it("runs multiple glued TOOL: calls in order and feeds each observation back", async () => {
     // A weak model glues `}TOOL:` together; the parser must split brace-balanced
     // objects and run every call before advancing to the next model turn.

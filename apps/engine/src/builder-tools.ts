@@ -76,6 +76,29 @@ function removeIncidentEdges(graph: FlowGraph, nodeId: string): FlowEdge[] {
   return graph.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
 }
 
+/** A canvas slot that doesn't stack over an existing node. The model almost
+ *  never passes coordinates (it has no sense of layout), so auto-added nodes
+ *  must cascade deterministically instead of landing on top of each other at
+ *  the hardcoded (80,120) default. Each step walks right along a row, then
+ *  down, checking each candidate against every placed node's footprint. */
+function nextFreeSlot(graph: FlowGraph, size?: [number, number]): { x: number; y: number } {
+  const [w, h] = size ?? [280, 120];
+  const startX = 80;
+  const startY = 120;
+  const margin = 40;
+  for (let row = 0; row < 12; row++) {
+    for (let col = 0; col < 20; col++) {
+      const x = startX + col * (w + margin);
+      const y = startY + row * (h + margin);
+      const taken = graph.nodes.some(
+        (n) => Math.abs(n.position.x - x) < w / 2 && Math.abs(n.position.y - y) < h / 2,
+      );
+      if (!taken) return { x, y };
+    }
+  }
+  return { x: startX + graph.nodes.length * (w + margin), y: startY };
+}
+
 const MAX_CODE_CHARS = 40_000;
 
 function pairOf(open: string): string {
@@ -222,7 +245,10 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
         id: createNodeId(),
         type,
         name: (args.label as string | undefined)?.trim() || block.displayName,
-        position: { x: typeof args.x === "number" ? args.x : 80, y: typeof args.y === "number" ? args.y : 120 },
+        position:
+          typeof args.x === "number" && typeof args.y === "number"
+            ? { x: args.x, y: args.y }
+            : nextFreeSlot(graph),
         config: (args.config as Record<string, unknown> | undefined) ?? {},
         description: block.description,
       };
@@ -266,20 +292,54 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
       const source = src.node.id;
       const target = tgt.node.id;
       if (source === target) return { ok: false, error: "A node cannot connect to itself" };
+
+      const srcBlock = getBlockType(src.node.type);
+      const tgtBlock = getBlockType(tgt.node.type);
+      // Target input ports. blocks with `inputs: []` (memory, chat_input,
+      // triggers, condition?) are SOURCES: they have no target handle, so any
+      // edge aimed at them fails client-side (#008). Reject clearly instead.
+      const tgtInputs = tgtBlock?.inputs ?? ["main"];
+      if (tgtInputs.length === 0) {
+        return {
+          ok: false,
+          error: `"${tgt.node.name}" is a source block (${tgt.node.type}) and has no inputs — connect INTO it the other way round (end a previous block's edge at its output instead).`,
+        };
+      }
+      // Source output ports. Switch blocks render per-case handles dynamically,
+      // so skip strict validation there and accept the model's chosen case name
+      // (defaulting to `default` when it seems to point at the fallback path).
+      const isSwitch = src.node.type === "switch";
+      const srcOutputs = srcBlock?.outputNames ?? srcBlock?.outputs ?? ["main"];
+      let sourceHandle = args.sourceHandle;
+      if (sourceHandle && !isSwitch && !srcOutputs.includes(sourceHandle)) {
+        return {
+          ok: false,
+          error: `"${src.node.name}" has no output called "${sourceHandle}". Its outputs: ${srcOutputs.join(", ")}.`,
+        };
+      }
+      if (!sourceHandle) sourceHandle = srcOutputs[0] ?? "main";
+      let targetHandle = args.targetHandle;
+      if (targetHandle && !tgtInputs.includes(targetHandle)) {
+        return {
+          ok: false,
+          error: `"${tgt.node.name}" has no input called "${targetHandle}". Its inputs: ${tgtInputs.join(", ")}.`,
+        };
+      }
+      if (!targetHandle) targetHandle = tgtInputs[0] ?? "main";
       const dup = graph.edges.some(
         (e) =>
           e.source === source &&
           e.target === target &&
-          (e.sourceHandle ?? undefined) === (args.sourceHandle ?? undefined) &&
-          (e.targetHandle ?? undefined) === (args.targetHandle ?? undefined),
+          (e.sourceHandle ?? undefined) === sourceHandle &&
+          (e.targetHandle ?? undefined) === targetHandle,
       );
       if (dup) return { ok: false, error: `"${src.node.name}" is already connected to "${tgt.node.name}"` };
       const edge: FlowEdge = {
         id: createEdgeId(),
         source,
         target,
-        ...(args.sourceHandle ? { sourceHandle: args.sourceHandle } : {}),
-        ...(args.targetHandle ? { targetHandle: args.targetHandle } : {}),
+        sourceHandle,
+        targetHandle,
       };
       next = { nodes: graph.nodes, edges: [...graph.edges, edge] };
       event = { kind: "edge", edgeId: edge.id, nodeId: target, label: tgt.node.name };
@@ -302,8 +362,8 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
           (e) =>
             e.source === src.node.id &&
             e.target === tgt.node.id &&
-            (e.sourceHandle ?? undefined) === (args.sourceHandle ?? undefined) &&
-            (e.targetHandle ?? undefined) === (args.targetHandle ?? undefined),
+            (args.sourceHandle ? e.sourceHandle === args.sourceHandle : true) &&
+            (args.targetHandle ? e.targetHandle === args.targetHandle : true),
         );
         if (!edge) return { ok: false, error: `No edge between "${src.node.name}" and "${tgt.node.name}"` };
       }
@@ -569,6 +629,17 @@ export function graphDigest(graph: FlowGraph): unknown {
         n.type === "run_code" && typeof n.config?.code === "string"
           ? { language: "js", lines: n.config.code.split("\n").length, head: `${n.config.code.slice(0, 120)}${n.config.code.length > 120 ? "…" : ""}` }
           : undefined;
+      // Code-typed properties (an agent's systemPrompt/prompt, a browser's
+      // AI-extraction prompt, …) hold text the user cares about verbatim. The
+      // model can't rewrite a prompt it never saw, so surface these in FULL
+      // (bounded) rather than the 80-char compact — compacting them is exactly
+      // the "agent doesn't know my system prompt" failure.
+      const codeProps = new Set(
+        (block?.properties ?? []).filter((p) => p.type === "code" && p.name !== "code").map((p) => p.name),
+      );
+      const fullTextProps = (block?.properties ?? [])
+        .filter((p) => codeProps.has(p.name) && typeof n.config?.[p.name] === "string")
+        .map((p) => ({ name: p.name, value: (n.config[p.name] as string).slice(0, MAX_CODE_CHARS) }));
       // Structured properties get grammar guidance so set_prop writes land valid.
       const structureHints = (block?.properties ?? [])
         .filter((p) => p.type === "filter" || p.type === "switch" || p.type === "datetime")
@@ -601,11 +672,13 @@ export function graphDigest(graph: FlowGraph): unknown {
         type: n.type,
         label: n.name,
         position: n.position,
+        inputs: block?.inputs ?? ["main"],
         config,
         outputs: block?.outputNames ?? block?.outputs ?? ["main"],
         ...(optionsHints.length ? { options: optionsHints } : {}),
         ...(structureHints.length ? { structure: structureHints } : {}),
         ...(code ? { code } : {}),
+        ...(fullTextProps.length ? { fullText: fullTextProps } : {}),
       };
     }),
     edges: graph.edges.map((e) => ({
@@ -661,25 +734,31 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
     schema: [],
   },
   {
+    name: "create_flow",
+    description:
+      "Create a brand-new flow (a fresh saved canvas) from the user's idea. Call this FIRST when the user describes something to build and no flow is open yet — pick a short, descriptive name from their idea (e.g. \"Order confirmation email\"). Only after it succeeds do you add and connect blocks.",
+    schema: [S("name", "string", "short descriptive name for the new flow, taken from the user's idea")],
+  },
+  {
     name: "add_node",
     description:
-      "Add a new block to the canvas. type must be an existing catalog block type (e.g. trigger_http_webhook, condition, ai, agent, http_request, run_code, delay, web_search). label names the block; x/y place it (optional).",
+      "Add a new block to the canvas. type must be an existing catalog block type (e.g. trigger_http_webhook, condition, ai, agent, http_request, run_code, delay, web_search). label names the block; x/y are OPTIONAL — omit them and the block is placed automatically so it never overlaps another. After adding, always follow up with connect to wire it into the flow.",
     schema: [
       S("type", "string", "catalog block type"),
       S("label", "string", "name shown on the canvas"),
-      S("x", "number", "horizontal position"),
-      S("y", "number", "vertical position"),
+      S("x", "number", "horizontal position (optional — auto-placed if omitted)"),
+      S("y", "number", "vertical position (optional — auto-placed if omitted)"),
     ],
   },
   {
     name: "connect",
     description:
-      "Wire one block's output to another block's input. source and target can be a block id OR its visible label (e.g. \"AI Agent\").",
+      "Wire one block's output to another block's input. source and target can be a block id OR its visible label (e.g. \"AI Agent\"). For both blocks, the snapshot lists inputs (the source block cannot be the target of an edge — source blocks like memory/chat_input have no inputs) and outputs. sourceHandle/targetHandle are OPTIONAL: when omitted, the edge uses each block's first port automatically (e.g. an agent's main input, and memory's special memory input if you name it).",
     schema: [
       S("source", "string", "source node id or label"),
       S("target", "string", "target node id or label"),
-      S("sourceHandle", "string", "output port (e.g. true/false)"),
-      S("targetHandle", "string", "input port (e.g. main or a parameter name)"),
+      S("sourceHandle", "string", "output port (optional; defaults to the first output)"),
+      S("targetHandle", "string", "input port, e.g. main or memory (optional; defaults to the first input)"),
     ],
   },
   {

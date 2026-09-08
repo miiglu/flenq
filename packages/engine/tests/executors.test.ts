@@ -172,8 +172,10 @@ describe("prompt-aware model budget (8007 fix)", () => {
     const prompt = "x".repeat(2911);
     const b = budgetMaxTokens(_70B, resolveMaxOutputTokens(_70B, 0), prompt);
     expect(b.maxTokens).toBeLessThan(24_000);
-    expect(b.maxTokens).toBe(24_000 - 2_048 - Math.ceil(2911 / 4));
-    expect(b.inputTokens).toBe(Math.ceil(2911 / 4));
+    // Conservative input estimate (1.25x + reserve) leaves headroom for the
+    // provider's own, denser tokenizer count (chars/4 undercounts protocol text).
+    expect(b.inputTokens).toBe(Math.ceil((2911 * 1.25) / 4));
+    expect(b.maxTokens).toBe(24_000 - 4_096 - b.inputTokens);
     expect(b.roomLeft).toBe(b.maxTokens);
     expect(b.roomLeft).toBeGreaterThan(0);
   });
@@ -200,7 +202,17 @@ describe("prompt-aware model budget (8007 fix)", () => {
     expect(b.maxTokens).toBe(16_000);
     // A tiny window with a normal prompt still clamps + reports room correctly.
     const tiny = budgetMaxTokens(_70B, undefined, "hi", 24_000);
-    expect(tiny.maxTokens).toBe(24_000 - 2_048 - 1);
+    expect(tiny.maxTokens).toBe(24_000 - 4_096 - 1);
+  });
+
+  it("trusts a provider-reported input count over our own estimate on retry", () => {
+    // A failed request carries the provider's AUTHORITATIVE input count; the
+    // retry budget must use it (not the estimate that already failed) so the
+    // corrected request is guaranteed to fit.
+    const b = budgetMaxTokens(_70B, undefined, "hi", 24_000, 16_946);
+    expect(b.inputTokens).toBe(16_946);
+    expect(b.maxTokens).toBe(24_000 - 4_096 - 16_946);
+    expect(b.roomLeft).toBe(b.maxTokens);
   });
 
   it("parses the real 70b 8007 enforcer message", () => {
@@ -212,6 +224,11 @@ describe("prompt-aware model budget (8007 fix)", () => {
   it("parses the gemma enforcer message (docs drift: 256K vs enforced 131072)", () => {
     const msg = "This model's maximum context length is 131072 tokens. However, you requested 16000 output tokens and your prompt contains at least 115073 input tokens, for a total of at least 131073 tokens. Please reduce the length of the input prompt or reduce max_tokens.";
     expect(parseContextOverflow(msg)).toEqual({ context: 131_072, inputTokens: 115_073 });
+  });
+
+  it("parses the Workers AI 5021 enforcer phrasing (input + max output exceeds window)", () => {
+    const msg = "The estimated number of input and maximum output tokens (128587) exceeded this model context window limit (128000)";
+    expect(parseContextOverflow(msg)).toEqual({ context: 128_000, totalTokens: 128_587 });
   });
 
   it("returns null for unrelated errors", () => {

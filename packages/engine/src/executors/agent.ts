@@ -472,6 +472,66 @@ function extractToolCalls(text: string): Array<{ name: string; args: Record<stri
   return calls;
 }
 
+/**
+ * Native function-call markers used by newer Gemma models (gemma-4). A model
+ * calls a tool as `<|tool_call|>call:NAME <|tool_call|>` and repeats it with args
+ * (`<|tool_call|>call:NAME {"arg":…}<|tool_call|>`) inside its reply text. The
+ * `TOOL:` protocol never matches these, so unless we execute them the tool never
+ * runs and the model just narrates changes it never made. Accept the delimiter
+ * spellings different template versions emit (`<|tool_call>`, `<|tool_call|>`,
+ * `<tool_call|>`).
+ */
+const NATIVE_CALL_RE = /<\|?tool_call\|?>\s*call\s*:\s*([A-Za-z0-9_-]+)([\s\S]*?)<\|?tool_call\|?>/g;
+
+/** Detects a native call announcement anywhere in a (possibly partial) buffer. */
+const NATIVE_CALL_ANNOUNCE_RE = /<\|?tool_call\|?>\s*call\s*:/i;
+
+/**
+ * Extract native Gemma tool calls from a reply, plus the reply with their
+ * markers removed. Consecutive same-name blocks (the paired name-only announce
+ * followed by the full call) collapse into one so a call runs exactly once.
+ */
+function parseNativeToolCalls(text: string): { calls: Array<{ name: string; args: string }>; rest: string } {
+  const raw: Array<{ name: string; args: string }> = [];
+  const rest = text.replace(NATIVE_CALL_RE, (_all, name: string, argText: string) => {
+    raw.push({ name, args: argText.trim() });
+    return "";
+  });
+  const calls: Array<{ name: string; args: string }> = [];
+  for (const c of raw) {
+    const prev = calls[calls.length - 1];
+    if (prev && prev.name === c.name && (!prev.args || prev.args === c.args)) {
+      if (c.args) prev.args = c.args;
+      continue;
+    }
+    calls.push(c);
+  }
+  return { calls, rest: rest.trim() };
+}
+
+/** Tool arguments from a native Gemma call. The model emits them as a
+ *  JSON-looking object with UNQUOTED keys and trailing commas
+ *  (`{action: "agentic", url: "…"}`) — not valid JSON. Try strict parse first,
+ *  then quote line-leading keys and drop trailing commas before giving up
+ *  (returning `{}` so the tool validates required fields and errors back with
+ *  the fix instead of silently running empty). */
+function nativeArgsToObject(balanced: string): Record<string, unknown> {
+  const attempt = (text: string): Record<string, unknown> | null => {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+    return null;
+  };
+  return (
+    attempt(balanced) ??
+    attempt(balanced.replace(/(\r?\n\s*)([A-Za-z_][A-Za-z0-9_-]*)(\s*:)/g, '$1"$2"$3').replace(/,\s*}/g, "}")) ??
+    {}
+  );
+}
+
 /** Brace-balanced slice from the first `{` to its matching `}`, honoring strings. */
 function extractBalanced(s: string): string {
   let depth = 0;
@@ -676,7 +736,7 @@ export const agentExecutor = (
         }
         if (suppressed) return;
         pendingProto += delta;
-        if (PROTO_ANNOUNCE_RE.test(pendingProto)) {
+        if (PROTO_ANNOUNCE_RE.test(pendingProto) || NATIVE_CALL_ANNOUNCE_RE.test(pendingProto)) {
           suppressed = true;
           pendingProto = "";
           return;
@@ -804,11 +864,21 @@ export const agentExecutor = (
           loggedReasoning = true;
           emit?.({ type: "reasoning", delta: peeledReasoning });
         }
-        const calls = !/ANSWER\s*:/i.test(replyBody) && PROTO_ANNOUNCE_RE.test(replyBody.trimStart())
-          ? extractToolCalls(replyBody)
-          : !/ANSWER\s*:/i.test(replyBody)
-            ? extractBareJsonCalls(replyBody, toolMap)
-            : [];
+        // Native <|tool_call|> markers (Gemma models) carry the model's real tool
+        // call — run those first so a tool never silently becomes a narrated lie.
+        const nativeParsed = parseNativeToolCalls(replyBody);
+        const nativeCalls = nativeParsed.calls.map((c) => ({
+          name: c.name,
+          args: nativeArgsToObject(c.args),
+          raw: replyBody,
+        }));
+        const calls = nativeCalls.length
+          ? nativeCalls
+          : !/ANSWER\s*:/i.test(replyBody) && PROTO_ANNOUNCE_RE.test(replyBody.trimStart())
+            ? extractToolCalls(replyBody)
+            : !/ANSWER\s*:/i.test(replyBody)
+              ? extractBareJsonCalls(replyBody, toolMap)
+              : [];
         if (calls.length) {
           // Run every glued call in order and feed each result back as an
           // observation, so the model advances in its own next turn. Unknown
@@ -937,7 +1007,10 @@ function summarizeToolResult(result: unknown): string {
  * keeping only user-facing prose. Empty if nothing survives.
  */
 function sanitizeFinal(raw: string): string {
-  const lines = raw.split("\n");
+  // Native <|tool_call|> markers are never user-facing text — drop whole blocks
+  // and any dangling marker (malformed replies a callable parse missed).
+  const cleanInput = raw.replace(NATIVE_CALL_RE, "").replace(/<\|?tool_call\|?>/gi, "");
+  const lines = cleanInput.split("\n");
   let lastAnswerIdx = -1;
   for (let i = 0; i < lines.length; i++) {
     if (/^\s*ANSWER:/i.test(lines[i])) lastAnswerIdx = i;

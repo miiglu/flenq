@@ -24,6 +24,7 @@ export interface FlowBridge {
   connected: boolean;
   load(): Promise<BuiltFlowRow | null>;
   save(flowGraph: FlowGraph): Promise<void>;
+  create(name: string, builderPrompt?: string | null): Promise<{ id: string; name: string } | null>;
 }
 
 /** Build the bridge for one owner editing one flow. Empty draft (null) maps to
@@ -36,7 +37,12 @@ export function createFlowBridge(
 ): FlowBridge {
   if (!env.API) {
     log.warn("builder.bridge.no-api", "engine has no API service binding — builder cannot read/write flow");
-    return { connected: false, load: async () => null, save: async () => {} };
+    return {
+      connected: false,
+      load: async () => null,
+      save: async () => {},
+      create: async () => null,
+    };
   }
 
   const headers: Record<string, string> = { "x-owner-id": ownerId };
@@ -69,6 +75,18 @@ export function createFlowBridge(
         log.error("builder.bridge.save", "api rejected draft save", { flow: flowId, status: res.status });
         throw new Error(`builder flow save failed: ${res.status}`);
       }
+    },
+    async create(name: string, builderPrompt?: string | null): Promise<{ id: string; name: string } | null> {
+      const res = await env.API!.fetch("https://api/internal/agents", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ name, ...(builderPrompt ? { builderPrompt } : {}) }),
+      });
+      if (res.status === 201) {
+        return (await res.json()) as { id: string; name: string };
+      }
+      log.error("builder.bridge.create", "api rejected flow creation", { status: res.status });
+      return null;
     },
   };
 }

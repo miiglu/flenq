@@ -264,6 +264,21 @@ export default function Editor() {
         setTimeout(() => setSaveState(null), 3000);
         return;
       }
+      if (op === "flow_created") {
+        // The voice builder made a brand-new flow from an idea. Switch the
+        // editor to it (URL only — no localStorage) and fetch its fresh graph.
+        const newId = m["flowId"] ? String(m["flowId"]) : "";
+        const newName = m["name"] ? String(m["name"]) : "flow";
+        if (newId) {
+          setAgentId(newId);
+          const url = new URL(window.location.href);
+          url.searchParams.set("agent", newId);
+          window.history.replaceState({}, "", url);
+        }
+        setSaveState({ ok: true, msg: `Created new flow "${newName}" — voice builder is building it` });
+        setTimeout(() => setSaveState(null), 4000);
+        return;
+      }
       if (op === "test") {
         const nodeId = String(m["nodeId"] ?? "");
         const run = (m["run"] as Record<string, unknown>) ?? {};

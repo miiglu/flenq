@@ -59,6 +59,50 @@ describe("builder-tools graph appliers", () => {
     expect(out.ok).toBe(false);
   });
 
+  it("defaults connect handles to each block's first port", () => {
+    const ok = applyGraphTool(graphWith(triggerA, agentB), "connect", { source: "n_aaa", target: "n_bbb" });
+    expect(ok.ok).toBe(true);
+    if (!ok.ok) return;
+    expect(ok.graph.edges[0].sourceHandle).toBe("main");
+    expect(ok.graph.edges[0].targetHandle).toBe("main");
+  });
+
+  it("rejects a connect aimed at the wrong target port and lands memory→agent memory", () => {
+    const memory = { id: "n_mem", type: "memory", name: "Memory", position: { x: 0, y: 200 }, config: {} };
+    const wrongPort = applyGraphTool(graphWith(agentB, memory), "connect", { source: "n_mem", target: "n_bbb", targetHandle: "bogus" });
+    expect(wrongPort.ok).toBe(false);
+    if (!wrongPort.ok) expect(wrongPort.error).toContain("main");
+    const intoSource = applyGraphTool(graphWith(triggerA, memory), "connect", { source: "n_aaa", target: "n_mem" });
+    expect(intoSource.ok).toBe(false);
+    if (!intoSource.ok) expect(intoSource.error).toContain("no inputs");
+    const memoryOk = applyGraphTool(graphWith(agentB, memory), "connect", { source: "n_mem", target: "n_bbb", targetHandle: "memory" });
+    expect(memoryOk.ok).toBe(true);
+    if (memoryOk.ok) expect(memoryOk.graph.edges[0].targetHandle).toBe("memory");
+  });
+
+  it("cascades auto-placed nodes so new blocks never stack on top of each other", () => {
+    const a = applyGraphTool(empty, "add_node", { type: "condition" });
+    if (!a.ok) throw new Error("setup");
+    const b = applyGraphTool(a.graph, "add_node", { type: "delay" });
+    if (!b.ok) throw new Error("setup");
+    const c = applyGraphTool(b.graph, "add_node", { type: "ai" });
+    if (!c.ok) throw new Error("setup");
+    const positions = c.graph.nodes.map((n) => n.position);
+    const distinct = new Set(positions.map((p) => `${p.x},${p.y}`));
+    expect(distinct.size).toBe(3);
+    for (const p of positions) {
+      const clash = positions.some((q) => q !== p && Math.abs(q.x - p.x) < 100 && Math.abs(q.y - p.y) < 60);
+      expect(clash).toBe(false);
+    }
+  });
+
+  it("keeps explicit add_node coordinates", () => {
+    const out = applyGraphTool(empty, "add_node", { type: "delay", x: 500, y: 300 });
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.graph.nodes[0].position).toEqual({ x: 500, y: 300 });
+  });
+
   it("disconnects by edge id and by endpoints", () => {
     const g = graphWith(triggerA, condB);
     const connected = applyGraphTool(g, "connect", { source: "n_aaa", target: "n_bbb" });
@@ -342,6 +386,36 @@ describe("builder-tools graphDigest guidance", () => {
     const agentOptions = ag["options"] as Array<{ name: string; use?: string; allowed?: string[] }>;
     const modelHint = agentOptions.find((o) => o.name === "model");
     expect(modelHint?.use).toContain("@cf/");
+  });
+
+  it("exposes a node's input ports and full code-typed text (systemPrompt/prompt)", () => {
+    const agNode = {
+      id: "n_agent",
+      type: "agent",
+      name: "AI Agent",
+      position: { x: 0, y: 0 },
+      config: { systemPrompt: "You are a bike mechanic.\n".repeat(50), prompt: "Help me fix: {{ input }}", model: "x" },
+    };
+    const memNode = {
+      id: "n_mem",
+      type: "memory",
+      name: "Memory",
+      position: { x: 0, y: 200 },
+      config: {},
+    };
+    const d = graphDigest(graphWith(agNode, memNode)) as { nodes: Array<Record<string, unknown>> };
+    const ag = d.nodes.find((n) => n["id"] === "n_agent")!;
+    const mem = d.nodes.find((n) => n["id"] === "n_mem")!;
+    expect(ag["inputs"]).toEqual(["main", "memory"]);
+    expect(mem["inputs"]).toEqual([]);
+    const fullText = ag["fullText"] as Array<{ name: string; value: string }>;
+    const sys = fullText.find((f) => f.name === "systemPrompt");
+    expect(sys?.value).toContain("You are a bike mechanic.");
+    expect(sys?.value.length).toBeGreaterThan(900);
+    const userMsg = fullText.find((f) => f.name === "prompt");
+    expect(userMsg?.value).toBe("Help me fix: {{ input }}");
+    const compact = ag["config"] as Record<string, unknown>;
+    expect(String(compact["systemPrompt"]).endsWith("…")).toBe(true);
   });
 
   it("gives vision/image model and provider pickers usable hints", () => {

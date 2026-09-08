@@ -6,7 +6,7 @@ import { resolveConnectionSecret } from "../connections/connections.repo";
 import { resolveUserFlow } from "../userflows/userflows.repo";
 import { resolveScript } from "../scripts/scripts.repo";
 import { resolveSecretValue } from "../secrets/secrets.service";
-import { getAgent, updateAgent } from "../agents/agent.repo";
+import { createAgent, getAgent, updateAgent } from "../agents/agent.repo";
 import { getUser } from "../users/user.repo";
 import { validateFlowRefs } from "../agents/flow.validator";
 
@@ -170,4 +170,34 @@ internalRoute.patch("/agents/:id", async (c) => {
   if (body.builderPrompt !== undefined) patch.builderPrompt = body.builderPrompt;
   const updated = await updateAgent(db, id, patch as never);
   return c.json({ ok: true, id, updatedAt: updated?.updatedAt } as never, 200);
+});
+
+/**
+ * Voice-builder flow creation — the engine calls this when the user gives it an
+ * idea with NO flow open yet; it spins up a fresh `agents` row (blank canvas)
+ * that the builder then edits via the GET/PATCH routes above.
+ */
+internalRoute.post("/agents", async (c) => {
+  const token = c.req.header("x-flenq-internal-token");
+  const expected = c.env.INTERNAL_TOKEN;
+  if (!expected || token !== expected) {
+    log.warn("internal.agents.token.invalid", "x-flenq-internal-token missing or mismatched (create)");
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const ownerId = c.req.header("x-owner-id");
+  if (!ownerId) {
+    log.warn("internal.agents.no-owner", "create refused: missing x-owner-id");
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; builderPrompt?: unknown };
+  const name = typeof body.name === "string" ? body.name.trim().slice(0, 120) : "";
+  if (!name) return c.json({ error: "A flow name is required" } as never, 400);
+  const row = await createAgent(createApiDb(c.env.DB), {
+    id: crypto.randomUUID(),
+    ownerId,
+    name,
+    flowGraph: { nodes: [], edges: [] },
+    builderPrompt: typeof body.builderPrompt === "string" ? body.builderPrompt.slice(0, 2000) || null : null,
+  } as never);
+  return c.json({ id: row.id, ownerId, name: row.name, flowGraph: row.flowGraph, builderPrompt: row.builderPrompt } as never, 201);
 });

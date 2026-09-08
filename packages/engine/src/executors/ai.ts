@@ -73,7 +73,15 @@ export const MODEL_MAX_OUTPUTS: Record<string, number> = Object.fromEntries(
 
 const DEFAULT_METRICS: ModelMetrics = { context: 128_000, maxOutput: 4_096 };
 /** Rules-of-thumb headroom so the model can still emit its output + system/tool text. */
-export const OUTPUT_RESERVE_TOKENS = 2_048;
+/**
+ * Headroom kept for protocol overhead and estimate drift when bounding the
+ * output cap. Must be generous: our char-based input estimate routinely
+ * undercounts protocol-heavy prompts (`<<system>>` markers, JSON tool schemas,
+ * quoting), and any overshoot is a hard provider 5021/8007. The provider
+ * self-correction (runWithBudget) guarantees a correct request on retry; this
+ * reserve is what makes the FIRST attempt pass for typical prompts.
+ */
+export const OUTPUT_RESERVE_TOKENS = 4_096;
 
 /** Safe output-cap default when a model isn't in the table. */
 export const DEFAULT_MAX_OUTPUT_TOKENS = DEFAULT_METRICS.maxOutput;
@@ -130,24 +138,34 @@ export interface MaxTokensBudget {
  * 70b/mistral maxOutput == full context ⇒ 0-token input budget). Budgeting the
  * OUTPUT from the actual PROMPT — not from a fixed table — is the only safe rule:
  *
- *   maxTokens = min(requested, catalog maxOutput, context − estimateTokens(prompt) − reserve)
+ *   maxTokens = min(requested, catalog maxOutput, context − inputTokens − reserve)
  *
  * `requested` is the executor's *intent* (node override or model default); the
- * adapter enforces this ceiling. When the prompt alone exceeds the window
- * (`roomLeft ≤ 0`) we throw a clear, actionable error instead of sending a
- * doomed request and letting the provider cough up 8007. `contextOverride`
- * lets a run-time self-correction (parsed from a past 8007 error) take
- * precedence over stale manifest data.
+ * adapter enforces this ceiling. `knownInputTokens`, when > 0, is an
+ * AUTHORITATIVE input count the provider reported in a past overflow error and
+ * wins over our own estimate (a retry must never trust the estimate that
+ * already failed). When the prompt alone exceeds the window (`roomLeft ≤ 0`) we
+ * throw a clear, actionable error instead of sending a doomed request and
+ * letting the provider cough up 8007. `contextOverride` lets a run-time
+ * self-correction (parsed from a past 8007/5021 error) take precedence over
+ * stale manifest data.
  */
 export function budgetMaxTokens(
   model: string | undefined,
   requested: number | undefined,
   prompt: string | undefined,
   contextOverride?: number,
+  knownInputTokens?: number,
 ): MaxTokensBudget {
   const base = modelMetricsFor(model);
   const context = contextOverride && contextOverride > 0 ? contextOverride : base.context;
-  const inputTokens = estimateTokens(prompt);
+  // The estimate is conservative on purpose (25% inflation + generous reserve):
+  // protocol-heavy prompts tokenize denser than prose (chars/4 undercounts), and
+  // every token of under-estimation is a hard provider rejection later.
+  const inputTokens =
+    knownInputTokens && knownInputTokens > 0
+      ? knownInputTokens
+      : Math.ceil((prompt?.length ?? 0) * 1.25 / 4);
   const roomLeft = context - inputTokens - OUTPUT_RESERVE_TOKENS;
   if (roomLeft <= 0) {
     const name = model || "this model";
@@ -178,13 +196,26 @@ export function budgetMaxTokens(
  */
 export function parseContextOverflow(
   message: string | unknown,
-): { context: number; inputTokens?: number } | null {
-  const m = String(message ?? "");
-  const ctx = m.match(/maximum context length is\s+([\d,]+)/i);
-  if (!ctx) return null;
-  const input = m.match(/prompt contains(?: at least)?\s+([\d,]+)\s+(?:input tokens?|characters?)/i);
+): { context: number; inputTokens?: number; totalTokens?: number } | null {
+  const msg = String(message ?? "");
+  // Workers AI: "The estimated number of input and maximum output tokens (128587)
+  // exceeded this model context window limit (128000)". Report the context and the
+  // paired (input + output) total; the actual input is `total − maxTokens sent`.
+  const wa = msg.match(/estimated (?:number of )?input and (?:maximum |max )?output tokens\s*\(?([\d,]+)\)?\s+exceeded this model context window limit\s*\(?([\d,]+)\)?/i);
+  if (wa) {
+    return {
+      context: Number(wa[2]!.replace(/,/g, "")),
+      totalTokens: Number(wa[1]!.replace(/,/g, "")),
+    };
+  }
+  // Anthropic / OpenAI: "...maximum context length is 24000 tokens. However, you
+  // requested 24000 output tokens and your prompt contains at least 115073 input
+  // tokens, for a total of at least 131073 tokens..."
+  const m = msg.match(/maximum context length is\s+([\d,]+)/i);
+  if (!m) return null;
+  const input = msg.match(/prompt contains(?: at least)?\s+([\d,]+)\s+(?:input tokens?|characters?)/i);
   return {
-    context: Number(ctx[1]!.replace(/,/g, "")),
+    context: Number(m[1]!.replace(/,/g, "")),
     ...(input ? { inputTokens: Number(input[1]!.replace(/,/g, "")) } : {}),
   };
 }
@@ -202,8 +233,12 @@ export interface MediaRef {
   url?: string;
 }
 
-/** Models that natively accept image content (spec §2.3). */
-export const MODEL_VISION = new Set<string>(["@cf/meta/llama-3.2-11b-vision-instruct"]);
+/** Models that natively accept image content (spec §2.3). A Workers AI `@cf/`
+ *  model in this set keeps image turns on itself instead of auto-swapping. */
+export const MODEL_VISION = new Set<string>([
+  "@cf/google/gemma-4-26b-a4b-it",
+  "@cf/meta/llama-3.2-11b-vision-instruct",
+]);
 
 /** Default vision model for Workers AI — the catalog's free Llama 3.2 11B vision. */
 export const DEFAULT_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";

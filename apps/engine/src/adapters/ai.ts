@@ -24,6 +24,113 @@ const CHAT_MODELS = new Set([
   "@cf/openai/gpt-oss-120b",
 ]);
 
+// ---- Per-model wire profiles -------------------------------------------------
+// Workers AI models do NOT share one output format. Newer catalog entries
+// (gemma-4, gpt-oss) are OpenAI **Chat Completions** compatible: input
+// `messages`, output `{ choices: [{ message|delta: { content } }] }`, optional
+// thinking. Older chat/text models use the native form: input `messages`/`prompt`,
+// output `{ response }` (plus `reasoning`). Grouping by interface — not by
+// "is it a chat model?" — keeps the request payload, the non-streaming parse,
+// and the stream-chunk parse correct per model.
+
+type WorkersAiWire = "chat-completions" | "native-chat" | "native-text";
+
+interface WorkersAiProfile {
+  wire: WorkersAiWire;
+  /** CoT/reasoning field name this model uses inside message/delta when thinking
+   *  is enabled (OpenAI-compat models say `reasoning`; some say `reasoning_content`). */
+  reasoningKey?: "reasoning" | "reasoning_content";
+  /** Thinking is on by default for this family; the request builder pins it off
+   *  for the low-latency chat/tool-loop path. */
+  thinkingByDefault?: boolean;
+}
+
+const WORKERS_AI_PROFILES: Record<string, WorkersAiProfile> = {
+  "@cf/google/gemma-4-26b-a4b-it": { wire: "chat-completions", reasoningKey: "reasoning", thinkingByDefault: true },
+  "@cf/openai/gpt-oss-20b": { wire: "chat-completions" },
+  "@cf/openai/gpt-oss-120b": { wire: "chat-completions" },
+  "@cf/meta/llama-3.2-3b-instruct": { wire: "native-chat" },
+  "@cf/meta/llama-3.2-1b-instruct": { wire: "native-chat" },
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { wire: "native-chat" },
+  "@cf/mistralai/mistral-small-3.1-24b-instruct": { wire: "native-chat" },
+  "@cf/qwen/qwen3-30b-a3b-fp8": { wire: "native-chat" },
+  "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": { wire: "native-chat", reasoningKey: "reasoning" },
+};
+
+/** Family matchers for models not pinned in the table above — carve out the
+ *  OpenAI-compatible families first (they need the choices parse), everything
+ *  else is native chat/text. */
+const WORKERS_AI_FAMILIES: Array<{ re: RegExp; wire: WorkersAiWire }> = [
+  { re: /^@cf\/google\/gemma-4/, wire: "chat-completions" },
+  { re: /^@cf\/openai\//, wire: "chat-completions" },
+  { re: /^@cf\/meta\/llama/, wire: "native-chat" },
+  { re: /^@cf\/mistral/, wire: "native-chat" },
+  { re: /^@cf\/qwen/, wire: "native-chat" },
+];
+
+function profileFor(model: string): WorkersAiProfile {
+  const exact = WORKERS_AI_PROFILES[model];
+  if (exact) return exact;
+  for (const f of WORKERS_AI_FAMILIES) {
+    if (f.re.test(model)) return { wire: f.wire };
+  }
+  return { wire: CHAT_MODELS.has(model) ? "native-chat" : "native-text" };
+}
+
+/** Normalize OpenAI-compat content that may be a string OR a block list
+ *  (`[{type:"text",text}|{type:"image_url",...}]`) into plain text. */
+function completionContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((p) => (p && typeof p === "object" ? ((p as Record<string, unknown>).text as unknown) : null))
+      .filter((t): t is string => typeof t === "string")
+      .join("");
+  }
+  return "";
+}
+
+/** Read the model's reasoning field from an OpenAI-compat message/delta object. */
+function completionReasoning(holder: Record<string, unknown> | undefined, key?: "reasoning" | "reasoning_content"): string {
+  if (!holder) return "";
+  return completionContent(holder[key ?? "reasoning"]) || completionContent(holder.reasoning_content) || completionContent(holder.reasoning);
+}
+
+/** Build the right request body for a model's wire interface. */
+async function buildCompletionPayload(
+  profile: WorkersAiProfile,
+  prompt: string,
+  temperature: number | undefined,
+  maxTokens: number,
+  images: MediaRef[] | undefined,
+  mediaResolver?: MediaResolver,
+): Promise<Record<string, unknown>> {
+  const base: Record<string, unknown> = { temperature: temperature ?? 0.7, max_tokens: maxTokens };
+  if (profile.wire === "native-text") return { ...base, prompt };
+  const payload: Record<string, unknown> = {
+    ...base,
+    messages: [{ role: "user", content: await workersAiUserContent(prompt, images, mediaResolver) }],
+  };
+  // gemma-4 default-enables thinking; pin it off so the answer (and its spoken
+  // audio) start right away instead of spending the budget on hidden CoT.
+  if (profile.thinkingByDefault) payload.chat_template_kwargs = { enable_thinking: false };
+  return payload;
+}
+
+/** Parse a non-streaming completion result into text + CoT, per wire interface. */
+function parseCompletion(result: unknown, profile: WorkersAiProfile): { text: string; reasoning: string; usage: unknown } {
+  const asText = (v: unknown): string | string[] | undefined => v as string | string[] | undefined;
+  const raw = result as Record<string, unknown>;
+  const usage = raw.usage ?? {};
+  if (profile.wire === "chat-completions") {
+    const choice = (raw.choices as Array<Record<string, unknown>> | undefined)?.[0];
+    const message = (choice?.message as Record<string, unknown> | undefined) ?? {};
+    const text = completionContent(message.content) || completionReasoning(message, profile.reasoningKey) || normalizeText(asText(raw.response) ?? asText(raw.text));
+    return { text, reasoning: completionReasoning(message, profile.reasoningKey) || normalizeText(asText(raw.reasoning)), usage };
+  }
+  return { text: normalizeText(asText(raw.response) ?? asText(raw.text) ?? asText(raw.reasoning)), reasoning: normalizeText(asText(raw.reasoning)), usage };
+}
+
 async function callOpenAI(model: string, prompt: string, temperature: number | undefined, apiKey: string, maxTokens: number, signal?: AbortSignal, images?: MediaRef[], mediaResolver?: MediaResolver) {
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
@@ -355,22 +462,21 @@ export function workersAiAdapter(
         }
       }
       return runWithBudget(effModel, prompt, maxOutputTokens, async (budget) => {
-        const isChat = CHAT_MODELS.has(effModel) || effModel.includes("llama") || effModel.includes("gpt-oss") || effModel.includes("gemma") || effModel.includes("mistral-small") || effModel.includes("qwen3");
-        const payload: Record<string, unknown> = isChat
-          ? { messages: [{ role: "user", content: await workersAiUserContent(prompt, images, options.mediaResolver) }], temperature: temperature ?? 0.7, max_tokens: budget.maxTokens }
-          : { prompt, temperature: temperature ?? 0.7, max_tokens: budget.maxTokens };
+        const profile = profileFor(effModel);
+        const payload = await buildCompletionPayload(profile, prompt, temperature, budget.maxTokens, images, options.mediaResolver);
         return ai.run(effModel as string, payload as never, {
           ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
           ...(signal ? { signal } : {}),
         }).then((result) => {
-          const raw = result as { response?: string | string[]; text?: string; reasoning?: string | string[]; usage?: unknown };
+          const { text, reasoning, usage } = parseCompletion(result, profile);
           return {
-            // The user-facing answer is `response`/`text`. `reasoning` (chain-of-thought)
-            // is stripped from the answer — only used as a last resort when the model
-            // returns nothing else, so reasoning models don't leak their CoT as the reply.
-            text: normalizeText(raw.response ?? raw.text ?? raw.reasoning),
-            reasoning: normalizeText(raw.reasoning),
-            usage: (raw.usage ?? {}) as { inputTokens?: number; outputTokens?: number },
+            // The user-facing answer is `response`/`text`/`choices[].message.content`.
+            // `reasoning` (chain-of-thought) is stripped from the answer — only used
+            // as a last resort when the model returns nothing else, so reasoning
+            // models don't leak their CoT as the reply.
+            text,
+            reasoning,
+            usage: usage as { inputTokens?: number; outputTokens?: number },
           };
         });
       });
@@ -437,11 +543,9 @@ export function workersAiAdapter(
         }
       }
       const stream = await runWithBudget(effModel, prompt, maxOutputTokens, async (budget) => {
-        const isChat = CHAT_MODELS.has(effModel) || effModel.includes("llama") || effModel.includes("gpt-oss") || effModel.includes("gemma") || effModel.includes("mistral-small") || effModel.includes("qwen3");
-        const payload: Record<string, unknown> = isChat
-          ? { messages: [{ role: "user", content: await workersAiUserContent(prompt, images, options.mediaResolver) }], temperature: temperature ?? 0.7, stream: true, max_tokens: budget.maxTokens }
-          : { prompt, temperature: temperature ?? 0.7, stream: true, max_tokens: budget.maxTokens };
-        return ai.run(effModel as string, payload as never, {
+        const profile = profileFor(effModel);
+        const base = await buildCompletionPayload(profile, prompt, temperature, budget.maxTokens, images, options.mediaResolver);
+        return ai.run(effModel as string, { ...base, stream: true } as never, {
           ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
           ...(signal ? { signal } : {}),
         });
@@ -486,8 +590,12 @@ const contextOverride = new Map<string, number>();
 /**
  * The single egress enforcement point (generate + stream): applies the
  * prompt-aware budget so `max_tokens` NEVER exceeds `context − input − reserve`
- * (fixes AiError 8007), and parses any still-arriving context-limit error to
- * learn the model's real limits and retry ONCE with the corrected budget.
+ * (fixes AiError 8007), and parses any still-arriving context-limit error (both
+ * the Anthropic/OpenAI "maximum context length is X" form and the Workers AI
+ * "…exceeded this model context window limit (X)" form) to learn the model's
+ * REAL limits and retry ONCE with the corrected budget. The retry trusts the
+ * provider's own input count — never the estimate that already failed — so the
+ * corrected request is guaranteed to fit.
  */
 async function runWithBudget<T>(
   model: string,
@@ -501,10 +609,21 @@ async function runWithBudget<T>(
     return await run(budget);
   } catch (err) {
     const parsed = parseContextOverflow(err);
-    if (parsed && parsed.context > 0 && parsed.context !== known) {
-      contextOverride.set(model, parsed.context);
-      const retry = budgetMaxTokens(model, requested ?? maxOutputTokensFor(model), prompt, parsed.context);
-      return await run(retry);
+    if (parsed && parsed.context > 0) {
+      // Authoritative input from the provider's own error: either an explicit
+      // input count (Anthropic/OpenAI) or, for the Workers AI total, whatever
+      // we sent minus our max_tokens.
+      const input =
+        parsed.inputTokens && parsed.inputTokens > 0
+          ? parsed.inputTokens
+          : parsed.totalTokens && parsed.totalTokens > 0 && budget.maxTokens > 0
+            ? parsed.totalTokens - budget.maxTokens
+            : 0;
+      if (parsed.context !== known || input > 0) {
+        contextOverride.set(model, parsed.context);
+        const retry = budgetMaxTokens(model, requested ?? maxOutputTokensFor(model), prompt, parsed.context, input);
+        return await run(retry);
+      }
     }
     throw err;
   }
@@ -515,26 +634,23 @@ export function byokAdapter(apiKey: string, options: { mediaResolver?: MediaReso
   return {
     async generate({ model, prompt, temperature, maxOutputTokens, images, signal }) {
       if (!model) throw new Error("BYOK requires a model");
-      const provider = model.split("/")[0];
-      const maxTokens = budgetMaxTokens(model, maxOutputTokens ?? maxOutputTokensFor(model), prompt).maxTokens;
-      if (provider === "openai") return callOpenAI(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
-      if (provider === "claude") return callClaude(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
-      if (provider === "gemini") return callGemini(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
-      throw new Error(`Unknown BYOK provider for model '${model}'`);
+      return runWithBudget(model, prompt, maxOutputTokens, ({ maxTokens }) => {
+        const provider = model.split("/")[0];
+        if (provider === "openai") return callOpenAI(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
+        if (provider === "claude") return callClaude(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
+        if (provider === "gemini") return callGemini(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
+        throw new Error(`Unknown BYOK provider for model '${model}'`);
+      });
     },
     async *generateStream({ model, prompt, temperature, maxOutputTokens, images, signal }) {
       if (!model) throw new Error("BYOK requires a model");
-      const provider = model.split("/")[0];
-      const maxTokens = budgetMaxTokens(model, maxOutputTokens ?? maxOutputTokensFor(model), prompt).maxTokens;
-      if (provider === "openai") {
-        yield* streamOpenAI(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
-      } else if (provider === "claude") {
-        yield* streamClaude(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
-      } else if (provider === "gemini") {
-        yield* streamGemini(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
-      } else {
+      yield* await runWithBudget(model, prompt, maxOutputTokens, async ({ maxTokens }) => {
+        const provider = model.split("/")[0];
+        if (provider === "openai") return streamOpenAI(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
+        if (provider === "claude") return streamClaude(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
+        if (provider === "gemini") return streamGemini(model, prompt, temperature, apiKey, maxTokens, signal, images, mediaResolver);
         throw new Error(`Streaming unsupported for BYOK provider '${provider}' — use openai, claude, or gemini`);
-      }
+      });
     },
     async generateImage({ model, prompt, images, signal }) {
       if (!model) throw new Error("BYOK requires a model");
@@ -793,12 +909,16 @@ function extractStreamText(chunk: unknown): string {
   }
   if (typeof chunk !== "object") return "";
   const o = chunk as Record<string, unknown>;
-  // OpenAI-compat chat form: choices[].delta.content
+  // OpenAI-compat chat form: choices[].delta.content (string or content parts)
+  // — some non-streaming payloads and some stream chunks put it on
+  // choices[].message.content instead.
   const choices = o.choices;
   if (Array.isArray(choices)) {
     const choice = choices[0] as Record<string, unknown> | undefined;
-    const delta = choice?.delta as Record<string, unknown> | undefined;
-    if (delta && typeof delta.content === "string") return delta.content;
+    const fromDelta = completionContent((choice?.delta as Record<string, unknown> | undefined)?.content);
+    if (fromDelta) return fromDelta;
+    const fromMessage = completionContent((choice?.message as Record<string, unknown> | undefined)?.content);
+    if (fromMessage) return fromMessage;
   }
   // Anthropic SSE form: content_block_delta event body with delta.text (text_delta)
   if (typeof o.type === "string" && o.type === "content_block_delta") {
@@ -898,6 +1018,11 @@ function extractStreamReasoning(chunk: unknown): string {
   const choices = o.choices;
   const choice = Array.isArray(choices) ? (choices[0] as Record<string, unknown> | undefined) : undefined;
   const delta = choice?.delta as Record<string, unknown> | undefined;
-  if (delta && typeof delta.reasoning_content === "string") return delta.reasoning_content;
+  if (delta) {
+    const dr = completionReasoning(delta);
+    if (dr) return dr;
+  }
+  const fromMsg = completionReasoning((choice?.message as Record<string, unknown> | undefined) ?? {}, undefined);
+  if (fromMsg) return fromMsg;
   return "";
 }

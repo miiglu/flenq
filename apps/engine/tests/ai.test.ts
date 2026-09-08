@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { workersAiAdapter, byokAdapter } from "../src/adapters/ai";
+import { workersAiAdapter, byokAdapter, budgetMaxTokens } from "../src/adapters/ai";
 
 function sseResponse(body: string): Response {
   return {
@@ -46,11 +46,69 @@ describe("workersAiAdapter", () => {
     expect(out.text).toBe("plain");
   });
 
+  it("parses OpenAI-compat choices[].message.content for gemma-4 and pins thinking off", async () => {
+    const ai = fakeAi((_model, inputs) => {
+      expect((inputs as { chat_template_kwargs?: { enable_thinking: boolean } }).chat_template_kwargs).toEqual({
+        enable_thinking: false,
+      });
+      return { choices: [{ message: { content: "A gemma answer" } }] };
+    });
+    const out = await workersAiAdapter(ai).generate({
+      model: "@cf/google/gemma-4-26b-a4b-it",
+      prompt: "p",
+      temperature: 0.7,
+    });
+    expect(out.text).toBe("A gemma answer");
+  });
+
+  it("joins OpenAI-compat content-part arrays (text blocks) into plain text", async () => {
+    const ai = fakeAi(() => ({
+      choices: [{ message: { content: [{ type: "text", text: "Hello " }, { type: "text", text: "world" }] } }],
+    }));
+    const out = await workersAiAdapter(ai).generate({
+      model: "@cf/google/gemma-4-26b-a4b-it",
+      prompt: "p",
+      temperature: 0.7,
+    });
+    expect(out.text).toBe("Hello world");
+  });
+
   it("throws when no model is set", async () => {
     const ai = fakeAi(() => ({}));
     await expect(workersAiAdapter(ai).generate({ model: "", prompt: "p", temperature: 0 })).rejects.toThrow(
       "requires a model",
     );
+  });
+
+  it("re-budgets with the provider's own input count and retries once on a 5021 overflow", async () => {
+    // The Workers AI 5021 reports input+max-output exceeding the window but in a
+    // phrasing the old parser missed, so a fresh mistral chat (catalog maxOutput
+    // == context) hard-failed. runWithBudget must recognize it and retry with
+    // the authoritative input extracted from the total.
+    const MISTRAL = "@cf/mistralai/mistral-small-3.1-24b-instruct";
+    const firstBudget = budgetMaxTokens(MISTRAL, undefined, "hi");
+    const providerInput = 128_587 - firstBudget.maxTokens;
+    const retryBudget = budgetMaxTokens(MISTRAL, undefined, "hi", 128_000, providerInput);
+    let call = 0;
+    const sent: Array<Record<string, unknown>> = [];
+    const ai = fakeAi((_model, inputs) => {
+      call++;
+      sent.push(inputs as Record<string, unknown>);
+      if (call === 1) {
+        throw new Error(
+          "The estimated number of input and maximum output tokens (128587) exceeded this model context window limit (128000)",
+        );
+      }
+      return { response: "ok" };
+    });
+    const out = await workersAiAdapter(ai).generate({ model: MISTRAL, prompt: "hi", temperature: 0.7 });
+    expect(out.text).toBe("ok");
+    expect(call).toBe(2);
+    // First attempt: our (conservative) estimate. Retry: the provider's real input,
+    // so input + max_tokens can no longer exceed the window.
+    expect(sent[0]!.max_tokens).toBe(firstBudget.maxTokens);
+    expect(sent[1]!.max_tokens).toBe(retryBudget.maxTokens);
+    expect(retryBudget.maxTokens).toBeLessThan(firstBudget.maxTokens);
   });
 
   it("joins an array response into a string", async () => {
@@ -521,6 +579,28 @@ describe("generateStream", () => {
       const reasoning = out.map((c) => c.reasoningDelta ?? "").join("");
       expect(text).toBe("answer");
       expect(reasoning).toBe("think");
+    });
+
+    it("streams gemma-4 text from delta.content picks — parts arrays and string alike", async () => {
+      const ai = fakeAi(async function* run() {
+        yield { choices: [{ delta: { content: [{ type: "text", text: "The" }] } }] };
+        yield { choices: [{ delta: { content: " cat" }, finish_reason: null }] };
+        yield { choices: [{ index: 0, message: { content: "!" } }] };
+      });
+      const out = await collect(ai, "@cf/google/gemma-4-26b-a4b-it");
+      expect(out.filter((c) => c.delta).map((c) => c.delta).join("")).toBe("The cat!");
+    });
+
+    it("yields gemma-4 CoT from choices[].delta.reasoning", async () => {
+      const ai = fakeAi(async function* run() {
+        yield { choices: [{ delta: { reasoning: "think harder" } }] };
+        yield { choices: [{ delta: { content: "answer" } }] };
+      });
+      const out = await collect(ai, "@cf/google/gemma-4-26b-a4b-it");
+      const text = out.filter((c) => c.delta).map((c) => c.delta).join("");
+      const reasoning = out.map((c) => c.reasoningDelta ?? "").join("");
+      expect(text).toBe("answer");
+      expect(reasoning).toBe("think harder");
     });
   });
 

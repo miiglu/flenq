@@ -179,6 +179,10 @@ export interface Env {
   FLENQ_ENV: string;
   /** Optional AI Gateway id (dashboard-provisioned). Omit to call Workers AI directly. */
   FLENQ_AI_GATEWAY?: string;
+  /** Builder voice STT backend: "nova3" (default) or "flux". Flux has been
+   *  intermittently failing on Workers AI (AiError 5030) while nova-3 upgrades
+   *  cleanly, so Nova 3 is the safer default. "flux" switches back. */
+  FLENQ_BUILDER_STT?: string;
   /** Service binding to the code-runner Worker — executes Custom Script (`run_code`)
    *  bodies (spec §3.15). The dedicated isolate is the sandbox. */
   CODE_RUNNER?: Fetcher;

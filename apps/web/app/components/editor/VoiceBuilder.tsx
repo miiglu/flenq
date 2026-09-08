@@ -20,15 +20,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useVoiceAgent } from "@cloudflare/voice/react";
 import type { TranscriptMessage } from "@cloudflare/voice";
-import { Button, Dropdown } from "@carbon/react";
+import { Button, Layer } from "@carbon/react";
 import {
+  Checkmark,
   ChevronDown,
   ChevronUp,
+  Close,
   Headset,
   MicrophoneFilled,
   MicrophoneOffFilled,
   PhoneFilled,
   SendAlt,
+  Settings,
 } from "@carbon/icons-react";
 
 const env = import.meta.env as Record<string, string | undefined>;
@@ -67,6 +70,7 @@ function graphLogFor(msg: unknown): GraphLog | null {
     return { id: 0, kind: r["ok"] ? "ok" : "fail", text: r["ok"] ? `🧪 node ok` : `🧪 node failed — ${String(r["error"] ?? "")}`, at: Date.now() };
   }
   if (op === "saved") return { id: 0, kind: "ok", text: "💾 draft saved", at: Date.now() };
+  if (op === "flow_created") return { id: 0, kind: "ok", text: "🆕 flow created", at: Date.now() };
   if (op === "undo" || op === "redo") return { id: 0, kind: "undo", text: op === "undo" ? "↩️ undo" : "↪️ redo", at: Date.now() };
   if (op === "apply") {
     if (kindName === "node" || kindName === "duplicate") return { id: 0, kind: "add", text: `➕ ${label ? `"${label}"` : "block"} added`, at: Date.now() };
@@ -81,7 +85,7 @@ function graphLogFor(msg: unknown): GraphLog | null {
 export interface VoiceBuilderProps {
   /** Account id / owner id (from auth) — part of the DO instance name. */
   userId: string;
-  /** Open flow id; the builder is disabled until a flow is open + saved. */
+  /** Open flow id; with none, the builder creates a new flow from an idea. */
   flowId: string | null;
   onAgentMessage: (msg: unknown) => void;
 }
@@ -99,22 +103,52 @@ const DOT: Record<string, string> = {
 };
 
 const VOICE_HOSTS = [
-  { id: "asteria", name: "Asteria (feminine, energized)" },
-  { id: "luna", name: "Luna (feminine, friendly)" },
-  { id: "stella", name: "Stella (feminine, clear)" },
-  { id: "athena", name: "Athena (feminine, calm)" },
-  { id: "hera", name: "Hera (feminine, warm)" },
-  { id: "orion", name: "Orion (masculine, calm)" },
-  { id: "arcas", name: "Arcas (masculine, natural)" },
-  { id: "perseus", name: "Perseus (masculine, confident)" },
-  { id: "angus", name: "Angus (masculine, warm Irish)" },
-  { id: "orpheus", name: "Orpheus (masculine, professional)" },
-  { id: "helios", name: "Helios (masculine, British)" },
-  { id: "zeus", name: "Zeus (masculine, authoritative)" },
+  { id: "thalia", name: "Thalia (feminine, American)" },
+  { id: "andromeda", name: "Andromeda (feminine, American)" },
+  { id: "helena", name: "Helena (feminine, American)" },
+  { id: "apollo", name: "Apollo (masculine, American)" },
+  { id: "arcas", name: "Arcas (masculine, American)" },
+  { id: "aries", name: "Aries (masculine, American)" },
+  { id: "asteria", name: "Asteria (feminine, American)" },
+  { id: "athena", name: "Athena (feminine, American)" },
+  { id: "atlas", name: "Atlas (masculine, American)" },
+  { id: "aurora", name: "Aurora (feminine, American)" },
+  { id: "callista", name: "Callista (feminine, American)" },
+  { id: "cora", name: "Cora (feminine, American)" },
+  { id: "cordelia", name: "Cordelia (feminine, American)" },
+  { id: "delia", name: "Delia (feminine, American)" },
+  { id: "draco", name: "Draco (masculine, British)" },
+  { id: "electra", name: "Electra (feminine, American)" },
+  { id: "harmonia", name: "Harmonia (feminine, American)" },
+  { id: "hera", name: "Hera (feminine, American)" },
+  { id: "hermes", name: "Hermes (masculine, American)" },
+  { id: "hyperion", name: "Hyperion (masculine, Australian)" },
+  { id: "iris", name: "Iris (feminine, American)" },
+  { id: "janus", name: "Janus (feminine, American)" },
+  { id: "juno", name: "Juno (feminine, American)" },
+  { id: "jupiter", name: "Jupiter (masculine, American)" },
+  { id: "luna", name: "Luna (feminine, American)" },
+  { id: "mars", name: "Mars (masculine, American)" },
+  { id: "minerva", name: "Minerva (feminine, American)" },
+  { id: "neptune", name: "Neptune (masculine, American)" },
+  { id: "odysseus", name: "Odysseus (masculine, American)" },
+  { id: "ophelia", name: "Ophelia (feminine, American)" },
+  { id: "orion", name: "Orion (masculine, American)" },
+  { id: "orpheus", name: "Orpheus (masculine, American)" },
+  { id: "pandora", name: "Pandora (feminine, British)" },
+  { id: "phoebe", name: "Phoebe (feminine, American)" },
+  { id: "pluto", name: "Pluto (masculine, American)" },
+  { id: "saturn", name: "Saturn (masculine, American)" },
+  { id: "selene", name: "Selene (feminine, American)" },
+  { id: "amalthea", name: "Amalthea (feminine, Filipino)" },
+  { id: "theia", name: "Theia (feminine, Australian)" },
+  { id: "vesta", name: "Vesta (feminine, American)" },
+  { id: "zeus", name: "Zeus (masculine, American)" },
 ];
 
 export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBuilderProps) {
   const [open, setOpen] = useState(false);
+  const [phase, setPhase] = useState<"hidden" | "entering" | "open" | "leaving">("hidden");
   const [micStage, setMicStage] = useState<"idle" | "requesting" | "denied">("idle");
   const [showText, setShowText] = useState(false);
   const [text, setText] = useState("");
@@ -123,14 +157,97 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [speaker, setSpeaker] = useState("asteria");
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsPhase, setSettingsPhase] = useState<"hidden" | "entering" | "open" | "leaving">("hidden");
+  // The flow the CURRENT call is bound to, frozen at start so the engine
+  // identity (and the socket) can't change mid-call when the editor switches
+  // to a freshly-created flow (flow_created). Reset when the call ends so the
+  // next call uses whatever flow is open then.
+  const [callFlowId, setCallFlowId] = useState<string | null | undefined>(undefined);
+  const prevStatusRef = useRef<string>("idle");
+
+  const toggleSettings = () => {
+    if (settingsPhase === "hidden" || settingsPhase === "leaving") {
+      setShowSettings(true);
+      setSettingsPhase("entering");
+    } else {
+      setShowSettings(false);
+      setSettingsPhase("leaving");
+    }
+  };
+
+  // Same Carbon-motion dance as the card, but keyed to the settings panel.
+  useEffect(() => {
+    if (settingsPhase === "entering") {
+      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setSettingsPhase("open")));
+      return () => cancelAnimationFrame(raf);
+    }
+    if (settingsPhase === "leaving") {
+      const t = window.setTimeout(() => setSettingsPhase("hidden"), 160);
+      return () => window.clearTimeout(t);
+    }
+  }, [settingsPhase]);
+
+  const togglePanel = () => {
+    if (phase === "hidden" || phase === "leaving") {
+      setOpen(true);
+      setPhase("entering");
+    } else {
+      setOpen(false);
+      setPhase("leaving");
+    }
+  };
+
+  // @carbon/motion: entrance (moderate-02, 240ms) on open; exit (moderate-01,
+  // 150ms) on close; both eased with Carbon's entrance/exit curves.
+  useEffect(() => {
+    if (phase === "entering") {
+      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setPhase("open")));
+      return () => cancelAnimationFrame(raf);
+    }
+    if (phase === "leaving") {
+      const t = window.setTimeout(() => setPhase("hidden"), 160);
+      return () => window.clearTimeout(t);
+    }
+  }, [phase]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        setPhase("leaving");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  const cardClass = [
+    "flenq-vb-card",
+    phase === "open" ? "flenq-vb-card--open" : "",
+    phase === "leaving" ? "flenq-vb-card--leaving" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const voice = useVoiceAgent({
     agent: "flenq-builder",
-    name: flowId ? `${userId}:${flowId}` : `${userId}:no-flow`,
+    name: (callFlowId !== undefined ? callFlowId : flowId)
+      ? `${userId}:${callFlowId !== undefined ? callFlowId : flowId}`
+      : `${userId}:no-flow`,
     host: engineHost(),
-    enabled: !!flowId,
+    enabled: true,
     query: { speaker },
   });
+
+  // Freeze the voice identity at call start (whatever flow is open then), and
+  // release it when the call ends so the next call follows the open flow.
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = voice.status;
+    if (prev === "idle" && voice.status !== "idle") setCallFlowId(flowId);
+    else if (voice.status === "idle" && prev !== "idle") setCallFlowId(undefined);
+  }, [voice.status, flowId]);
 
   const lastMsg = voice.lastCustomMessage as unknown;
   const lastMsgRef = useRef<unknown>(null);
@@ -205,17 +322,96 @@ const active = voice.connected;
             ? "Ready"
             : "…";
   const live = voice.status !== "idle";
-  const speaking = voice.status === "speaking";
   const dotColor = voice.error ? "#fa4d56" : live ? "#24a148" : active ? "#0f62fe" : "#6f6f6f";
+
+  // Turn-active audio signal. The SDK flips to "speaking" the moment each audio
+  // buffer is SENT and back to "listening" the instant a buffer drains (its
+  // barge-in window) — so `status === "speaking"` blinks once per sentence and
+  // stops mid-reply. Instead we treat the turn as live from the first "thinking"
+  // (covers the text-then-audio gap so it never feels dead) through the pullup
+  // of its final playout. The SDK's turn-end marker — one `metrics` message sent
+  // exactly once after the reply's final audio is handed off — fires before the
+  // last sentence has actually finished playing in the browser, so on `metrics`
+  // we hold the signal live for a tail sized by the final sentence's transcript
+  // text (the only playback clue the API offers). The signal ends with the sound.
+  const [speechActive, setSpeechActive] = useState(false);
+  const turnState = useRef({ started: false, ended: true });
+  const metricsSeen = useRef<unknown>(null);
+  const tailTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const st = turnState.current;
+    if (voice.status === "thinking" || voice.status === "speaking") {
+      st.started = true;
+      st.ended = false;
+      if (tailTimer.current !== undefined) {
+        clearTimeout(tailTimer.current);
+        tailTimer.current = undefined;
+      }
+    } else if (voice.status === "idle") {
+      st.started = false;
+      st.ended = true;
+      if (tailTimer.current !== undefined) {
+        clearTimeout(tailTimer.current);
+        tailTimer.current = undefined;
+      }
+    }
+    if (voice.metrics && voice.metrics !== metricsSeen.current) {
+      metricsSeen.current = voice.metrics;
+      st.started = true;
+      st.ended = false; // final audio just handed off — hold live through its playout
+      if (tailTimer.current !== undefined) clearTimeout(tailTimer.current);
+      tailTimer.current = window.setTimeout(() => {
+        tailTimer.current = undefined;
+        st.ended = true;
+        setSpeechActive(false);
+      }, estimateTailDuration(voice.transcript));
+    }
+    setSpeechActive(st.started && !st.ended && voice.status !== "idle");
+    return () => {
+      if (tailTimer.current !== undefined) clearTimeout(tailTimer.current);
+    };
+  }, [voice.status, voice.metrics, voice.transcript]);
+
+  // The API exposes no playback-completed signal, so the tail is the last
+  // assistant sentence's transcript text scaled by a stable TTS speech rate
+  // (~15 chars/sec), clamped to a sane range. Self-scaling: short final sentence
+  // → short tail, long → longer tail.
+  function estimateTailDuration(transcript: TranscriptMessage[] | null | undefined): number {
+    let last = "";
+    const msgs = transcript ?? [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === "assistant" && msgs[i].text.trim().length > 0) {
+        last = msgs[i].text.trim();
+        break;
+      }
+    }
+    return Math.min(6000, Math.max(400, Math.round((last.length / 15) * 1000) + 350));
+  }
+
+  // While draining between sentences (audio still audible, barge-in window), the
+  // pill stays on the turn instead of flashing back to "Listening".
+  const pillLabel = speechActive && voice.status === "listening" ? "Speaking…" : statusLabel;
+  // Animated gradient ring around the floating pill while the mic is open.
+  const listenRing = active && voice.status === "listening";
 
   // Voice-synced starburst: a 24-spoke ring behind the floating tab whose spoke
   // length dances with a smoothed random walk, driven by requestAnimationFrame
-  // while the agent is actually speaking (status === "speaking"). rAF + direct
-  // style writes keep it cheap — no React re-renders per frame.
+  // while the turn is live. The animation's SPEED and INTENSITY shift with the
+  // voice pipeline phase — fast/wide during "speaking" (audio bytes flowing),
+  // slow/breath during "thinking" (generating), gentle during drain gaps — so
+  // the burst visually follows the audio output, not just the on/off state.
   const burstRef = useRef<HTMLDivElement | null>(null);
   const burstCount = 24;
+  const burstOpacity = voice.status === "speaking" ? 0.65 : voice.status === "thinking" ? 0.35 : speechActive ? 0.5 : 0;
+  const voicePhase = useRef("idle");
   useEffect(() => {
-    if (!speaking || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
+    voicePhase.current = voice.status === "speaking" ? "speaking"
+      : voice.status === "thinking" ? "thinking"
+        : speechActive ? "draining"
+          : "idle";
+  }, [voice.status, speechActive]);
+  useEffect(() => {
+    if (!speechActive || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
     const heights = Array.from({ length: burstCount }, () => 0.4 + Math.random() * 0.35);
     let raf = 0;
     let last = performance.now();
@@ -224,9 +420,30 @@ const active = voice.connected;
       last = now;
       const node = burstRef.current;
       if (node) {
+        const phase = voicePhase.current;
         for (let i = 0; i < heights.length; i++) {
-          const target = 0.4 + Math.random() * 0.6;
-          heights[i] += (target - heights[i]) * Math.min(1, dt * 7);
+          let targetMin: number;
+          let targetMax: number;
+          let speed: number;
+          if (phase === "speaking") {
+            targetMin = 0.2;
+            targetMax = 1.0;
+            speed = 9;
+          } else if (phase === "thinking") {
+            targetMin = 0.35;
+            targetMax = 0.55;
+            speed = 2;
+          } else if (phase === "draining") {
+            targetMin = 0.3;
+            targetMax = 0.65;
+            speed = 4;
+          } else {
+            targetMin = 0.4;
+            targetMax = 0.4;
+            speed = 1;
+          }
+          const target = targetMin + Math.random() * (targetMax - targetMin);
+          heights[i] += (target - heights[i]) * Math.min(1, dt * speed);
           const el = node.children[i] as HTMLElement | undefined;
           el?.style.setProperty("--h", heights[i].toFixed(3));
         }
@@ -235,7 +452,7 @@ const active = voice.connected;
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [speaking]);
+  }, [speechActive]);
 
   const submitText = () => {
     const t = text.trim();
@@ -248,43 +465,40 @@ const active = voice.connected;
   const transcript: TranscriptMessage[] = voice.transcript ?? [];
 
   return (
-    <div style={{ position: "fixed", bottom: "1rem", left: "50%", transform: "translateX(-50%)", zIndex: 90, display: "flex", flexDirection: "column", alignItems: "center", gap: "0.5rem" }}>
-      {open && (
-        <div
-          style={{
-            width: 340,
-            maxWidth: "calc(100vw - 2rem)",
-            background: "var(--cds-layer-02, #ffffff)",
-            border: "1px solid var(--cds-border-subtle-01, #e0e0e0)",
-            borderRadius: 12,
-            boxShadow: "0 10px 30px rgba(0,0,0,0.18)",
-            overflow: "hidden",
-            display: "flex",
-            flexDirection: "column",
-            fontFamily: "Geist",
-          }}
+    <div style={{ position: "fixed", bottom: "1.5rem", left: "50%", transform: "translateX(-50%)", zIndex: 90, display: "flex", flexDirection: "column", alignItems: "center", gap: "0.5rem" }}>
+      {phase !== "hidden" && (
+        <Layer
+          level={2}
+          className={cardClass}
+          id="flenq-vb-card"
+          role="dialog"
+          aria-label="Voice Builder"
+          aria-hidden={phase !== "open"}
+          aria-live="polite"
         >
-          {/* Header */}
-          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.6rem 0.9rem", borderBottom: "1px solid var(--cds-border-subtle-01, #e0e0e0)" }}>
-            <Headset size={18} aria-hidden />
-            <span style={{ fontSize: "0.85rem", fontWeight: 600, color: "var(--cds-text-primary)", flex: 1 }}>Voice Builder</span>
-            <span
+          <div className="flenq-vb-card__header">
+<span className="flenq-vb-card__icon" aria-hidden>
+            <Headset size={18} />
+          </span>
+          <span className="flenq-vb-card__title">Voice Builder</span>
+          <span
+              className="flenq-vb-card__status"
               style={{
-                fontSize: "0.68rem", fontWeight: 500, padding: "0.1rem 0.45rem", borderRadius: 999,
                 color: live ? "var(--cds-text-primary)" : "var(--cds-text-secondary)",
-                background: live ? "var(--cds-layer-accent, #e5f1ff)" : "var(--cds-layer-03, #f4f4f4)",
+                background: live ? "var(--cds-layer-accent)" : "var(--cds-layer-03)",
               }}
             >
-              {statusLabel}
+              {pillLabel}
             </span>
             <span title={voice.error ? voice.error : undefined} style={{ width: 8, height: 8, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
+            <Button kind="ghost" size="sm" hasIconOnly renderIcon={Close} iconDescription="Close voice builder" onClick={togglePanel} tooltipPosition="bottom" />
           </div>
 
           {/* Pre-call mic gate */}
           {!active && (
             <div style={{ padding: "0.9rem 1rem", display: "flex", flexDirection: "column", gap: "0.6rem" }}>
               <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--cds-text-secondary)", lineHeight: 1.45 }}>
-                Build flows by voice — tell Flenq what to add, change, wire up, or test. Use a quiet room; you can also type below once connected.
+                Build flows by voice — give me an idea and Flenq will create a flow for it, tell it what to add, change, wire up, or test. Use a quiet room; you can also type below once connected.
               </p>
               {typeof micPerm === "string" && (
                 <p style={{ margin: 0, fontSize: "0.72rem", color: micPerm === "denied" ? "#da1e28" : "var(--cds-text-secondary)", fontWeight: micPerm === "denied" ? 600 : 500 }}>
@@ -296,16 +510,16 @@ const active = voice.connected;
                   Microphone blocked. Allow mic access for this site in your browser, then try again.
                 </p>
               )}
-              {!voice.connected && flowId && (
+              {!voice.connected && (
                 <p style={{ margin: 0, fontSize: "0.75rem", color: "#fa4d56", fontWeight: 600 }}>
                   {voice.error ? String(voice.error) : "Connecting to the voice builder — if this stays, check that the engine is deployed with the builder."}
                 </p>
               )}
-              <Button kind="tertiary" size="sm" renderIcon={PhoneFilled} onClick={handleStart} disabled={micStage === "requesting" || !flowId || !voice.connected} tooltipPosition="bottom">
+              <Button kind="tertiary" size="sm" renderIcon={PhoneFilled} onClick={handleStart} disabled={micStage === "requesting" || !voice.connected} tooltipPosition="bottom">
                 {micStage === "requesting" ? "Requesting mic…" : !voice.connected ? "Connecting…" : "Start call"}
               </Button>
               {!flowId && (
-                <p style={{ margin: 0, fontSize: "0.72rem", color: "var(--cds-text-placeholder)" }}>Open and save a flow first — the builder edits the flow you have open.</p>
+                <p style={{ margin: 0, fontSize: "0.72rem", color: "var(--cds-text-placeholder)" }}>No flow open — describe an idea and Flenq will create a new flow for you on the spot.</p>
               )}
             </div>
           )}
@@ -353,7 +567,6 @@ const active = voice.connected;
               <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", padding: "0.5rem 0.75rem", borderTop: "1px solid var(--cds-border-subtle-01, #e0e0e0)" }}>
                 <Button kind="ghost" size="sm" hasIconOnly renderIcon={showText ? ChevronUp : ChevronDown} iconDescription="Type a message" onClick={() => setShowText((s) => !s)} tooltipPosition="top" />
                 <Button kind="ghost" size="sm" hasIconOnly renderIcon={voice.isMuted ? MicrophoneOffFilled : MicrophoneFilled} iconDescription={voice.isMuted ? "Unmute" : "Mute"} onClick={voice.toggleMute} tooltipPosition="top" />
-                <Button kind="ghost" size="sm" hasIconOnly renderIcon={ChevronUp} iconDescription={showSettings ? "Hide voice settings" : "Voice settings"} onClick={() => setShowSettings((s) => !s)} tooltipPosition="top" />
                 {live ? (
                   <Button kind="danger" size="sm" renderIcon={PhoneFilled} onClick={voice.endCall} style={{ marginLeft: "auto" }}>
                     End call
@@ -363,24 +576,45 @@ const active = voice.connected;
                     {micStage === "requesting" ? "Requesting mic…" : "Start call"}
                   </Button>
                 )}
+                <Button kind="ghost" size="sm" hasIconOnly renderIcon={Settings} iconDescription={showSettings ? "Hide voice settings" : "Voice settings"} onClick={toggleSettings} tooltipPosition="top" />
               </div>
 
-              {/* Voice settings (tone/personality via Deepgram Aura-1 speaker) */}
-              {showSettings && (
-                <div style={{ padding: "0.5rem 0.75rem", borderTop: "1px solid var(--cds-border-subtle-00, #e0e0e0)", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-                  <span style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)" }}>Voice</span>
-                  <Dropdown
-                    id="voice-speaker"
-                    titleText=""
-                    label={VOICE_HOSTS.find((v) => v.id === speaker)?.name ?? "Choose a voice"}
-                    items={VOICE_HOSTS}
-                    itemToString={(v) => (v ? v.name : "")}
-                    selectedItem={VOICE_HOSTS.find((v) => v.id === speaker) ?? null}
-                    onChange={(e) => {
-                      if (e.selectedItem) setSpeaker(e.selectedItem.id);
-                    }}
-                  />
-                  <span style={{ fontSize: "0.66rem", color: "var(--cds-text-placeholder)" }}>Takes effect on the next call.</span>
+              {/* Voice settings (tone/personality via Deepgram Aura-2 speaker) —
+                  animated panel that slides in to the RIGHT of the card, so the
+                  list never runs off the bottom of the screen. */}
+              {settingsPhase !== "hidden" && (
+                <div
+                  className={[
+                    "flenq-vb-settings",
+                    settingsPhase === "open" ? "flenq-vb-settings--open" : "",
+                    settingsPhase === "leaving" ? "flenq-vb-settings--leaving" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  role="dialog"
+                  aria-label="Voice settings"
+                  aria-hidden={settingsPhase !== "open"}
+                >
+                  <div className="flenq-vb-settings__header">
+                    <span className="flenq-vb-settings__title">Voice</span>
+                    <Button kind="ghost" size="sm" hasIconOnly renderIcon={Close} iconDescription="Close voice settings" onClick={toggleSettings} tooltipPosition="bottom" />
+                  </div>
+                  <ul className="flenq-vb-settings__list">
+                    {VOICE_HOSTS.map((v) => (
+                      <li key={v.id}>
+                        <button
+                          type="button"
+                          className={`flenq-vb-settings__item${v.id === speaker ? " flenq-vb-settings__item--selected" : ""}`}
+                          onClick={() => setSpeaker(v.id)}
+                          aria-pressed={v.id === speaker}
+                        >
+                          <span className="flenq-vb-settings__name">{v.name}</span>
+                          {v.id === speaker && <Checkmark size={14} className="flenq-vb-settings__check" />}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flenq-vb-settings__foot">Takes effect on the next call.</div>
                 </div>
               )}
 
@@ -406,54 +640,73 @@ const active = voice.connected;
               )}
             </>
           )}
-        </div>
+        </Layer>
       )}
 
       {/* Floating tab — starburst ring sits BEHIND the pill */}
       <div style={{ position: "relative" }}>
-        {speaking && (
-          <div
-            ref={burstRef}
-            aria-hidden
-            style={{ position: "absolute", left: "50%", top: "50%", width: 0, height: 0, zIndex: 0 }}
-          >
-            {Array.from({ length: burstCount }).map((_, i) => (
-              <span
-                key={i}
-                style={{
-                  position: "absolute",
-                  width: 4,
-                  height: 200,
-                  left: -2,
-                  top: -100,
-                  transform: `rotate(${i * (360 / burstCount)}deg) scaleY(var(--h, 0.5))`,
-                  transformOrigin: "50% 50%",
-                  background: "linear-gradient(to top, rgba(36,161,72,0) 0%, #24a148 45%, rgba(36,161,72,0.7) 100%)",
-                  borderRadius: 999,
-                  opacity: 0.55,
-                }}
-              />
-            ))}
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={() => setOpen((o) => !o)}
-          title={flowId ? "Voice builder" : "Open a flow first to use the voice builder"}
+        <div className={live ? "flenq-vb-float flenq-vb-float--live" : "flenq-vb-float"} style={{ position: "relative" }}>
+          {speechActive && (
+            <div
+              ref={burstRef}
+              aria-hidden
+              style={{ position: "absolute", left: "50%", top: "50%", width: 0, height: 0, zIndex: 0, opacity: burstOpacity, transition: "opacity 0.4s ease" }}
+            >
+              {Array.from({ length: burstCount }).map((_, i) => (
+                <span
+                  key={i}
+                  style={{
+                    position: "absolute",
+                    width: 4,
+                    height: 200,
+                    left: -2,
+                    top: -100,
+                    transform: `rotate(${i * (360 / burstCount)}deg) scaleY(var(--h, 0.5))`,
+                    transformOrigin: "50% 50%",
+                    background: "linear-gradient(to top, rgba(20,184,166,0) 0%, #14b8a6 45%, rgba(20,184,166,0.7) 100%)",
+                    borderRadius: 999,
+                    opacity: 0.55,
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          {listenRing && (
+            <div
+              className="flenq-vb-pill-ring"
+              aria-hidden
+              style={{ position: "absolute", inset: -2, borderRadius: 999, zIndex: 0 }}
+            />
+          )}
+          <button
+            type="button"
+            className="flenq-vb-pill"
+            onClick={togglePanel}
+            title="Voice builder — create or edit flows by voice"
+            aria-expanded={open}
+            aria-controls="flenq-vb-card"
           style={{
-            display: "flex", alignItems: "center", gap: "0.45rem", cursor: flowId ? "pointer" : "not-allowed",
-            background: "var(--cds-layer-02, #fff)", border: "1px solid var(--cds-border-subtle-01, #e0e0e0)",
-            borderRadius: 999, height: 38, padding: "0 0.9rem", position: "relative",
-            boxShadow: "0 4px 14px rgba(0,0,0,0.12)", color: "var(--cds-text-primary)",
-            opacity: flowId ? 1 : 0.55, fontFamily: "Geist", fontSize: "0.8rem", fontWeight: 500,
+            position: "relative",
+            display: "flex",
+            alignItems: "center",
+            gap: "0.45rem",
+            borderRadius: 999,
+            height: 38,
+            padding: "0 0.9rem",
+            background: "var(--cds-layer-02)",
+            border: "1px solid var(--cds-border-subtle-01)",
+            color: "var(--cds-text-primary)",
+            fontSize: "0.8rem",
+            fontWeight: 500,
+            cursor: "pointer",
           }}
-          aria-expanded={open}
         >
           <Headset size={18} aria-hidden />
           <span>Voice</span>
           <span style={{ width: 7, height: 7, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
           {open ? <ChevronDown size={14} aria-hidden /> : <ChevronUp size={14} aria-hidden />}
         </button>
+        </div>
       </div>
     </div>
   );

@@ -220,12 +220,31 @@ export function FlowCanvas({
     });
   }, [edges, edgeExec]);
 
+  // Only feed React Flow edges whose source AND target nodes are mounted. The
+  // voice builder pushes a node and its connecting edge in the same batch; if
+  // React Flow sees the edge before the node has registered its handles it
+  // warns #008 and can drop the connection. Filtering keeps nodes/edges
+  // lockstep — the edge lands as soon as its node exists.
+  const nodeIds = useMemo(() => new Set((nodes as Node[]).map((n) => n.id)), [nodes]);
+  const renderEdges = useMemo(
+    () => (styledEdges as Edge[]).filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target)),
+    [styledEdges, nodeIds],
+  );
+
+  // #004 / #008 are React Flow dev-mode transient warnings: #004 fires when a
+  // layout change momentarily measures this 0-high (remounts during agent
+  // switches), #008 when an edge is applied one frame before its node paints.
+  // Both self-resolve; swallow them so the console stays clean.
+  const onFlowError = useCallback((id: string) => {
+    if (id !== "004" && id !== "008") console.warn(`[React Flow] error ${id}`);
+  }, []);
+
   return (
-    <div style={{ flex: 1, height: "100%", position: "relative" }} onClick={closeMenu}>
+    <div style={{ flex: 1, width: "100%", height: "100%", minWidth: 0, minHeight: 0, position: "relative" }} onClick={closeMenu}>
       <NodeMenuContext.Provider value={menuApi}>
         <ReactFlow
           nodes={nodes}
-          edges={styledEdges}
+          edges={renderEdges}
           onNodesChange={handleNodesChange}
           onEdgesChange={handleEdgesChange}
           onConnect={onConnect}
@@ -235,7 +254,8 @@ export function FlowCanvas({
           onDrop={onDrop}
           nodeTypes={nodeTypes as never}
           proOptions={{ hideAttribution: true }}
-          style={{ background: "var(--cds-background)" }}
+          onError={onFlowError}
+          style={{ width: "100%", height: "100%", background: "var(--cds-background)" }}
         >
           <FocusController request={focusRequest} />
           <Background gap={16} size={1} color="var(--cds-border-subtle-01)" />
