@@ -229,6 +229,52 @@ describe("agentExecutor", () => {
     expect(out.text).toBe("done");
   });
 
+  it("holds an ANSWER:-opening reply back from the live stream without globals.rawStream", async () => {
+    // The builder's final reply is framed as "ANSWER: <answer>" — without the
+    // voice path's rawStream flag this whole step is suppressed from the live
+    // stream, which is precisely why the audio lagged the canvas pre-fix.
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "ANSWER: done" }),
+      async *generateStream() {
+        yield { delta: "ANSWER: done" };
+      },
+    };
+    const events: Array<{ type: string; delta?: string }> = [];
+    const exec = agentExecutor(streamAdapter);
+    const out = await exec(input({
+      config: { prompt: "hi", tools: [] },
+      emit: (e) => events.push(e as { type: string; delta?: string }),
+    }));
+    const stream = events.filter((e) => e.type === "stream").map((e) => e.delta ?? "").join("");
+    expect(stream).toBe("");
+    expect(out.text).toBe("done");
+  });
+
+  it("streams an ANSWER:-opening reply live when globals.rawStream is on (voice builder path)", async () => {
+    // Same scripted answer, rawStream set: the executor must NOT hold the
+    // opening `ANSWER:` back (the voice boundary strips it before TTS), so the
+    // final reply starts playing while the model is still generating — the fix
+    // behind the "text shows but audio trails" symptom.
+    const deltas = ["ANSW", "ER: added ", "the Webhook block"];
+    let k = 0;
+    const streamAdapter: AiAdapter = {
+      generate: async () => ({ text: "ANSWER: added the Webhook block" }),
+      async *generateStream() {
+        while (k < deltas.length) yield { delta: deltas[k++] };
+      },
+    };
+    const events: Array<{ type: string; delta?: string }> = [];
+    const exec = agentExecutor(streamAdapter);
+    const out = await exec(input({
+      config: { prompt: "add it", tools: [] },
+      globals: { streaming: true, rawStream: true },
+      emit: (e) => events.push(e as { type: string; delta?: string }),
+    }));
+    const stream = events.filter((e) => e.type === "stream").map((e) => e.delta ?? "").join("");
+    expect(stream).toBe("ANSWER: added the Webhook block");
+    expect(out.text).toBe("added the Webhook block");
+  });
+
   it("runs multiple glued TOOL: calls in order and feeds each observation back", async () => {
     // A weak model glues `}TOOL:` together; the parser must split brace-balanced
     // objects and run every call before advancing to the next model turn.

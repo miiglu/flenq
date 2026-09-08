@@ -730,6 +730,17 @@ export const agentExecutor = (
       let suppressed = false;
       const flushStream = (delta: string): void => {
         if (!streaming) return;
+        // Voice-builder path (`globals.rawStream`): the caller's own boundary
+        // (ProtocolSpeechFilter) already strips ReAct protocol — `ANSWER:` /
+        // `TOOL:` / `<<role>>` lines and brace-balanced JSON — before TTS. The
+        // executor's opening-suppression here would otherwise swallow the whole
+        // final `ANSWER:` reply and hold the audio until every step finished,
+        // so the voice visibly lags the canvas. Stream everything live and let
+        // the voice filter clean it.
+        if (input.globals?.rawStream) {
+          emit?.({ type: "stream", delta });
+          return;
+        }
         if (liveMode) {
           emit?.({ type: "stream", delta });
           return;

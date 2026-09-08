@@ -26,6 +26,7 @@ import type { FlowGraph } from "@flenq/shared";
 import { runBuilderAgent } from "@flenq/engine";
 import { workersAiAdapter } from "../adapters/ai";
 import { stripSpeechGlyphs } from "./speech-flush";
+import { wantsNewFlow } from "./new-flow-intent";
 import { createFlowBridge } from "../builder-bridge";
 import { applyGraphTool, BUILDER_TOOL_DEFS, graphDigest, nodeRefOf, resolveNodeRef } from "../builder-tools";
 import type { GraphEvent } from "../builder-tools";
@@ -320,6 +321,17 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
    *  saved via PATCH after every change). `null` until a call authenticates. */
   private currentGraph: FlowGraph | null = null;
 
+  /** Graph mutations since the last DB write, persisted ONCE per turn (the
+   *  per-mutation PATCH was the voice-lag culprit — the canvas updates via
+   *  broadcast regardless, so a single write at turn end suffices). Flushed
+   *  early when the session switches flows or the user explicitly saves. */
+  private pendingSave: { ownerId: string; flowId: string; graph: FlowGraph } | null = null;
+
+  /** Short human summaries of what this turn's tools actually completed, for
+   *  the synthesized speak-back when the loop spends every step on tools and
+   *  never yields a final `ANSWER:` line. Reset at the top of each turn. */
+  private turnWorkNotes: string[] = [];
+
   /** Per-flow instructions from `agents.builder_prompt` (usually empty). */
   private callPrompt: string | null = null;
 
@@ -332,6 +344,11 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
    *  graph edits are refused until a flow exists. Class fields reset per wake,
    *  so the value also lives under `BUILDER_ACTIVE_FLOW_KEY`. */
   private activeFlowId: string | null | undefined;
+
+  /** Name of the flow currently open (bound flow row name, or the name the
+   *  model gave when it created one) — lets the create_flow guard tell the user
+   *  what they'd be leaving. Null in a genuinely blank session. */
+  private currentFlowName: string | null = null;
 
   /** Per-turn guard against the model re-running a tool it just succeeded at
    *  (e.g. test_node twice, a stuck loop of identical add_node). Keyed by tool
@@ -348,7 +365,10 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
   /** Write/action tools covered by the repeat guard. Reads (get_graph) and
    *  intentional repeats (undo re-stepping, re-running a flow) stay open.
    *  duplicate_node is guarded like add_node (a copied block is a new block,
-   *  so repeat copies are subject to the same multiplicity allowance). */
+   *  so repeat copies are subject to the same multiplicity allowance).
+   *  create_flow is guarded like the rest: a repeat of the SAME idea (same
+   *  name + nothing else changing) is a stuck loop, while a different name is
+   *  a legitimate "start another flow" and passes the arg-key check. */
   private static readonly REPEAT_GUARDED = new Set([
     "add_node",
     "duplicate_node",
@@ -357,6 +377,7 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
     "set_prop",
     "test_node",
     "save_flow",
+    "create_flow",
   ]);
 
   parseIdentity(): { userId: string; flowId: string } | null {
@@ -384,13 +405,32 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
     return this.activeFlowId;
   }
 
-  /** Bridge to the *effective* flow: the one this no-flow session created, or
-   *  the flow named in the instance id. `no-flow` instances resolve here so
-   *  tools batched after create_flow (add_node/connect/save) land in the new
-   *  row, not in a 404 on `/internal/agents/no-flow`. */
+  /** Bridge to the *effective* flow: the flow THIS session redirected to
+   *  (activeFlowId — set by create_flow, even when a call started on an
+   *  existing flow), or the flow named in the instance id. `no-flow` instances
+   *  resolve here so tools batched after create_flow (add_node/connect/save)
+   *  land in the new row, not in a 404 on `/internal/agents/no-flow`. */
   private bridgeFor(scope: Pick<TurnScope, "userId" | "flowId">) {
-    const flowId = scope.flowId === NO_FLOW_ID ? this.activeFlowId ?? scope.flowId : scope.flowId;
+    const flowId = this.activeFlowId ?? scope.flowId;
     return createFlowBridge(this.env, scope.userId, flowId);
+  }
+
+  /** Persist the deferred graph to the flow it belongs to, once. Best-effort —
+   *  the canvas already applied the change via broadcast; a save failure must
+   *  not break the conversation. */
+  private async flushPendingSave(): Promise<void> {
+    const pending = this.pendingSave;
+    if (!pending) return;
+    this.pendingSave = null;
+    try {
+      const bridge = createFlowBridge(this.env, pending.ownerId, pending.flowId);
+      if (bridge.connected) await bridge.save(pending.graph);
+    } catch (err) {
+      log.error("builder.save.flush", "deferred save failed", {
+        flow: pending.flowId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   private broadcastJson(msg: Record<string, unknown>): void {
@@ -411,37 +451,25 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
       return false;
     }
     try {
-      const bridge = this.bridgeFor(identity);
+      // Resolve the effective flow FIRST: a session that used create_flow to
+      // spin up (and switch to) a new flow keeps targeting it across wakes,
+      // whether it started as a `no-flow` instance or on an existing flow.
+      const stored = await this.storedFlowId();
+      const effectiveFlowId = stored ?? identity.flowId;
+      const bridge = createFlowBridge(this.env, identity.userId, effectiveFlowId);
       if (!bridge.connected) {
         log.error("builder.auth.no-bridge", "call refused: no API service binding", identity);
         return false;
       }
 
-      // No-flow session: started with nothing open — the model creates a flow
-      // on the user's idea (create_flow). Re-activating the same session after a
-      // previous call created a flow keeps working in that flow.
-      if (identity.flowId === NO_FLOW_ID) {
-        const stored = await this.storedFlowId();
-        if (stored) {
-          const flowBridge = createFlowBridge(this.env, identity.userId, stored);
-          const row = await flowBridge.load();
-          if (!row || row.ownerId !== identity.userId) {
-            log.warn("builder.auth.denied", "call refused: created flow no longer owned", {
-              userId: identity.userId,
-              flowId: stored,
-            });
-            return false;
-          }
-          this.currentGraph = row.flowGraph;
-          this.callPrompt = row.builderPrompt ?? null;
-          this.callUserName = row.ownerName ?? null;
-          conn.setState({ builder: { userId: identity.userId, flowId: stored, name: row.name } });
-        } else {
-          this.currentGraph = { nodes: [], edges: [] };
-          this.callPrompt = null;
-          this.callUserName = null;
-          conn.setState({ builder: { userId: identity.userId, flowId: NO_FLOW_ID, name: null } });
-        }
+      // No effective flow yet: call started with nothing open — the model
+      // creates one on the user's idea (create_flow).
+      if (effectiveFlowId === NO_FLOW_ID) {
+        this.currentGraph = { nodes: [], edges: [] };
+        this.callPrompt = null;
+        this.callUserName = null;
+        this.currentFlowName = null;
+        conn.setState({ builder: { userId: identity.userId, flowId: NO_FLOW_ID, name: null } });
         return true;
       }
 
@@ -453,7 +481,8 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
       this.currentGraph = row.flowGraph;
       this.callPrompt = row.builderPrompt ?? null;
       this.callUserName = row.ownerName ?? null;
-      conn.setState({ builder: { userId: identity.userId, flowId: identity.flowId, name: row.name } });
+      this.currentFlowName = row.name ?? null;
+      conn.setState({ builder: { userId: identity.userId, flowId: effectiveFlowId, name: row.name } });
       return true;
     } catch (err) {
       log.error("builder.auth.error", "call refused: flow load failed", {
@@ -553,14 +582,19 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
     const scope: TurnScope = { userId: identity.userId, flowId: identity.flowId, connection: context.connection };
     this.turnToolResult = new Map();
     this.turnToolCount = new Map();
+    this.turnWorkNotes = [];
     try {
-      const noFlow = identity.flowId === NO_FLOW_ID;
       const activeFlowId = await this.storedFlowId();
-      if (noFlow && !activeFlowId) {
+      // `noFlow` == genuinely blank: no flow exists for this session yet. A
+      // `no-flow` instance that already created (or switched to) a flow is NOT
+      // "no flow" — the canvas prompt must not re-ask for create_flow.
+      const noFlow = identity.flowId === NO_FLOW_ID && !activeFlowId;
+      if (noFlow) {
         // Fresh no-flow session — blank canvas until the model creates a flow.
         this.currentGraph = { nodes: [], edges: [] };
         this.callPrompt = null;
         this.callUserName = null;
+        this.currentFlowName = null;
       }
       let graph = this.currentGraph;
       if (!graph) {
@@ -574,6 +608,7 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         this.currentGraph = graph;
         this.callPrompt = row.builderPrompt ?? null;
         this.callUserName = row.ownerName ?? null;
+        this.currentFlowName = row.name ?? null;
       }
       const firstTurn = (context.messages ?? []).length === 0;
       const systemPrompt = buildSystemPrompt(scope, graph, this.callPrompt, this.callUserName, firstTurn, noFlow);
@@ -604,13 +639,26 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         runTool: (name, args) => this.runGraphTool(name, args, scope, transcript),
       });
       filter.flush((s) => pipe.push(stripSpeechGlyphs(s)));
-      if (context.signal.aborted) pipe.finish("");
-      else pipe.finish(stripSpeechGlyphs(result?.text ?? ""));
+      if (context.signal.aborted) {
+        // Barge-in: never speak a synthesized wrap-up on top of the user's
+        // interruption — but DO persist what the tools already completed and
+        // broadcast, so canvas + server stay consistent.
+        pipe.finish("");
+      } else {
+        // Prefer the model's own final answer. When the loop spent every step
+        // on tools and never produced an `ANSWER:` line (result.text empty),
+        // speak the completed work from the tool observations instead of
+        // leaving a silent turn.
+        const text = (result?.text ?? "").trim();
+        pipe.finish(stripSpeechGlyphs(text || synthesizeCompletion(this.turnWorkNotes)));
+      }
+      await this.flushPendingSave();
     } catch (err) {
       log.error("builder.turn.error", "builder turn failed", {
         flow: scope.flowId,
         error: err instanceof Error ? err.message : String(err),
       });
+      await this.flushPendingSave();
       pipe.finish("Sorry, I hit an error working on that. Please try again.");
     }
   }
@@ -674,8 +722,8 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
     userText?: string,
   ): Promise<unknown> {
     try {
-      const noFlow = scope.flowId === NO_FLOW_ID;
       const activeFlowId = await this.storedFlowId();
+      const noFlow = scope.flowId === NO_FLOW_ID && !activeFlowId;
 
       if (name === "create_flow") {
         const flowName = typeof args.name === "string" ? args.name.trim() : "";
@@ -685,15 +733,35 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
             error: "I need a name for the flow — ask the user for a short name, or offer a suggestion they can approve.",
           };
         }
-        if (!noFlow) {
-          return { ok: false, error: "You're already working in a saved flow — no need to create another; just build the changes." };
-        }
-        if (activeFlowId) {
-          return { ok: false, error: "A flow for this session already exists — keep building on it instead of creating another." };
-        }
         if (!this.currentGraph) {
           return { ok: false, error: "No active session — reconnect the voice builder and try again." };
         }
+        // ONLY act on the user's explicit intent. The per-turn repeat guard
+        // already blocks a same-name re-create within one turn, but a weak model
+        // re-runs its earlier successful "create_flow" script at the START of
+        // the NEXT turn too (same name, identical args) — and the guard resets
+        // every turn. Each redundant creation broadcasts `flow_created`, which
+        // switches the editor to a fresh empty canvas and wipes the build.
+        // So: once ANY flow is open (this session created one, or the call
+        // started on an existing flow), creating is only allowed if the user
+        // EXPLICITLY asked for a brand-new flow.
+        if (!noFlow) {
+          if (!wantsNewFlow(userText ?? "")) {
+            return {
+              ok: false,
+              error:
+                `You're already working in${this.currentFlowName ? ` the "${this.currentFlowName}" flow` : " a flow"} — do NOT call create_flow again. ` +
+                `Only create a new flow if the user explicitly asks, e.g. "create a new flow called <name>" or "start over with a new flow". ` +
+                `Otherwise keep building in the open flow.`,
+            };
+          }
+        }
+        // Switching flows is allowed from ANY session state (a blank `no-flow`
+        // canvas, or an existing flow the user explicitly wants to replace) —
+        // the session redirects to the new flow; the editor switches the canvas
+        // on `flow_created`. Before redirecting, persist whatever this turn
+        // already changed in the PREVIOUS flow so its row isn't silently lost.
+        if (this.pendingSave) await this.flushPendingSave();
         const bridge = this.bridgeFor(scope);
         if (!bridge.connected) {
           return { ok: false, error: "The engine isn't linked to the API right now — creating the flow failed." };
@@ -703,8 +771,20 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
           return { ok: false, error: "Creating the flow failed. Try again, or save a flow from the editor first." };
         }
         this.activeFlowId = created.id;
+        this.currentFlowName = created.name;
+        this.pendingSave = null; // new flow starts blank — nothing to defer yet
         this.currentGraph = { nodes: [], edges: [] };
-        void this.ctx.storage.put(BUILDER_ACTIVE_FLOW_KEY, created.id).catch(() => { });
+        this.callPrompt = null;
+        this.callUserName = null;
+        // Persist the redirect only for `no-flow` sessions, so re-activating
+        // that session keeps working in the flow it made. A bound instance
+        // (e.g. `userId:sms-flow`) keeps the redirect IN-CALL ONLY — persisting
+        // it would silently hijack every later call to `sms-flow`, even when
+        // the user reconnects intending to work on that flow again.
+        if (scope.flowId === NO_FLOW_ID) {
+          void this.ctx.storage.put(BUILDER_ACTIVE_FLOW_KEY, created.id).catch(() => { });
+        }
+        this.turnWorkNotes.push(`created the flow "${created.name}"`);
         this.broadcastJson({ type: "graph", op: "flow_created", flowId: created.id, name: created.name });
         return {
           ok: true,
@@ -721,16 +801,21 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
 
         case "undo":
         case "redo": {
+          this.turnWorkNotes.push(name === "undo" ? "stepped back one change" : "re-applied one change");
           this.broadcastJson({ type: "graph", op: name });
           return { ok: true, note: name === "undo" ? "stepped back one change" : "re-applied one change" };
         }
 
         case "save_flow": {
-          if (!activeFlowId && noFlow) {
+          if (noFlow) {
             return { ok: false, error: "There's no flow to save yet — tell me the idea so I can create one first." };
           }
           const graph = this.requireGraph();
-          await this.bridgeFor(scope).save(graph);
+          // Explicit save = a checkpoint: force-write the current graph now
+          // (even if nothing changed this turn) instead of waiting for turn end.
+          this.pendingSave = { ownerId: scope.userId, flowId: activeFlowId ?? scope.flowId, graph };
+          await this.flushPendingSave();
+          this.turnWorkNotes.push("saved the draft");
           this.broadcastJson({ type: "graph", op: "saved" });
           return { ok: true, note: "saved the current draft" };
         }
@@ -754,13 +839,15 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
             run: { ok: res.ok, ...(res.error ? { error: res.error } : {}) },
           });
           if (res.ok) {
+            this.turnWorkNotes.push(`tested "${node.name}" — ${analyzeTestOutput(res.output)}`);
             return { ok: true, summary: analyzeTestOutput(res.output) };
           }
+          this.turnWorkNotes.push(`"${node.name}" failed: ${res.error ?? "that block failed"}`);
           return { ok: false, error: res.error ?? "that block failed" };
         }
 
         case "run_flow": {
-          if (!activeFlowId && noFlow) {
+          if (noFlow) {
             return { ok: false, error: "There's no flow to run yet — create one from your idea first." };
           }
           const graph = this.requireGraph();
@@ -770,13 +857,14 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
             graph: graph as unknown as Record<string, unknown>,
             ownerId: scope.userId,
           });
+          this.turnWorkNotes.push("started a test run");
           this.broadcastJson({ type: "graph", op: "run", run: { status: "started", instanceId } });
           void this.watchTestRun(scope.connection, instanceId);
           return { ok: true, summary: "started a test run — I'll report when it finishes", instanceId };
         }
 
         default: {
-          if (!activeFlowId && noFlow) {
+          if (noFlow) {
             return {
               ok: false,
               error: "Create a flow first: call create_flow with a short name from the user's idea, then add blocks to it.",
@@ -802,7 +890,10 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
           const out = applyGraphTool(graph, name, args as never);
           if (!out.ok) return { ok: false, error: out.error };
           this.currentGraph = out.graph;
-          await this.bridgeFor(scope).save(out.graph);
+          // Defer the PATCH to the end of the turn — the canvas already applied
+          // the change via the broadcast below, so one write per turn is enough.
+          this.pendingSave = { ownerId: scope.userId, flowId: activeFlowId ?? scope.flowId, graph: out.graph };
+          this.turnWorkNotes.push(out.note);
           this.broadcastJson(graphMutationMessage(out.graph, out.event));
           return { ok: true, note: out.note, event: out.event };
         }
@@ -875,9 +966,16 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
 
 /** Frame one mutation into the client-applicable broadcast: an upsert node/edge
  *  for the changed element (the client patches react-flow from these) plus the
- *  semantic `event` the editor maps to its undo stack. */
+ *  semantic `event` the editor maps to its undo stack. A deleted node is gone
+ *  from the (already-mutated) graph, so a delete broadcasts `removedNodeId` /
+ *  `removedEdgeId` instead of the element. */
 function graphMutationMessage(graph: FlowGraph, event: GraphEvent): Record<string, unknown> {
   const msg: Record<string, unknown> = { type: "graph", op: "apply", event };
+  if (event.kind === "delete") {
+    if (event.nodeId) msg.removedNodeId = event.nodeId;
+    if (event.edgeId) msg.removedEdgeId = event.edgeId;
+    return msg;
+  }
   if (event.nodeId) {
     const node = graph.nodes.find((n) => n.id === event.nodeId);
     if (node) msg.node = node;
@@ -894,6 +992,19 @@ function graphMutationMessage(graph: FlowGraph, event: GraphEvent): Record<strin
 function analyzeTestOutput(output: Record<string, unknown> | undefined): string {
   if (!output) return "that block ran fine";
   return summarizeOutput(output);
+}
+
+/** One short spoken sentence covering the tools that actually completed this
+ *  turn, used when the model burned every step on tool calls and produced no
+ *  `ANSWER:` line — the canvas already shows the work, so the voice confirms
+ *  it in the same amount of breath as a normal answer. */
+function synthesizeCompletion(notes: string[]): string {
+  const unique = [...new Set(notes)].slice(0, 3);
+  if (unique.length === 0) {
+    return "I don't have a final answer for that one — could you rephrase it?";
+  }
+  const body = unique.join("; ");
+  return `Done — ${body.replace(/\.$/, "")}.`;
 }
 
 /** Short human cue for a repeated-tool observation, matching the tool name the
@@ -951,6 +1062,8 @@ function grantedRepeats(text: unknown, name: string): number {
   return 0;
 }
 
+/** Short human cue for a repeated-tool observation, matching the tool name the
+
 /** The builder system prompt: identity + role rails + per-flow builderPrompt +
  *  caller context + a fresh canvas digest so the model greps the current state
  *  without calling get_graph first. We deliberately set the *identity and who
@@ -985,6 +1098,14 @@ function buildSystemPrompt(
       ]
       : []),
     "Rules:",
+    "- ACT, don't announce: never say what you're about to do and stop. Run the tool NOW;",
+    "  speak only after it returned ok. For a multi-edit build, do all the edits first and",
+    "  confirm ONCE at the end, naming the blocks. Confirmation must be grounded in the",
+    "  tool results — never report a change you did not actually make.",
+    "- A flow is already open — do NOT call create_flow again unless the user EXPLICITLY asks",
+    "  for a new one (\"create a new flow called…\", \"start over\", \"new flow\"). Re-creating the",
+    "  same flow wipes the canvas. Keep editing the open flow; only close it for a new one on",
+    "  the user's word.",
     "- Never claim an edit you did not make. Your edit is only real once its tool returned ok.",
     "- BATCH: when the user lists several things to build/change at once (or a flow they can describe",
     "  in one request), make ALL the independent edits in a single reply — emit every TOOL: call",

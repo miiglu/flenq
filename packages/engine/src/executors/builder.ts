@@ -88,7 +88,11 @@ export async function runBuilderAgent(adapter: AiAdapter, opts: RunBuilderOption
       const result = await opts.runTool(name, args);
       return { text: "", fallback: false, ...(result as Record<string, unknown>) } as NodeOutput;
     },
-    globals: { streaming: true },
+    // Stream live for TTS. `rawStream` disables the executor's own protocol
+    // suppression: the voice path strips `ANSWER:`/`TOOL:`/`<<role>>` + JSON at
+    // its boundary, so an opening `ANSWER:` must NOT be held back (it would
+    // silence the final answer until every step completes and lag the audio).
+    globals: { streaming: true, rawStream: true },
     input: {},
     emit: opts.onEvent as (evt: { type: string; [k: string]: unknown }) => void,
   } as unknown as ExecutorInput;

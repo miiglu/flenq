@@ -736,7 +736,7 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   {
     name: "create_flow",
     description:
-      "Create a brand-new flow (a fresh saved canvas) from the user's idea. Call this FIRST when the user describes something to build and no flow is open yet — pick a short, descriptive name from their idea (e.g. \"Order confirmation email\"). Only after it succeeds do you add and connect blocks.",
+      "Create a BRAND-NEW flow (a fresh saved canvas) from the user's idea. Only call this when NO flow is open, or when the user EXPLICITLY asks to start a NEW one (\"create a new flow called…\", \"start over\", \"new flow\"). Once a flow is open, keep editing it — calling create_flow again swaps the canvas to a blank flow and discards the open one. Pick a short, descriptive name from their idea (e.g. \"Order confirmation email\"). Only after it succeeds do you add and connect blocks.",
     schema: [S("name", "string", "short descriptive name for the new flow, taken from the user's idea")],
   },
   {
