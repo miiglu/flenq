@@ -30,5 +30,9 @@ export * from "./observability/logger";
 // Built-in block catalog
 export * from "./catalog/blocks";
 
+// Canonical option registries (providers, models, channels, connections) —
+// shared by editor pickers and the builder engine's validation/hints
+export * from "./catalog/model-options";
+
 // D1 relational schema TS types (SQL migration lives in apps/api)
 export * from "./db/schema";

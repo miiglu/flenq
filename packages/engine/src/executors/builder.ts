@@ -92,7 +92,10 @@ export async function runBuilderAgent(adapter: AiAdapter, opts: RunBuilderOption
     // suppression: the voice path strips `ANSWER:`/`TOOL:`/`<<role>>` + JSON at
     // its boundary, so an opening `ANSWER:` must NOT be held back (it would
     // silence the final answer until every step completes and lag the audio).
-    globals: { streaming: true, rawStream: true },
+    // `nativeTools` asks the adapter to advertise the same graph tools as native
+    // function calls (spec §5.8) so function-calling models RETURN typed
+    // `tool_calls` instead of narrating edits.
+    globals: { streaming: true, rawStream: true, nativeTools: true },
     input: {},
     emit: opts.onEvent as (evt: { type: string; [k: string]: unknown }) => void,
   } as unknown as ExecutorInput;

@@ -7,7 +7,7 @@
  * `estimateTokens`) lives in the shared @flenq/engine library so the agent
  * executor and callers share one source of truth — re-exported here.
  */
-import type { AiAdapter, MediaRef } from "@flenq/engine";
+import type { AiAdapter, MediaRef, NativeToolDef, AiToolCall } from "@flenq/engine";
 import { maxOutputTokensFor, budgetMaxTokens, parseContextOverflow, visionModelFor } from "@flenq/engine";
 
 export { MODEL_CONTEXT_WINDOWS, contextWindowFor, estimateTokens, maxOutputTokensFor, resolveMaxOutputTokens, budgetMaxTokens, parseContextOverflow, visionModelFor, type MediaRef, MODEL_VISION, DEFAULT_VISION_MODEL } from "@flenq/engine";
@@ -48,38 +48,47 @@ interface WorkersAiProfile {
   /** Thinking is on by default for this family; the request builder pins it off
    *  for the low-latency chat/tool-loop path. */
   thinkingByDefault?: boolean;
+  /** The model's serving layer accepts a `tools` param and answers with
+   *  `tool_calls` (native/traditional function calling, spec §5.8). Set only for
+   *  models the Workers AI catalog verifies. Channels are catalog-verified
+   *  separately from OUTPUT format: `/qwen/` family answers `{ response }` yet
+   *  IS function-calling capable (`response.tool_calls`), while llama/mistral
+   *  keep their text ReAct transcript and are NOT marked here. */
+  toolCalling?: boolean;
 }
 
 const WORKERS_AI_PROFILES: Record<string, WorkersAiProfile> = {
-  "@cf/google/gemma-4-26b-a4b-it": { wire: "chat-completions", reasoningKey: "reasoning", thinkingByDefault: true },
-  "@cf/openai/gpt-oss-20b": { wire: "chat-completions" },
-  "@cf/openai/gpt-oss-120b": { wire: "chat-completions" },
-  "@cf/moonshotai/kimi-k2.6": { wire: "chat-completions", reasoningKey: "reasoning", thinkingByDefault: true, thinkingKey: "thinking" },
+  // Function-calling verified on the Workers AI catalog ("Function calling | Yes").
+  "@cf/google/gemma-4-26b-a4b-it": { wire: "chat-completions", reasoningKey: "reasoning", thinkingByDefault: true, toolCalling: true },
+  "@cf/openai/gpt-oss-20b": { wire: "chat-completions", toolCalling: true },
+  "@cf/openai/gpt-oss-120b": { wire: "chat-completions", toolCalling: true },
+  "@cf/moonshotai/kimi-k2.6": { wire: "chat-completions", reasoningKey: "reasoning", thinkingByDefault: true, thinkingKey: "thinking", toolCalling: true },
+  "@cf/qwen/qwen3-30b-a3b-fp8": { wire: "native-chat", toolCalling: true },
   "@cf/meta/llama-3.2-3b-instruct": { wire: "native-chat" },
   "@cf/meta/llama-3.2-1b-instruct": { wire: "native-chat" },
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { wire: "native-chat" },
   "@cf/mistralai/mistral-small-3.1-24b-instruct": { wire: "native-chat" },
-  "@cf/qwen/qwen3-30b-a3b-fp8": { wire: "native-chat" },
   "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": { wire: "native-chat", reasoningKey: "reasoning" },
 };
 
 /** Family matchers for models not pinned in the table above — carve out the
  *  OpenAI-compatible families first (they need the choices parse), everything
  *  else is native chat/text. */
-const WORKERS_AI_FAMILIES: Array<{ re: RegExp; wire: WorkersAiWire }> = [
-  { re: /^@cf\/google\/gemma-4/, wire: "chat-completions" },
-  { re: /^@cf\/openai\//, wire: "chat-completions" },
+const WORKERS_AI_FAMILIES: Array<{ re: RegExp; wire: WorkersAiWire; toolCalling?: boolean }> = [
+  { re: /^@cf\/google\/gemma-4/, wire: "chat-completions", toolCalling: true },
+  { re: /^@cf\/openai\//, wire: "chat-completions", toolCalling: true },
   { re: /^@cf\/meta\/llama/, wire: "native-chat" },
   { re: /^@cf\/mistral/, wire: "native-chat" },
-  { re: /^@cf\/qwen/, wire: "native-chat" },
-  { re: /^@cf\/moonshotai\//, wire: "chat-completions" },
+  { re: /^@cf\/qwen\/qwen3/, wire: "native-chat", toolCalling: true },
+  { re: /^@cf\/qwen\//, wire: "native-chat", toolCalling: true },
+  { re: /^@cf\/moonshotai\//, wire: "chat-completions", toolCalling: true },
 ];
 
 function profileFor(model: string): WorkersAiProfile {
   const exact = WORKERS_AI_PROFILES[model];
   if (exact) return exact;
   for (const f of WORKERS_AI_FAMILIES) {
-    if (f.re.test(model)) return { wire: f.wire };
+    if (f.re.test(model)) return { wire: f.wire, ...(f.toolCalling ? { toolCalling: true } : {}) };
   }
   return { wire: CHAT_MODELS.has(model) ? "native-chat" : "native-text" };
 }
@@ -97,6 +106,64 @@ function completionContent(content: unknown): string {
   return "";
 }
 
+/** Parse a tool-call `arguments` value — JSON string (OpenAI) or a real object
+ *  (Workers AI binding: `response.tool_calls[].arguments` is an object).
+ *  Anything else resolves to {} so a malformed call never crashes the loop. */
+function argsToObject(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+/**
+ * Resolve a `tool_calls` array into concrete calls, accepting BOTH wire shapes:
+ *  - Workers AI binding: `[{ name, arguments }]` (arguments object or JSON string)
+ *  - OpenAI chat-completions: `[{ id, function: { name, arguments } }]`
+ * Empty when the array carries nothing parseable.
+ */
+function parseToolCalls(calls: unknown): AiToolCall[] {
+  if (!Array.isArray(calls)) return [];
+  const out: AiToolCall[] = [];
+  for (const c of calls) {
+    if (!c || typeof c !== "object") continue;
+    const o = c as Record<string, unknown>;
+    const fn = o.function && typeof o.function === "object" ? (o.function as Record<string, unknown>) : undefined;
+    const name = typeof fn?.name === "string" && fn.name ? fn.name : typeof o.name === "string" ? o.name : "";
+    if (!name) continue;
+    const rawArgs = fn ? fn.arguments : o.arguments;
+    out.push({ name, args: argsToObject(rawArgs) });
+  }
+  return out;
+}
+
+/** Extract OpenAI chat-completions streaming `delta.tool_calls` fragments
+ *  (`[{ index, function: { name, arguments } }]`), each a piece of a real call. */
+function parseStreamToolDeltas(calls: unknown): Array<{ index: number; name?: string; args?: string }> {
+  if (!Array.isArray(calls)) return [];
+  const out: Array<{ index: number; name?: string; args?: string }> = [];
+  for (const c of calls) {
+    if (!c || typeof c !== "object") continue;
+    const o = c as Record<string, unknown>;
+    const index = typeof o.index === "number" ? o.index : out.length;
+    if (o.function && typeof o.function === "object") {
+      const f = o.function as Record<string, unknown>;
+      out.push({
+        index,
+        ...(typeof f.name === "string" && f.name ? { name: f.name } : {}),
+        ...(typeof f.arguments === "string" ? { args: f.arguments } : {}),
+      });
+    }
+  }
+  return out;
+}
+
 /** Read the model's reasoning field from an OpenAI-compat message/delta object. */
 function completionReasoning(holder: Record<string, unknown> | undefined, key?: "reasoning" | "reasoning_content"): string {
   if (!holder) return "";
@@ -111,24 +178,46 @@ async function buildCompletionPayload(
   maxTokens: number,
   images: MediaRef[] | undefined,
   mediaResolver?: MediaResolver,
-): Promise<Record<string, unknown>> {
+  tools?: readonly NativeToolDef[],
+  toolChoice?: "auto" | "required" | "none",
+): Promise<{ payload: Record<string, unknown>; toolsAttached: boolean }> {
   const base: Record<string, unknown> = { temperature: temperature ?? 0.7, max_tokens: maxTokens };
-  if (profile.wire === "native-text") return { ...base, prompt };
+  // Tools ride on the messages form only (the `prompt:` form has no chat stack),
+  // and ONLY for models whose serving layer verifies function calling. Attaching
+  // `tools` to a model that rejects the param would 5006 the whole turn, so the
+  // gate is the catalog-verified `toolCalling` flag, not the response shape.
+  if (profile.wire === "native-text") return { payload: { ...base, prompt }, toolsAttached: false };
   const payload: Record<string, unknown> = {
     ...base,
     messages: [{ role: "user", content: await workersAiUserContent(prompt, images, mediaResolver) }],
   };
+  if (profile.toolCalling && tools && tools.length) {
+    payload.tools = tools.map((t) => ({
+      type: "function",
+      function: {
+        name: t.name,
+        ...(t.description ? { description: t.description } : {}),
+        ...(t.parameters ? { parameters: t.parameters } : { parameters: { type: "object", properties: {} } }),
+      },
+    }));
+    // `tool_choice` (`auto`/`required`/`none`) is only forwarded on the
+    // OpenAI-compat wire where the API documents it (`cloudflare/ai#560`); the
+    // native bindings (qwen3/hermes) default to auto and reject the field.
+    if (toolChoice && profile.wire === "chat-completions") {
+      payload.tool_choice = toolChoice;
+    }
+  }
   // gemma-4/kimi-k2.6 default-enable thinking; pin it off so the answer (and
   // its spoken audio) start right away instead of spending the budget on hidden
   // CoT — each family uses its own knob (enable_thinking vs thinking).
   if (profile.thinkingByDefault) {
     payload.chat_template_kwargs = { [profile.thinkingKey ?? "enable_thinking"]: false };
   }
-  return payload;
+  return { payload, toolsAttached: !!(profile.toolCalling && tools && tools.length) };
 }
 
 /** Parse a non-streaming completion result into text + CoT, per wire interface. */
-function parseCompletion(result: unknown, profile: WorkersAiProfile): { text: string; reasoning: string; usage: unknown } {
+function parseCompletion(result: unknown, profile: WorkersAiProfile): { text: string; reasoning: string; usage: unknown; toolCalls: AiToolCall[] } {
   const asText = (v: unknown): string | string[] | undefined => v as string | string[] | undefined;
   const raw = result as Record<string, unknown>;
   const usage = raw.usage ?? {};
@@ -136,9 +225,17 @@ function parseCompletion(result: unknown, profile: WorkersAiProfile): { text: st
     const choice = (raw.choices as Array<Record<string, unknown>> | undefined)?.[0];
     const message = (choice?.message as Record<string, unknown> | undefined) ?? {};
     const text = completionContent(message.content) || completionReasoning(message, profile.reasoningKey) || normalizeText(asText(raw.response) ?? asText(raw.text));
-    return { text, reasoning: completionReasoning(message, profile.reasoningKey) || normalizeText(asText(raw.reasoning)), usage };
+    return {
+      text,
+      reasoning: completionReasoning(message, profile.reasoningKey) || normalizeText(asText(raw.reasoning)),
+      usage,
+      // Both wire shapes in one net: `message.tool_calls` (OpenAI) is the norm
+      // on choices responses, `raw.tool_calls` (Workers binding) is the norm on
+      // native function-calling models (hermes, qwen3).
+      toolCalls: parseToolCalls(message.tool_calls ?? raw.tool_calls),
+    };
   }
-  return { text: normalizeText(asText(raw.response) ?? asText(raw.text) ?? asText(raw.reasoning)), reasoning: normalizeText(asText(raw.reasoning)), usage };
+  return { text: normalizeText(asText(raw.response) ?? asText(raw.text) ?? asText(raw.reasoning)), reasoning: normalizeText(asText(raw.reasoning)), usage, toolCalls: parseToolCalls(raw.tool_calls) };
 }
 
 async function callOpenAI(model: string, prompt: string, temperature: number | undefined, apiKey: string, maxTokens: number, signal?: AbortSignal, images?: MediaRef[], mediaResolver?: MediaResolver) {
@@ -449,7 +546,7 @@ export function workersAiAdapter(
   options: { cacheTtl?: number; skipCache?: boolean; mediaResolver?: MediaResolver } = {},
 ): AiAdapter {
   return {
-    async generate({ model, prompt, temperature, maxOutputTokens, images, visionModel, visionApiKey, signal }) {
+    async generate({ model, prompt, temperature, maxOutputTokens, images, visionModel, visionApiKey, tools, toolChoice, signal }) {
       if (!model) throw new Error("AI block requires a model");
       // BYOK: if model is not a Workers AI @cf/ model, treat provider prefix as external
       const provider = model.split("/")[0];
@@ -473,22 +570,35 @@ export function workersAiAdapter(
       }
       return runWithBudget(effModel, prompt, maxOutputTokens, async (budget) => {
         const profile = profileFor(effModel);
-        const payload = await buildCompletionPayload(profile, prompt, temperature, budget.maxTokens, images, options.mediaResolver);
-        return ai.run(effModel as string, payload as never, {
-          ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
-          ...(signal ? { signal } : {}),
-        }).then((result) => {
-          const { text, reasoning, usage } = parseCompletion(result, profile);
+        // Send `tools`/`tool_choice` first; if the serving layer rejects them
+        // (a model that catalog-claims function calling but rejects the binding
+        // param), retry ONCE without tools so the text ReAct transcript still
+        // carries the turn — a client bug must never hard-fail the request.
+        const attempt = async (sendTools: boolean) => {
+          const built = await buildCompletionPayload(profile, prompt, temperature, budget.maxTokens, images, options.mediaResolver, sendTools ? tools : undefined, sendTools ? toolChoice : undefined);
+          const result = (await ai.run(effModel as string, built.payload as never, {
+            ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
+            ...(signal ? { signal } : {}),
+          })) as unknown;
+          const parsed = parseCompletion(result, profile);
           return {
-            // The user-facing answer is `response`/`text`/`choices[].message.content`.
-            // `reasoning` (chain-of-thought) is stripped from the answer — only used
-            // as a last resort when the model returns nothing else, so reasoning
-            // models don't leak their CoT as the reply.
-            text,
-            reasoning,
-            usage: usage as { inputTokens?: number; outputTokens?: number },
+            text: parsed.text,
+            reasoning: parsed.reasoning,
+            usage: parsed.usage as { inputTokens?: number; outputTokens?: number },
+            ...(parsed.toolCalls.length ? { toolCalls: parsed.toolCalls } : {}),
           };
-        });
+        };
+        try {
+          return await attempt(true);
+        } catch (err) {
+          // Retry tools-off only when tools were actually destined for a
+          // function-calling model (the only case a schema rejection can occur);
+          // erroring tools-off attempts are rethrown as-is.
+          if (tools && tools.length && profileFor(effModel).toolCalling) {
+            return await attempt(false);
+          }
+          throw err;
+        }
       });
     },
     async generateImage({ model, prompt, negativePrompt, images, signal, apiKey }) {
@@ -535,7 +645,7 @@ export function workersAiAdapter(
       const result = (await ai.run(model, { prompt } as never, opts)) as unknown;
       return bytesFromGenResult(result, model);
     },
-    async *generateStream({ model, prompt, temperature, maxOutputTokens, images, visionModel, visionApiKey, signal }) {
+    async *generateStream({ model, prompt, temperature, maxOutputTokens, images, visionModel, visionApiKey, tools, toolChoice, signal }) {
       if (!model) throw new Error("AI block requires a model");
       const provider = model.split("/")[0];
       if (provider === "openai" || provider === "claude" || provider === "gemini" || provider === "replicate") {
@@ -552,17 +662,58 @@ export function workersAiAdapter(
           return;
         }
       }
-      const stream = await runWithBudget(effModel, prompt, maxOutputTokens, async (budget) => {
-        const profile = profileFor(effModel);
-        const base = await buildCompletionPayload(profile, prompt, temperature, budget.maxTokens, images, options.mediaResolver);
-        return ai.run(effModel as string, { ...base, stream: true } as never, {
-          ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
-          ...(signal ? { signal } : {}),
+      let stream;
+      try {
+        stream = await runWithBudget(effModel, prompt, maxOutputTokens, (budget) => {
+          const profile = profileFor(effModel);
+          return buildCompletionPayload(profile, prompt, temperature, budget.maxTokens, images, options.mediaResolver, tools, toolChoice).then((built) =>
+            ai.run(effModel as string, { ...built.payload, stream: true } as never, {
+              ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
+              ...(signal ? { signal } : {}),
+            }),
+          );
         });
-      });
+      } catch (err) {
+        // Same tools-off fallback as `generate`: a binding that rejects the
+        // `tools` param must degrade to the text stream, never hard-fail.
+        if (tools && tools.length && profileFor(effModel).toolCalling) {
+          stream = await runWithBudget(effModel, prompt, maxOutputTokens, (budget) => {
+            const profile = profileFor(effModel);
+            return buildCompletionPayload(profile, prompt, temperature, budget.maxTokens, images, options.mediaResolver).then((built) =>
+              ai.run(effModel as string, { ...built.payload, stream: true } as never, {
+                ...(gatewayId ? { gateway: { id: gatewayId, cacheTtl: options.cacheTtl, skipCache: options.skipCache } } : {}),
+                ...(signal ? { signal } : {}),
+              }),
+            );
+          });
+        } else {
+          throw err;
+        }
+      }
       const iter = stream as unknown as AsyncIterable<unknown>;
       let lastReasoningLen = 0;
       let loggedChunk = false;
+      // Accumulated function calls for the whole stream. Two sources:
+      //   - top-level `raw.tool_calls` (Workers binding, complete calls) — set
+      //     outright when present;
+      //   - OpenAI chat-completions `delta.tool_calls` fragments (per index) —
+      //     stitched until the terminal chunk, then finalized via `finalizeDeltas`.
+      let streamToolCalls: AiToolCall[] = [];
+      // Once the completed call set has been emitted the executor has what it
+      // needs; a later terminal chunk must not re-emit the same array. The FIRST
+      // chunk that completes the calls (top-level Workers `tool_calls`, or the
+      // terminal chunk that finalizes OpenAI style fragments) carries them.
+      let callsEmitted = false;
+      const haveNewCalls = (): boolean => streamToolCalls.length > 0 && !callsEmitted;
+      const deltaBuf = new Map<number, { name?: string; args?: string }>();
+      const finalizeDeltas = (): AiToolCall[] => {
+        const out: AiToolCall[] = [];
+        for (const [, frag] of [...deltaBuf.entries()].sort((a, b) => a[0] - b[0])) {
+          if (!frag.name) continue;
+          out.push({ name: frag.name, args: argsToObject(frag.args ?? "{}") });
+        }
+        return out;
+      };
       for await (const raw of iter) {
         // Workers AI stream chunks come in several shapes depending on the
         // payload form and model:
@@ -576,15 +727,52 @@ export function workersAiAdapter(
         if (!loggedChunk) {
           loggedChunk = true;
           console.log(`[ai] stream chunk keys=${Object.keys((raw ?? {}) as object)} model=${model}`);
+          // Array-of-token-objects form: qwen/kimi style wires stream text-only,
+          // so tool calls (if any) ride inside the RESPONSE text as Hermes JSON.
+          // Probe once to learn the real item shape before deciding the call path.
+          if (Array.isArray(raw) && raw.length > 0) {
+            const item = raw[0] as Record<string, unknown> | undefined;
+            const assembled = extractStreamText(raw);
+            console.log(
+              `[ai] array-form itemKeys=${item ? Object.keys(item).join(",") : "?"} items=${raw.length} hasHermesCall=${/tool_calls|tool_call|{"name"/.test(assembled)} carriesProse=${assembled.length > 0} model=${model}`,
+            );
+          }
+        }
+        // Function-call bookkeeping (see above).
+        if (raw && typeof raw === "object") {
+          const o = raw as Record<string, unknown>;
+          const choice = (o.choices as Array<Record<string, unknown>> | undefined)?.[0];
+          const delta = (choice?.delta as Record<string, unknown> | undefined) ?? {};
+          const deltas = parseStreamToolDeltas((delta as { tool_calls?: unknown }).tool_calls);
+          for (const d of deltas) {
+            const cur = deltaBuf.get(d.index) ?? { name: undefined, args: "" };
+            deltaBuf.set(d.index, { name: d.name ?? cur.name, args: `${cur.args ?? ""}${d.args ?? ""}` });
+          }
+          const completeCalls = parseToolCalls(o.tool_calls);
+          if (completeCalls.length) streamToolCalls = completeCalls;
         }
         const finish = getStreamFinish(raw);
-        if (finish) yield { finish };
+        if (finish) {
+          // The terminal chunk finalizes any OpenAI-style delta fragments.
+          if (deltaBuf.size > 0) {
+            const finalized = finalizeDeltas();
+            if (finalized.length) streamToolCalls = finalized;
+          }
+          yield { finish, ...(streamToolCalls.length && !callsEmitted ? { toolCalls: [...streamToolCalls] } : {}) };
+          callsEmitted = true;
+        }
         const delta = extractStreamText(raw);
         if (delta) yield { delta, text: delta };
         const reasoning = extractStreamReasoning(raw);
         if (reasoning && reasoning.length > lastReasoningLen) {
           yield { reasoningDelta: reasoning.slice(lastReasoningLen), reasoning };
           lastReasoningLen = reasoning.length;
+        }
+        // A non-terminal chunk may carry complete top-level `tool_calls` (the
+        // Workers binding shape) with no finish marker — surface them immediately.
+        if (haveNewCalls()) {
+          callsEmitted = true;
+          yield { toolCalls: [...streamToolCalls] };
         }
       }
     },

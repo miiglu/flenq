@@ -13,9 +13,11 @@ import {
   BLOCK_TYPES,
   getBlockType,
   parseFlowGraph,
+  resolveLoadedOptions,
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
+  type Property,
 } from "@flenq/shared";
 import type { FunctionToolParam } from "@flenq/shared";
 
@@ -46,6 +48,8 @@ export interface GraphToolArgs {
   edgeId?: string;
   x?: number;
   y?: number;
+  near?: string;
+  where?: string;
   source?: string;
   target?: string;
   sourceHandle?: string;
@@ -79,24 +83,112 @@ function removeIncidentEdges(graph: FlowGraph, nodeId: string): FlowEdge[] {
 /** A canvas slot that doesn't stack over an existing node. The model almost
  *  never passes coordinates (it has no sense of layout), so auto-added nodes
  *  must cascade deterministically instead of landing on top of each other at
- *  the hardcoded (80,120) default. Each step walks right along a row, then
- *  down, checking each candidate against every placed node's footprint. */
-function nextFreeSlot(graph: FlowGraph, size?: [number, number]): { x: number; y: number } {
-  const [w, h] = size ?? [280, 120];
-  const startX = 80;
-  const startY = 120;
-  const margin = 40;
-  for (let row = 0; row < 12; row++) {
-    for (let col = 0; col < 20; col++) {
-      const x = startX + col * (w + margin);
-      const y = startY + row * (h + margin);
-      const taken = graph.nodes.some(
-        (n) => Math.abs(n.position.x - x) < w / 2 && Math.abs(n.position.y - y) < h / 2,
-      );
-      if (!taken) return { x, y };
-    }
+ *  the hardcoded (80,120) default. Instead of a blind grid sweep, placement is
+ *  ARCHITECTURAL: the canvas reads left→right like a plumbing diagram, so a
+ *  new block lands where it belongs relative to the flow, not just in the next
+ *  empty cell. */
+const BLOCK_STEP_X = 340;
+const BLOCK_STEP_Y = 170;
+const LEFT_COLUMN_X = 80;
+const TOP_Y = 120;
+
+/** Source blocks (no inputs) only fire or hold the flow at its start — they
+ *  don't sit mid-pipeline, so they need their own lane on the left. */
+function isSourceBlock(type: string): boolean {
+  const block = getBlockType(type);
+  return !block || (block.inputs?.length ?? 0) === 0;
+}
+
+function slotCollides(graph: FlowGraph, x: number, y: number, w: number, h: number): boolean {
+  return graph.nodes.some(
+    (n) => Math.abs(n.position.x - x) < w / 2 && Math.abs(n.position.y - y) < h / 2,
+  );
+}
+
+export type PlotSide = "right" | "below" | "above" | "left";
+
+interface NextSlotOpts {
+  type?: string;
+  anchorId?: string;
+  side?: PlotSide;
+}
+
+/** Place relative to an anchor node, walking the lane until a free slot.
+ *  "below"/"above" keep the anchor's column so branches stack vertically under
+ *  their decision; "right"/"left" create a new column on the flow's spine. */
+function placeRelativeTo(graph: FlowGraph, anchor: FlowNode, side: PlotSide, w: number, h: number): { x: number; y: number } {
+  let cx: number;
+  let cy: number;
+  let dx: number;
+  let dy: number;
+  switch (side) {
+    case "below":
+      cx = anchor.position.x + 20;
+      cy = anchor.position.y + BLOCK_STEP_Y;
+      dx = 0;
+      dy = BLOCK_STEP_Y;
+      break;
+    case "above":
+      cx = anchor.position.x;
+      cy = anchor.position.y - BLOCK_STEP_Y;
+      dx = 0;
+      dy = -BLOCK_STEP_Y;
+      break;
+    case "left":
+      cx = anchor.position.x - BLOCK_STEP_X;
+      cy = anchor.position.y;
+      dx = -BLOCK_STEP_X;
+      dy = 0;
+      break;
+    case "right":
+    default:
+      cx = anchor.position.x + BLOCK_STEP_X;
+      cy = anchor.position.y;
+      dx = 0;
+      dy = BLOCK_STEP_Y;
+      break;
   }
-  return { x: startX + graph.nodes.length * (w + margin), y: startY };
+  for (let i = 0; i < 40; i++) {
+    const x = cx + dx * i;
+    const y = cy + dy * i;
+    if (!slotCollides(graph, x, y, w, h)) return { x, y };
+  }
+  return { x: cx, y: cy };
+}
+
+function nextSlot(graph: FlowGraph, opts: NextSlotOpts = {}): { x: number; y: number } {
+  const w = 280;
+  const h = 120;
+
+  if (graph.nodes.length === 0) return { x: LEFT_COLUMN_X, y: TOP_Y };
+
+  if (opts.anchorId) {
+    const anchor = graph.nodes.find((n) => n.id === opts.anchorId);
+    if (anchor && opts.side) return placeRelativeTo(graph, anchor, opts.side, w, h);
+  }
+
+  // Source blocks begin the flow: stack them top-left in the left-hand lane,
+  // each new source below the previous one.
+  if (opts.type && isSourceBlock(opts.type)) {
+    const sources = graph.nodes.filter((n) => isSourceBlock(n.type));
+    const baseY = sources.length ? Math.max(...sources.map((n) => n.position.y)) + BLOCK_STEP_Y : TOP_Y;
+    for (let i = 0; i < 24; i++) {
+      const y = baseY + i * BLOCK_STEP_Y;
+      if (!slotCollides(graph, LEFT_COLUMN_X, y, w, h)) return { x: LEFT_COLUMN_X, y };
+    }
+    return { x: LEFT_COLUMN_X, y: baseY };
+  }
+
+  // Downstream: continue the pipeline to the right of the rightmost node,
+  // aligned to its row so the flow keeps reading left→right.
+  const rightmost = graph.nodes.reduce((a, b) => (b.position.x > a.position.x ? b : a));
+  const x = rightmost.position.x + BLOCK_STEP_X;
+  const y0 = rightmost.position.y;
+  for (let i = 0; i < 24; i++) {
+    const y = y0 + i * BLOCK_STEP_Y;
+    if (!slotCollides(graph, x, y, w, h)) return { x, y };
+  }
+  return { x, y: y0 };
 }
 
 const MAX_CODE_CHARS = 40_000;
@@ -241,20 +333,32 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
         const known = Object.keys(BLOCK_TYPES).join(", ");
         return { ok: false, error: `Unknown block type "${type ?? ""}". Choose one of: ${known}`, hint: known.slice(0, 400) };
       }
+      let placed: { x: number; y: number };
+      if (typeof args.x === "number" && typeof args.y === "number") {
+        placed = { x: args.x, y: args.y };
+      } else {
+        const side = (["right", "below", "above", "left"] as const).includes((args.where ?? "") as PlotSide)
+          ? (args.where as PlotSide)
+          : undefined;
+        const near = args.near ? resolveNodeRef(graph, args.near) : null;
+        placed = nextSlot(graph, {
+          type,
+          anchorId: near?.ok ? near.node.id : undefined,
+          side: side && near?.ok ? side : undefined,
+        });
+      }
       const node: FlowNode = {
         id: createNodeId(),
         type,
         name: (args.label as string | undefined)?.trim() || block.displayName,
-        position:
-          typeof args.x === "number" && typeof args.y === "number"
-            ? { x: args.x, y: args.y }
-            : nextFreeSlot(graph),
+        position: placed,
         config: (args.config as Record<string, unknown> | undefined) ?? {},
         description: block.description,
       };
       next = { nodes: [...graph.nodes, node], edges: graph.edges };
       event = { kind: "node", nodeId: node.id, label: node.name };
-      note = `added ${block.displayName}${node.name !== block.displayName ? ` named "${node.name}"` : ""}`;
+      const where = args.near ? ` ${args.near}` : "";
+      note = `added ${block.displayName}${node.name !== block.displayName ? ` named "${node.name}"` : ""}${where ? ` near "${args.near}"` : ""}`;
       break;
     }
 
@@ -480,6 +584,23 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
             }
           }
         }
+        // Loader-driven pickers (provider, model, channel, connection) must
+        // match an EXACT registry value too. The old behavior stored whatever
+        // string the model invented → the picker showed nothing and the field
+        // looked unchanged. Reject instead, with the real list in the message.
+        if (typeof topKey === "string") {
+          const prop = def?.properties.find((p) => p.type === "options" && p.name === topKey);
+          if (prop?.type === "options" && prop.loadOptionsMethod) {
+            const allowed = resolveLoadedOptions(prop.loadOptionsMethod, target.config as Record<string, unknown>).map((o) => o.value);
+            if (allowed.length && typeof value === "string" && !allowed.includes(value)) {
+              return {
+                ok: false,
+                error: `"${topKey}" must be exactly one of: ${allowed.join(", ")} — got "${value}"`,
+                hint: allowed.slice(0, 10).join(", "),
+              };
+            }
+          }
+        }
         // Number-typed properties declare a legal [min, max]; clamp out-of-range
         // writes to the cadence of the pickers (the executors clamp at run time
         // too, so this just keeps the on-canvas value honest).
@@ -490,6 +611,22 @@ export function applyGraphTool(graph: FlowGraph, name: string, args: GraphToolAr
             const max = typeof numProp.max === "number" ? numProp.max : Infinity;
             if (value < min || value > max) {
               value = Math.min(max, Math.max(min, value));
+            }
+          }
+        }
+        // Structured properties (If conditions, Switch cases) are whole-object
+        // grammar. Some models serialize them as JSON strings; if so, parse the
+        // string back to a real object so the canvas renders and the executor
+        // evaluates it — a stored string is invisible in the UI and always false.
+        if (typeof topKey === "string" && typeof value === "string") {
+          const propType = def?.properties.find((p) => p.name === topKey)?.type;
+          if (propType === "filter" || propType === "switch") {
+            try {
+              const parsed: unknown = JSON.parse(value);
+              if (parsed && typeof parsed === "object") value = parsed;
+            } catch {
+              // Not JSON — leave the string; the declared-property check above
+              // already validated the key, the value is almost certainly a binding.
             }
           }
         }
@@ -578,22 +715,26 @@ function compactValue(value: unknown): string {
   return String(JSON.stringify(value)?.slice(0, 40) ?? "");
 }
 
-/** Loader-driven option properties the model can't query at runtime — short
- *  static guidance so it sets real values instead of inventing strings (the
- *  "change the model → 'new model'" failure). */
-const LOAD_HINTS: Record<string, string> = {
-  aiModels: "a Workers AI model id starting with @cf/ (e.g. @cf/meta/llama-3.3-70b-instruct-fp8-fast)",
-  aiProviders: "workers-ai, openai, anthropic, google-gemini",
-  connections: "a connected database name from Settings",
-  timezones: "an IANA timezone (e.g. UTC)",
-  visionModels: "none, automatic, or a @cf/… vision model id",
-  visionModelsAll: "none, automatic, or a vision-capable model id (OpenAI: openai/gpt-4o…; Gemini: gemini/…; Platform: @cf/… like @cf/meta/llama-3.2-11b-vision-instruct); BYOK picks need their own API key",
-  imageGenModelsAll: "an image-generation model id (Platform: @cf/black-forest-labs/flux-1-schnell; OpenAI: openai/gpt-image-1; Gemini: gemini/…)",
-  channels: "web-chat, whatsapp, gmail, email, telegram, sms",
-  imageModels: "a vision-capable model id for the chosen provider (Platform: @cf/meta/llama-3.2-11b-vision-instruct; OpenAI: openai/gpt-4o…; Gemini: gemini/…; Claude: claude/…)",
-  imageGenProviders: "workers-ai (Platform, no key), openai, gemini — OpenAI/Gemini need their API key from Vault",
-  imageGenModels: "an image-generation model id for the chosen provider (Platform: @cf/black-forest-labs/flux-1-schnell; OpenAI: openai/gpt-image-1; Gemini: gemini/…)",
-};
+/** Loader-driven option properties the model can't query at runtime — expand
+ *  the canonical registry (catalog/model-options) into the EXACT picker values
+ *  so the model sets real ids instead of inventing strings (the "change the
+ *  model → 'new model'" failure). Provider-scoped lists resolve against the
+ *  block's current config so a model really does belong to its provider. */
+function optionsHintFor(prop: Property, config: Record<string, unknown> | undefined): string {
+  if (prop.type !== "options") return "";
+  if (prop.options?.length) return prop.options.map((o) => o.value).join(", ");
+  if (!prop.loadOptionsMethod) return "";
+  const list = resolveLoadedOptions(prop.loadOptionsMethod, config);
+  if (!list.length) return `one of the "${prop.loadOptionsMethod}" picker values`;
+  const values = list.map((o) => o.value).join(", ");
+  if (prop.loadOptionsMethod === "aiModels" || prop.loadOptionsMethod === "imageModels" || prop.loadOptionsMethod === "imageGenModels") {
+    return `a model FOR the selected provider — ${values}`;
+  }
+  if (prop.loadOptionsMethod === "connections") {
+    return `one of the CONNECTED databases — ${values}`;
+  }
+  return values;
+}
 
 /** Shape guidance for structured (filter/switch/datetime) properties — the
  *  model must emit the whole object via set_prop, so it needs the exact grammar
@@ -619,10 +760,10 @@ export function graphDigest(graph: FlowGraph): unknown {
       const optionsHints = (block?.properties ?? [])
         .filter((p) => p.type === "options")
         .map((p) =>
-          p.loadOptionsMethod && LOAD_HINTS[p.loadOptionsMethod]
-            ? { name: p.name, use: LOAD_HINTS[p.loadOptionsMethod] }
-            : p.options?.length
-              ? { name: p.name, allowed: p.options.map((o) => o.value) }
+          p.options?.length
+            ? { name: p.name, allowed: p.options.map((o) => o.value) }
+            : p.loadOptionsMethod
+              ? { name: p.name, use: optionsHintFor(p, n.config as Record<string, unknown>) }
               : { name: p.name },
         );
       const code =
@@ -637,6 +778,25 @@ export function graphDigest(graph: FlowGraph): unknown {
       const codeProps = new Set(
         (block?.properties ?? []).filter((p) => p.type === "code" && p.name !== "code").map((p) => p.name),
       );
+      // Authored-text fields the model must KNOW exist to set or bind them —
+      // an unset prompt is invisible in { config }, which is exactly the "agent
+      // omits the user message" failure. Surface every prompt-like code field
+      // with its friendly label and whether it is already filled.
+      const promptFields = (block?.properties ?? [])
+        .filter((p) => p.type === "code" && p.name !== "code")
+        .map((p) => ({ name: p.name, label: p.displayName ?? p.name, set: typeof n.config?.[p.name] === "string" }));
+      // API-key fields (BYOK providers need one set from Vault). Unset keys are
+      // invisible in { config }, so surface them + their filled state too.
+      const secretFields = (block?.properties ?? [])
+        .filter((p) => /apiKey/i.test(p.name))
+        .map((p) => ({ name: p.name, set: typeof n.config?.[p.name] === "string" }));
+      // Scalar (string/number/boolean) properties with no value yet — invisible
+      // in { config }, but the model needs the EXACT key to set_prop them on
+      // first try (e.g. a data_store's table/columns/limit).
+      const unsetFields = (block?.properties ?? [])
+        .filter((p) => p.type === "string" || p.type === "number" || p.type === "boolean")
+        .filter((p) => !(p.name in (n.config ?? {})))
+        .map((p) => p.name);
       const fullTextProps = (block?.properties ?? [])
         .filter((p) => codeProps.has(p.name) && typeof n.config?.[p.name] === "string")
         .map((p) => ({ name: p.name, value: (n.config[p.name] as string).slice(0, MAX_CODE_CHARS) }));
@@ -679,6 +839,9 @@ export function graphDigest(graph: FlowGraph): unknown {
         ...(structureHints.length ? { structure: structureHints } : {}),
         ...(code ? { code } : {}),
         ...(fullTextProps.length ? { fullText: fullTextProps } : {}),
+        ...(promptFields.length ? { promptFields } : {}),
+        ...(secretFields.length ? { secretFields } : {}),
+        ...(unsetFields.length ? { unsetFields } : {}),
       };
     }),
     edges: graph.edges.map((e) => ({
@@ -720,6 +883,10 @@ export interface BuilderToolDef {
   schema: FunctionToolParam[];
 }
 
+/** Every catalog block type, joined for the add_node tool description so the
+ *  model always has the full list (no reliance on error messages). */
+const KNOWN_BLOCK_TYPES = Object.keys(BLOCK_TYPES).join(", ");
+
 const S = (name: string, type: FunctionToolParam["type"], description: string): FunctionToolParam => ({
   name,
   type,
@@ -742,12 +909,14 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   {
     name: "add_node",
     description:
-      "Add a new block to the canvas. type must be an existing catalog block type (e.g. trigger_http_webhook, condition, ai, agent, http_request, run_code, delay, web_search). label names the block; x/y are OPTIONAL — omit them and the block is placed automatically so it never overlaps another. After adding, always follow up with connect to wire it into the flow.",
+      `Add a new block to the canvas. Available block types: ${KNOWN_BLOCK_TYPES}. label names the block. Blocks are AUTO-PLACED to keep the flow readable and tiling left→right: source blocks (no inputs) stack in the left-hand column; everything else continues downstream to the right of the rightmost block with a small vertical cascade. Express architectural intent with near + where instead of pixel coordinates: near a block (id or label) + where one of right|below|above|left pins the new block to that side of it — use below for each branch off a decision/switch, right to chain downstream, above for a parallel track. x/y are last resort and rarely needed. After adding, always follow up with connect to wire it into the flow. Quick guide: trigger_scheduler/trigger_http_webhook/trigger_data_change/wait_for_inbound are sources (no inputs) that fire the flow; wait_for_inbound ("Wait / Listen") holds until an event arrives (chat message, webhook, approval) and exposes it downstream; trigger_data_change ("Data change") fires when a row is added/edited/removed in a connected table; delay just pauses a fixed time; chat_input captures a chat message (outputs message/media); chat_output sends a reply; memory is the shared conversation store (outputs history/count); data_store ("Store / Query") reads/writes a connected database (select/insert/update/delete/query — its "connection" property is a database name from Settings); run_code/browser/http_request/web_search do the work; ai/vision/image_gen/agent are the model blocks.`,
     schema: [
       S("type", "string", "catalog block type"),
       S("label", "string", "name shown on the canvas"),
-      S("x", "number", "horizontal position (optional — auto-placed if omitted)"),
-      S("y", "number", "vertical position (optional — auto-placed if omitted)"),
+      S("near", "string", "anchor block (id or label) to place this block beside — optional"),
+      S("where", "string", "side of the anchor: right | below | above | left (optional; auto-placed if omitted)"),
+      S("x", "number", "absolute horizontal position (last resort; auto-placed if omitted)"),
+      S("y", "number", "absolute vertical position (last resort; auto-placed if omitted)"),
     ],
   },
   {
@@ -773,11 +942,11 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   {
     name: "set_prop",
     description:
-      "Set a property on an existing block. nodeId can be the block's id or its visible label. path is the config key shown in the graph snapshot — use the bare config key (e.g. \"model\", \"timeout\") or dotted \"config.model\". use \"label\" to rename. value is the parsed value (number, string, boolean, object). Option pickers only accept one of the values listed after \"allowed\".",
+      "Set a property on an existing block. nodeId can be the block's id or its visible label. path is the config key shown in the graph snapshot — use the bare config key (e.g. \"model\", \"timeout\") or dotted \"config.model\". use \"label\" to rename. value is the parsed value (number, string, boolean, object). Structured properties (If block `conditions`, Switch `cases`) take ONE COMPLETE JSON object per the snapshot's STRUCTURE hint — set the whole thing, not a fragment; editing a rule means sending the full updated conditions object. Option pickers only accept one of the values listed after \"allowed\". A string value may ALSO be a BINDING to another block's output — write it as {{ step.<id>.<field> }} using the EXACT block id from the snapshot (e.g. \"{{ step.ab12cd34.text }}\", \"{{ step.ab12cd34.body.id }}\"): the engine substitutes that output at run time. Use a lone {{ step.<id>.<field> }} to pass the raw value, or embed it in a longer string to interpolate. Prefer a binding when the user wants an earlier block's result (search top hit, filtered record, typed chat input, memory history) to flow into this property.",
     schema: [
       S("nodeId", "string", "target node id or label"),
-      S("path", "string", "config key to set (e.g. model) or label to rename"),
-      S("value", "any", "the value to set"),
+      S("path", "string", "config key to set (e.g. model / conditions / channel) or label to rename"),
+      S("value", "any", "the value to set — for conditions/cases pass the full JSON object"),
     ],
   },
   {

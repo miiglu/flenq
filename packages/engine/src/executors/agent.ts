@@ -1,7 +1,8 @@
 import type { Executor, ExecutorInput, NodeOutput } from "../types";
 import { runExecutor, field, extractMedia, dedupeMedia } from "./util";
-import type { AiAdapter, MediaRef } from "./ai";
+import type { AiAdapter, MediaRef, NativeToolDef, AiToolCall } from "./ai";
 import { contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, resolveMaxOutputTokens, toMediaRefs, visionDisabled } from "./ai";
+
 import type { MemoryStore, MemoryTurn } from "../memory";
 import { resolveMemoryScope } from "../memory";
 import type { FunctionToolParam, MediaAttachment } from "@flenq/shared";
@@ -250,6 +251,48 @@ export function describeTools(map: Record<string, ToolDef>): string {
 const TOOL_NAME_RE = /TOOL:\s*([a-zA-Z0-9_-]+)/gi;
 const ANSWER_RE = /^ANSWER:\s*([\s\S]*)$/i;
 const PROTO_ANNOUNCE_RE = /^\s*(?:TOOL\s*:|ANSWER\s*:|<{2})/i;
+
+/**
+ * Native function calling (spec §5.8): when the builder/enabled run passes
+ * `globals.nativeTools`, the executor advertises the SAME tools it already
+ * prompts for (ReAct) through the adapter's `tools` channel, so function-
+ * calling-capable models return typed `tool_calls` that run through the exact
+ * same `toolRunner`/observation pipeline. Models whose serving layer rejects
+ * `tools` are unchanged: the adapter drops the param and the text ReAct
+ * transcript (TOOL: lines) still drives them.
+ */
+function toNativeToolDefs(map: Record<string, ToolDef>): NativeToolDef[] {
+  const propsFor = (schema: FunctionToolParam[] | undefined): Record<string, unknown> => {
+    const properties: Record<string, unknown> = {};
+    for (const p of schema ?? []) {
+      properties[p.name] = {
+        // Our param types are loose (string/number/boolean/any); "any" maps to
+        // an untyped JSON-schema property so the model can pass objects/strings.
+        ...(p.type !== "any" ? { type: p.type } : {}),
+        ...(p.description ? { description: sanitizeToolDescription(p.description) } : {}),
+      };
+    }
+    return {
+      type: "object",
+      properties,
+      // None are hard-required: the graph tools default missing args (auto-place
+      // nodes, default handles), and explicit errors on bad calls feed back as
+      // observations the model fixes on its next step.
+      required: [],
+    };
+  };
+  return Object.keys(map).map((name) => {
+    const d = map[name];
+    const params = d.schema?.length
+      ? ` — parameters: ${d.schema.map((p) => `${p.name}(${p.type})${p.description ? `: ${sanitizeToolDescription(p.description)}` : ""}`).join(", ")}`
+      : "";
+    return {
+      name,
+      description: `${d.label && d.label !== name ? `${d.label}` : name}${params}`,
+      parameters: propsFor(d.schema),
+    };
+  });
+}
 
 /**
  * Pull `MediaRef[]` off the run's inbound payload (spec §2.3). The chat inbound
@@ -581,6 +624,14 @@ export const agentExecutor = (
       const memoryKey = resolveMemoryScope(field<string>(config, "memoryKey", "session"), input.globals);
       const maxSteps = Math.max(1, Math.min(10, field<number>(config, "maxSteps", 5)));
       const toolMap = resolveToolMap(config);
+      // Native function calling (spec §5.8): opt-in per run via a global. Off by
+      // default — normal agent chat keeps the text ReAct transcript unless a
+      // caller switches it on. The VOICE BUILDER enables it (see builder.ts) so
+      // function-calling models return typed `tool_calls` instead of narrating.
+      const nativeToolsOn = input.globals?.nativeTools === true;
+      const nativeToolDefs: NativeToolDef[] | undefined = nativeToolsOn && Object.keys(toolMap).length
+        ? toNativeToolDefs(toolMap)
+        : undefined;
       // Effective output budget: a per-node `maxOutputTokens` override (0/absent
       // = model default) is clamped by the model's own maximum via the shared
       // MODEL_MAX_OUTPUTS table, so the provider cap always wins.
@@ -761,6 +812,9 @@ export const agentExecutor = (
       // Streaming is enabled by default but can be turned off via the run-level
       // `streaming` global (derived from chat_output's "Stream response" config).
       const streaming = (input.globals?.streaming ?? true) !== false;
+      // Claim-retry bookkeeping: how many corrective retries remain, and whether
+      // the NEXT step must be a tool call (tool_choice "required" where the
+      // model supports it — the adapter drops it otherwise).
       for (let i = 0; i < maxSteps; i++) {
         // Each step restarts the protocol-suppression state (a protocol step in
         // one turn must not silence the answer prose in the next).
@@ -785,6 +839,14 @@ export const agentExecutor = (
 
         if (streaming) emit?.({ type: "status", status: "thinking" });
 
+        // One notification + the adapter streams the step with auto tool choice.
+        const stepToolChoice: "auto" | "none" | undefined = nativeToolsOn ? "auto" : undefined;
+        const toolParams = nativeToolsOn
+          ? { tools: nativeToolDefs, toolChoice: stepToolChoice }
+          : {};
+        const capturedCalls: AiToolCall[] = [];
+        const toolSearch = { ...toolParams, signal: input.signal } as const;
+
         // Stream the completion as deltas when streaming is on and the adapter
         // supports it; otherwise fall back to a single generate and emit the whole
         // text at once. The durable result is always the fully accumulated text
@@ -795,11 +857,18 @@ export const agentExecutor = (
             let got = false;
             let streamError: Error | null = null;
             try {
-              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), signal: input.signal })) {
+              for await (const chunk of adapter.generateStream({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), ...toolSearch })) {
                 if (chunk.finish === "length") {
                   truncated = true;
                   // eslint-disable-next-line no-console
                   console.log(`[agent] stream finish=length step=${i} → reply capped at model max, not committed as complete`);
+                }
+                if (chunk.toolCalls?.length) {
+                  // Native function calls: the model chose tools, so the step is
+                  // progressing (not a silent empty stream) — keep the calls and
+                  // let the loop dispatch them after the step finishes.
+                  capturedCalls.push(...chunk.toolCalls);
+                  got = true;
                 }
                 const delta = chunk.delta ?? (chunk.text ? chunk.text.slice(acc.length) : "");
                 if (delta) {
@@ -839,7 +908,11 @@ export const agentExecutor = (
               // The stream produced nothing (either it errored, or it yielded no
               // text). Fall back to a complete one-shot generate so the durable
               // result is never a truncated/partial stream.
-              const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), signal: input.signal });
+              const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), ...toolSearch });
+              if (out.toolCalls?.length) {
+                capturedCalls.push(...out.toolCalls);
+                return "";
+              }
               if (out.text) {
                 flushStream(out.text);
                 return out.text;
@@ -859,7 +932,11 @@ export const agentExecutor = (
             }
             return acc;
           }
-          const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), signal: input.signal });
+          const out = await adapter.generate({ provider, model, prompt: conversation, maxOutputTokens, images, visionModel: visionModel || undefined, ...(visionApiKey ? { visionApiKey } : {}), ...toolSearch });
+          if (out.toolCalls?.length) {
+            capturedCalls.push(...out.toolCalls);
+            return "";
+          }
           const full = out.text;
           // eslint-disable-next-line no-console
           console.log(`[agent] one-shot done step=${i} outChars=${(full ?? "").length} outTokens≈${estimateTokens(full ?? "")}`);
@@ -883,13 +960,21 @@ export const agentExecutor = (
           args: nativeArgsToObject(c.args),
           raw: replyBody,
         }));
-        const calls = nativeCalls.length
+        const textCalls = nativeCalls.length
           ? nativeCalls
           : !/ANSWER\s*:/i.test(replyBody) && PROTO_ANNOUNCE_RE.test(replyBody.trimStart())
             ? extractToolCalls(replyBody)
             : !/ANSWER\s*:/i.test(replyBody)
               ? extractBareJsonCalls(replyBody, toolMap)
               : [];
+        // Typed `tool_calls` from the provider win over text extraction: the
+        // model COMMITTED to those calls (finish_reason tool_calls), so they are
+        // the ground truth. Text-parse remains the fallback for models/serving
+        // layers that return only a transcript.
+        const typedCalls: Array<{ name: string; args: Record<string, unknown>; raw: string }> = capturedCalls.length
+          ? capturedCalls.map((c) => ({ name: c.name, args: c.args ?? {}, raw: replyBody || `${c.name}(${JSON.stringify(c.args)})` }))
+          : [];
+        const calls = typedCalls.length ? typedCalls : textCalls;
         if (calls.length) {
           // Run every glued call in order and feed each result back as an
           // observation, so the model advances in its own next turn. Unknown

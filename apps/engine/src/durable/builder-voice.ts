@@ -37,10 +37,11 @@ import type { Env } from "../env";
 
 const log = createLogger({ service: "engine" });
 
-/** Newest cheap Workers AI chat model with strong instruction/tool-following
- *  (Gemma 4, Gemini-3 lineage: 256k ctx, $0.10/$0.30 per M tokens, 4B active);
- *  the free default model is the 3b — too small for reliable tool-calling. */
-const BUILDER_MODEL = "@cf/moonshotai/kimi-k2.6";
+/** Stable, fast, tool-capable Workers AI chat model for the voice builder.
+ *  qwen3-30b-a3b-fp8 (3B active) keeps first-audio latency low; gpt-oss-120b
+ *  was held as the reliability fallback. Avoid llama-3.3-70b-fp8 for now — it
+ *  returns empty completions (provider-side delisting/quota), not errors. */
+const BUILDER_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8";
 
 /** The builder's persona name — what it introduces itself as and recognizes
  *  when the user addresses it ("Flenq", "Flenq voice builder"). */
@@ -148,19 +149,14 @@ class NarrationPipe implements AsyncIterable<string> {
     this.wake();
   }
 
-  /** Terminate the stream; `tail` is appended first unless already covered. */
+  /** Terminate the stream. `tail` is appended verbatim when the turn produced
+   *  no live narration (one-shot text); when it was already delivered live the
+   *  caller passes "" and nothing is re-sent — the answer is read exactly once. */
   finish(tail: string): void {
     if (this.closedAt) return;
-    if (tail && this.emitted.length < 20_000 && !this.coveredTail(tail)) this.chunks.push(tail);
+    if (tail && this.emitted.length < 20_000) this.chunks.push(tail);
     this.closedAt = "done";
     this.wake();
-  }
-
-  private coveredTail(tail: string): boolean {
-    const e = this.emitted.replace(/\s+/g, " ").trim();
-    const t = tail.replace(/\s+/g, " ").trim();
-    if (!e || !t) return false;
-    return e.endsWith(t.length <= 24 ? t : t.slice(-24));
   }
 
   private wake(): void {
@@ -235,7 +231,12 @@ class ProtocolSpeechFilter {
     // Strip inline JSON objects mid-line (e.g. prose + {"type":...}) so the
     // model's bare tool-call JSON is never spoken aloud.
     const cleaned = this.stripInlineJson(line);
-    if (cleaned) out(cleaned);
+    if (!cleaned) return;
+    // P2.7-SLIM — after the JSON is gone a weak model often leaves a bare echo
+    // lead-in ("set_prop result:", "tool result:") with nothing after it. Drop
+    // a line that is ONLY such an echo so it's never spoken.
+    if (/^[\s\-•*]*(?:[A-Za-z_][A-Za-z0-9_\-./:]*\s+)?result\s*:\s*$/i.test(cleaned)) return;
+    out(cleaned);
   }
 
   /** Remove balanced {…} sub-objects from a line, returning the remaining prose. */
@@ -444,6 +445,17 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
     }
   }
 
+  /** Full current graph, sent to one connection only — the one that just
+   *  (re)connected. The client replaces its canvas with this authoritative
+   *  state, healing any broadcasts missed while the socket was down. */
+  private sendGraphSync(graph: FlowGraph, conn: Connection): void {
+    try {
+      conn.send(JSON.stringify({ type: "graph", op: "sync", nodes: graph.nodes, edges: graph.edges }));
+    } catch {
+      // Dead socket — the voice mixin manages it.
+    }
+  }
+
   async beforeCallStart(conn: Connection): Promise<boolean> {
     const identity = this.parseIdentity();
     if (!identity) {
@@ -478,11 +490,17 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         log.warn("builder.auth.denied", "call refused: caller is not the flow owner", identity);
         return false;
       }
-      this.currentGraph = row.flowGraph;
+      const graph = row.flowGraph;
+      this.currentGraph = graph;
       this.callPrompt = row.builderPrompt ?? null;
       this.callUserName = row.ownerName ?? null;
       this.currentFlowName = row.name ?? null;
       conn.setState({ builder: { userId: identity.userId, flowId: effectiveFlowId, name: row.name } });
+      // Push the authoritative graph to this (re)connecting client. Any apply
+      // broadcast it missed while its socket was down (brief WS blip mid-call
+      // reconnects a new Connection → beforeCallStart re-runs here) is healed
+      // instantly, so the canvas never needs a manual refresh to catch up.
+      this.sendGraphSync(graph, conn);
       return true;
     } catch (err) {
       log.error("builder.auth.error", "call refused: flow load failed", {
@@ -537,6 +555,11 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
 
   async onCallStart(_conn: Connection): Promise<void> {
     this.broadcastJson({ type: "builder", status: "live" });
+    // Warm the actual TTS voice before any turn so the first real reply isn't a
+    // cold synthesis (Workers AI/Deepgram pay a model-load cost on the first
+    // request after an idle wake). Fire-and-forget — never block call start.
+    await this.applyTtsSpeaker();
+    void warmUpTts(this.tts).catch(() => {});
     // No one-shot speak() here: it emits the transcript immediately but its audio
     // is dropped when the user's first utterance arrives mid-synthesis (the SDK
     // aborts the connection-wide TTS pipeline) or on a cold TTS call — the text
@@ -551,6 +574,30 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
 
   onInterrupt(_conn: Connection): void {
     log.info("builder.call.interrupted", "user barged in — builder run aborts via ctx.signal");
+  }
+
+  /** Per-connection fingerprint of the last accepted utterance. Deepgram Flux
+   *  occasionally emits the same final text twice (consecutive end-of-turn
+   *  events), which would otherwise run the whole turn a second time — the
+   *  duplicate spoken/transcript reply — same bug class as cloudflare/agents
+   *  #1454. Dropping a consecutive exact duplicate here prevents the second
+   *  onTurn entirely (no double audio, no duplicate transcript, no error). */
+  private lastUtterance = new Map<string, { text: string; at: number }>();
+
+  afterTranscribe(transcript: string, conn: Connection): string | null {
+    const t = transcript.trim();
+    const now = Date.now();
+    const prev = this.lastUtterance.get(conn.id);
+    this.lastUtterance.set(conn.id, { text: t, at: now });
+    if (prev && prev.text === t && now - prev.at < 3000) {
+      if (this.lastUtterance.size > 64) {
+        for (const [id, r] of this.lastUtterance) {
+          if (now - r.at > 10000) this.lastUtterance.delete(id);
+        }
+      }
+      return null;
+    }
+    return t || null;
   }
 
   async onTurn(transcript: string, context: VoiceTurnContext): Promise<AsyncIterable<string>> {
@@ -568,8 +615,7 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
 
   private pipeSingle(text: string) {
     const pipe = new NarrationPipe();
-    pipe.push(stripSpeechGlyphs(text));
-    pipe.finish(text);
+    pipe.finish(stripSpeechGlyphs(text));
     return pipe;
   }
 
@@ -583,6 +629,9 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
     this.turnToolResult = new Map();
     this.turnToolCount = new Map();
     this.turnWorkNotes = [];
+    // True once at least one streamed delta reached the voice — used to skip a
+    // synthesized recap at turn end when the model already narrated the work live.
+    let narrationSpoken = false;
     try {
       const activeFlowId = await this.storedFlowId();
       // `noFlow` == genuinely blank: no flow exists for this session yet. A
@@ -612,6 +661,10 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
       }
       const firstTurn = (context.messages ?? []).length === 0;
       const systemPrompt = buildSystemPrompt(scope, graph, this.callPrompt, this.callUserName, firstTurn, noFlow);
+      // History is passed to the agent loop which trims it to the model's real
+      // context window (`keepWithin`) — no hard turn cap here, so a reference to
+      // something from earlier in a long build survives and prompts never start
+      // mid-pair.
       const history = (context.messages ?? []).map((m) => {
         const role = m.role === "assistant" ? ("assistant" as const) : ("user" as const);
         return { role, content: m.content };
@@ -633,7 +686,10 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         cancelCheck: () => Promise.resolve(context.signal.aborted),
         onEvent: (evt) => {
           if (evt.type === "stream" && typeof evt.delta === "string") {
-            filter.push(evt.delta, (s) => pipe.push(stripSpeechGlyphs(s)));
+            filter.push(evt.delta, (s) => {
+              if (s) narrationSpoken = true;
+              pipe.push(stripSpeechGlyphs(s));
+            });
           }
         },
         runTool: (name, args) => this.runGraphTool(name, args, scope, transcript),
@@ -650,7 +706,28 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         // speak the completed work from the tool observations instead of
         // leaving a silent turn.
         const text = (result?.text ?? "").trim();
-        pipe.finish(stripSpeechGlyphs(text || synthesizeCompletion(this.turnWorkNotes)));
+        const spoken = stripSpeechGlyphs(text);
+        if (!spoken && this.turnWorkNotes.length === 0) {
+          // Complete dead turn: the model returned no final answer, streamed
+          // nothing, and no tool ran. Log it with enough detail to tell whether
+          // one model is returning empty completions (vs. a pipeline change).
+          log.warn("builder.turn.empty", "model returned no text and no tools ran", {
+            model: BUILDER_MODEL,
+            firstTurn,
+            historyTurns: history.length,
+            flow: scope.flowId,
+          });
+          pipe.finish(stripSpeechGlyphs("Sorry, I didn't catch that. Could you repeat it?"));
+        } else if (narrationSpoken) {
+          // The model already narrated this turn's answer live through the
+          // stream — re-issuing the final text here would read the whole reply
+          // a second time. Close the stream instead; the transcript already has
+          // the words (this is the reply-halving fix at the source, not an
+          // overlap heuristic).
+          pipe.finish("");
+        } else {
+          pipe.finish(stripSpeechGlyphs(spoken || synthesizeCompletion(this.turnWorkNotes)));
+        }
       }
       await this.flushPendingSave();
     } catch (err) {
@@ -895,6 +972,11 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
           this.pendingSave = { ownerId: scope.userId, flowId: activeFlowId ?? scope.flowId, graph: out.graph };
           this.turnWorkNotes.push(out.note);
           this.broadcastJson(graphMutationMessage(out.graph, out.event));
+          // Also push the authoritative whole graph. The editor converges to the
+          // DO's truth, so a delta it couldn't apply (batched/coalesced client
+          // messages, a brief socket blip) can never leave a block stale on the
+          // canvas — the next sync replaces it. The client keeps selection on sync.
+          this.broadcastJson({ type: "graph", op: "sync", nodes: out.graph.nodes, edges: out.graph.edges });
           return { ok: true, note: out.note, event: out.event };
         }
       }
@@ -986,6 +1068,12 @@ function graphMutationMessage(graph: FlowGraph, event: GraphEvent): Record<strin
     else msg.removedEdgeId = event.edgeId;
   }
   return msg;
+}
+
+/** One throwaway synthesis so the first real reply isn't a cold TTS request.
+ *  The audio is discarded — this only pays the provider's model-load cost. */
+async function warmUpTts(tts: { synthesize(text: string): Promise<ArrayBuffer | null> }): Promise<void> {
+  await tts.synthesize("Ready.");
 }
 
 /** Map a bare {ok, output} test result onto a speakable pass/fail summary. */
@@ -1128,8 +1216,107 @@ function buildSystemPrompt(
     "  (memory, chat_input, triggers) have no inputs — only outputs, so connect other blocks TO them.",
     "- A block's inputs/outputs are listed in the canvas snapshot; connect on that basis, not guesswork.",
     "  The engine fills in a missing port automatically, so you don't need to invent one.",
+    "- BINDINGS: any block property can reference a previous block's OUTPUT live instead of a fixed value.",
+    "  Write it as {{ step.<id>.<field> }} — the EXACT block id from the canvas snapshot (not the label),",
+    "  and a field from that block's outputs list. Drill into nested data with dots/brackets, e.g.",
+    "  {{ step.<id>.body.id }}, {{ step.<id>.rows[0].name }}, {{ step.<id>.results[0].snippet }}.",
+    "  Exact {{ step.<id>.<field> }} passes the raw value (number/object/text); embedding it in text",
+    "  (\"Background: {{ step.<id>.text }}\") interpolates it into a string. The engine substitutes the",
+    "  referenced value when the flow runs.",
+    "  EDGES vs BINDINGS: an edge (connect) feeds a block's WHOLE output into the NEXT block's",
+    "  main input and sets the run order; a binding reaches back by id to pull ONE specific output into",
+    "  a specific PROPERTY of ANY block (earlier or later). (Warning: do not confuse a data_store/",
+    "  data_change block's `connection` PROPERTY — that is a DATABASE name from Settings — with an",
+    "  edge; a graph link is made with connect, never by setting `connection`.) Users describing",
+    "  \"send A's output to B\" usually mean an edge — link them with connect. They mean a binding when",
+    "  a particular value must land inside another block's prompt/body/field (e.g. \"the chat message",
+    "  goes into the agent's prompt\").",
+    "  USE bindings when the user asks to \"use/feed/plumb/send X's output into Y\" — e.g. put an",
+    "  earlier search's top result, a filtered record, or the user's typed chat input ({{ step.<chatID>.message }})",
+    "  into an AI/Agent prompt or system message, an http_request body/url, vision's question, or a chat output.",
+    "  Common outputs: memory→history/count, ai|agent→text, chat_input→message/media, web_search→results[0].*,",
+    "  http_request→status/body, condition→matched/item, switch→value. Only bind when the user wants that",
+    "  data used THERE; never invent cross-references. A bound field still takes a normal value if the user",
+    "  just asks to set/change it.",
+    "- When you add or build an AI / AI Agent block, ALWAYS author its text fields — never leave its",
+    "  prompt empty. An agent has systemPrompt (its role/instructions) and prompt (the USER MESSAGE —",
+    "  what it must do this run); an ai block has prompt; a vision block has question. The canvas",
+    "  snapshot lists each block's promptFields and whether each is set; fill them, and bind upstream",
+    "  data when relevant (e.g. set the agent prompt to {{ step.<chatID>.message }} so it answers the",
+    "  user's typed question). Ask the user what it should do if that is unclear.",
+    "- PROVIDERS & KEYS: model blocks (ai, agent, vision, image_gen) have SEPARATE provider and model",
+    "  fields — select the provider FIRST, then a model that belongs to it. The exact providers are:",
+    "  Platform (the built-in default — no key, models are @cf/… ids), OpenAI (openai/…), Claude",
+    "  (claude/…), Gemini (gemini/…), and Replicate (a chat/chat-adapter value only — it has no",
+    "  image/vision path). Image GENERATION only supports Platform, OpenAI, Gemini — never Claude or",
+    "  Replicate for image_gen. Always refer to the default provider as \"Platform\"; never say",
+    "  \"workers-ai\" to the user. The canvas snapshot's OPTIONS list on each block carries the EXACT",
+    "  provider ids and the EXACT model ids for the currently selected provider — set a value straight",
+    "  from that list (the engine rejects anything else, so a made-up model would just error and leave",
+    "  the picker blank). Never set a model before its provider, and never mix a model from another",
+    "  provider. BYOK providers (everything but Platform) need their API key set from Vault as",
+    "  {{ secret:<name> }} — the snapshot's secretFields show which key fields are still empty; ask the",
+    "  user for the secret name if you don't know it. An AI Agent's visionApiKey covers a vision model",
+    "  whose provider differs from the agent's main one, and imageGenApiKey the image model's;",
+    "  otherwise they reuse the agent's apiKey.",
+    "- WAIT & DELAY: wait_for_inbound (\"Wait / Listen\") holds the flow until an event arrives (a chat",
+    "  message, webhook, or approval) and hands it to the blocks after it — the block to use for",
+    "  \"wait for the reply/approval then continue\". delay just pauses a fixed number of seconds.",
+    "- DATA STORES: data_store (\"Store / Query\") reads or writes records in a CONNECTED database. Its",
+    "  `connection` property is an OPTION picker — choose one of the user's CONNECTED databases from",
+    "  Settings (e.g. platform = Platform managed store, postgres, mysql, supabase); never invent a",
+    "  database name, and never mistake this property for a graph edge (see EDGES vs BINDINGS).",
+    "  Operations: select (read rows — table, columns, where filter), insert (create a row —",
+    "  values JSON), update (edit rows — values JSON), delete (remove rows), query (raw SQL).",
+    "  limit caps returned rows. where/values/sql can use or bind values from earlier blocks",
+    "  ({{ step.<id>… }}). Its output is the rows (rows[{i}]/id/affected/operation) — bindable",
+    "  downstream. trigger_data_change (\"Data change\") is its source: fires when a row is added,",
+    "  edited, or removed in a connected table (connection + table, watch mode platform/poll/webhook,",
+    "  row-change kind any/insert/update/delete); its output (row/table/kind) feeds the blocks after it.",
+    "- MEMORY BLOCK: memory (\"Memory\") is a CONVERSATION store for the flow's agent — NOT a generic",
+    "  state store, and it does NOT log business data like order IDs or timestamps. It is a source",
+    "  block (no input): wire it into an AI Agent's dedicated Memory input to share its scope, and",
+    "  connect its output where the history is consumed. sessionKey picks the scope — session (this",
+    "  conversation) or agent (every conversation); maxTurns caps the turns kept. Its outputs are",
+    "  history (the conversation) and count (turns remembered); set `query` to recall a durable fact",
+    "  (output recall) or `remember` to store one. To RECORD workflow data for later use, use",
+    "  data_store (persist to a connected database) or media (save a file) — the memory block never",
+    "  stores arbitrary values.",
+    "- LOGIC BLOCKS: condition (\"If (Branch)\") evaluates its `conditions` rules against the incoming",
+    "  data and routes the item to its TRUE output when matched, else the FALSE output — connect the",
+    "  normal path from the true handle (it is the first output) and the fallback from the false",
+    "  handle. switch (\"Switch / Router\") routes to the FIRST matching case's output, else the",
+    "  default output — its outputs are named case/case/default; wire them in the same order as the",
+    "  cases you define. A rule's leftValue is usually the incoming/upstream value as a binding",
+    "  ({{ step.<id>.<field> }}), e.g. {{ step.<triggerId>.row.status }} equals \"active\". To EDIT an",
+    "  existing rule, set_prop the block's whole `conditions` (If) or `cases` (Switch) property with",
+    "  the COMPLETE updated object per the snapshot's STRUCTURE hint — a fragment or a plain string",
+    "  won't render in the canvas. delay",
+    "  (\"Wait\") pauses for amount + unit (seconds/minutes/hours). run_code (\"Custom Script\") runs a",
+    "  pure-JS body — `input` is the block's inbound value, `globals` the run context (run id, session,",
+    "  timestamp); `return` becomes its output.",
+    "- CHAT BLOCKS: chat_input is where a user message enters the graph; chat_output sends the reply",
+    "  out. Their `channel` is an OPTION — one of web-chat, whatsapp, gmail, email, telegram, sms;",
+    "  set chat_output to the SAME channel the chat_input uses so the reply returns where the user",
+    "  wrote. chat_output's `stream` (boolean, default true) streams the reply out as it is produced",
+    "  instead of waiting for it to finish.",
+    "- CANVAS LAYOUT: blocks read left→right like a plumbing diagram — source blocks (triggers,",
+    "  chat_input, memory) stay in the left-hand column, the main pipeline extends rightward, and",
+    "  branches run BELOW their decision so the picture stays architectural and readable. Prefer",
+    "  placement intent over pixel coordinates: pass near (a block's id or label) plus where",
+    "  (right|below|above|left) — below for each branch off a condition/switch, right to extend the",
+    "  pipeline, above for a parallel track. Never guess x/y numbers; the engine places blocks so",
+    "  they tile without overlapping and tracks left→right.",
+    "- EDGES: the wires between blocks are auto-routed and the USER can freely reshape or reconnect",
+    "  them on the canvas. An edge carries no meaning beyond its source→target, so never try to",
+    "  encode a wire's shape or position, and never add duplicate edges to force a look — one",
+    "  logical edge per data path is always right.",
     "- Do not mention node ids, tool names, or JSON. Call blocks by their labels.",
-    "- Keep it conversational: one to three short sentences. Confirm a change by naming the block and the change.",
+    "- Keep it conversational and built for PANEL SPEECH: one to three short, natural sentences that read",
+    "  like talk, not a written report. Confirm a change by naming the block and the change, in plain prose.",
+    "- Never use markdown, emojis, bullet points, numbered lists, headers, or box-drawing symbols. Say it as",
+    "  words a person says: 'first … then … finally …', not '1. … 2. … 3. …'. No ✅, ✨, →, or stray question",
+    "  marks — one clean spoken thought invites the user to reply.",
     "- On test_node, pass means \"that block ran fine\"; fail means a one-line summary of the error.",
     "- On run_flow, start it with one sentence; you will be told pass or fail when it finishes. Do not guess the outcome.",
     "- When the user says undo, call undo and confirm the step back.",

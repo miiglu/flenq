@@ -33,12 +33,14 @@ export function toReactFlowEdges(edges: FlowEdge[]) {
     target: e.target,
     sourceHandle: e.sourceHandle ?? undefined,
     targetHandle: e.targetHandle ?? undefined,
+    type: "bendable",
+    ...(e.data ? { data: e.data } : {}),
   }));
 }
 
 export function fromReactFlow(
   rfNodes: Array<{ id: string; type?: string; position: { x: number; y: number }; data: Record<string, unknown> }>,
-  rfEdges: Array<{ id: string; source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }>,
+  rfEdges: Array<{ id: string; source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null; data?: { bend?: { x: number; y: number } } }>,
 ): FlowGraph {
   return {
     nodes: rfNodes.map((n) => ({
@@ -55,6 +57,7 @@ export function fromReactFlow(
       target: e.target,
       sourceHandle: e.sourceHandle ?? undefined,
       targetHandle: e.targetHandle ?? undefined,
+      ...(e.data && e.data.bend ? { data: e.data } : {}),
     })),
   };
 }

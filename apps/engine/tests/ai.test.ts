@@ -697,3 +697,137 @@ describe("byokAdapter.generateStream (SSE)", () => {
     ).rejects.toThrow(/Streaming unsupported/);
   });
 });
+
+describe("function calling (native tools)", () => {
+  const TOOLS = [
+    {
+      name: "connect",
+      description: "connect two nodes",
+      parameters: { type: "object", properties: { source: { type: "string" }, target: { type: "string" } }, required: [] },
+    },
+  ];
+
+  it("attaches tools for qwen3 (native-chat wire, catalog-verified) and parses Workers `response.tool_calls`", async () => {
+    const ai = fakeAi((_model, inputs) => {
+      expect(inputs.tools).toBeDefined();
+      expect(inputs.tools[0].function.name).toBe("connect");
+      // Native bindings never receive tool_choice — the field is OpenAI-compat only.
+      expect(inputs.tool_choice).toBeUndefined();
+      return { response: "Done", tool_calls: [{ name: "connect", arguments: { source: "s1", target: "t1" } }] };
+    });
+    const out = await workersAiAdapter(ai).generate({
+      provider: "workers-ai",
+      model: "@cf/qwen/qwen3-30b-a3b-fp8",
+      prompt: "join a to b",
+      tools: TOOLS,
+    });
+    expect(out.text).toBe("Done");
+    expect(out.toolCalls).toEqual([{ name: "connect", args: { source: "s1", target: "t1" } }]);
+  });
+
+  it("sends tools + tool_choice=required on the OpenAI-compat wire (gemma-4) and parses OpenAI-style message.tool_calls", async () => {
+    const ai = fakeAi((_model, inputs) => {
+      expect(inputs.tools[0].type).toBe("function");
+      expect(inputs.tool_choice).toBe("required");
+      return {
+        choices: [
+          {
+            message: {
+              content: "",
+              tool_calls: [{ id: "call_1", function: { name: "connect", arguments: JSON.stringify({ source: "a", target: "b" }) } }],
+            },
+          },
+        ],
+      };
+    });
+    const out = await workersAiAdapter(ai).generate({
+      provider: "workers-ai",
+      model: "@cf/google/gemma-4-26b-a4b-it",
+      prompt: "join a to b",
+      tools: TOOLS,
+      toolChoice: "required",
+    });
+    expect(out.text).toBe("");
+    expect(out.toolCalls).toEqual([{ name: "connect", args: { source: "a", target: "b" } }]);
+  });
+
+  it("NEVER attaches tools to a non-function-calling model (llama) and answers normally", async () => {
+    const ai = fakeAi((_model, inputs) => {
+      expect(inputs.tools).toBeUndefined();
+      expect(inputs.tool_choice).toBeUndefined();
+      return { response: "plain text" };
+    });
+    const out = await workersAiAdapter(ai).generate({
+      provider: "workers-ai",
+      model: "@cf/meta/llama-3.2-3b-instruct",
+      prompt: "hi",
+      tools: TOOLS,
+      toolChoice: "required",
+    });
+    expect(out.text).toBe("plain text");
+    expect(out.toolCalls).toBeUndefined();
+  });
+
+  it("falls back to a tools-off request when the serving layer rejects `tools`", async () => {
+    let calls = 0;
+    const ai = fakeAi((_model, inputs) => {
+      calls += 1;
+      if (calls === 1) {
+        expect(inputs.tools).toBeDefined();
+        throw new Error("invalid input: Unknown field `tools`");
+      }
+      expect(inputs.tools).toBeUndefined();
+      return { response: "recovered without tools" };
+    });
+    const out = await workersAiAdapter(ai).generate({
+      provider: "workers-ai",
+      model: "@cf/qwen/qwen3-30b-a3b-fp8",
+      prompt: "hi",
+      tools: TOOLS,
+    });
+    expect(calls).toBe(2);
+    expect(out.text).toBe("recovered without tools");
+  });
+
+  it("streams OpenAI-compat delta.tool_calls fragments into a finalized tool call on finish", async () => {
+    const ai = fakeAi(async function* run() {
+      yield { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: "connect", arguments: "{\"sou" } }] }, finish_reason: null }] };
+      yield { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: "rce\":\"a\",\"target\":\"b\"}" } }] }, finish_reason: null }] };
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] };
+    });
+    const out: { toolCalls?: Array<{ name: string; args: Record<string, unknown> }>; finish?: string }[] = [];
+    for await (const c of workersAiAdapter(ai).generateStream({ model: "@cf/google/gemma-4-26b-a4b-it", prompt: "join", tools: TOOLS, toolChoice: "required" })) {
+      if (c.finish || c.toolCalls) out.push(c as { toolCalls?: Array<{ name: string; args: Record<string, unknown> }>; finish?: string });
+    }
+    expect(out[out.length - 1]?.finish).toBe("tool_calls");
+    expect(out[out.length - 1]?.toolCalls).toEqual([{ name: "connect", args: { source: "a", target: "b" } }]);
+  });
+
+  it("captures complete top-level `tool_calls` (Workers binding shape) on a stream chunk", async () => {
+    const ai = fakeAi(async function* run() {
+      yield { response: "working" };
+      yield { tool_calls: [{ name: "connect", arguments: { source: "s", target: "t" } }] };
+      yield { response: "", done: true };
+    });
+    const out: Array<{ toolCalls?: Array<{ name: string; args: Record<string, unknown> }> }> = [];
+    for await (const c of workersAiAdapter(ai).generateStream({ model: "@cf/qwen/qwen3-30b-a3b-fp8", prompt: "join", tools: TOOLS })) {
+      if (c.toolCalls) out.push(c as { toolCalls?: Array<{ name: string; args: Record<string, unknown> }> });
+    }
+    expect(out).toHaveLength(1);
+    expect(out[0].toolCalls).toEqual([{ name: "connect", args: { source: "s", target: "t" } }]);
+  });
+
+  it("streams top-level Workers `tool_calls` as the finalized set even when no chat-completions delta occurs", async () => {
+    const ai = fakeAi(async function* run() {
+      // Native wire emits text deltas AND, on the terminal picture, a complete
+      // tool_calls array (no OpenAI-style delta/tool_calls fragments at all).
+      yield { response: "Hello" };
+      yield { tool_calls: [{ name: "add_flow", arguments: { name: "Welcome" } }] };
+    });
+    const collected: { text?: string; toolCalls?: Array<{ name: string; args: Record<string, unknown> }> }[] = [];
+    for await (const c of workersAiAdapter(ai).generateStream({ model: "@cf/qwen/qwen3-30b-a3b-fp8", prompt: "add a welcome node", tools: TOOLS })) {
+      if (c.text || c.toolCalls) collected.push(c as { text?: string; toolCalls?: Array<{ name: string; args: Record<string, unknown> }> });
+    }
+    expect(collected.find((c) => c.toolCalls)?.toolCalls).toEqual([{ name: "add_flow", args: { name: "Welcome" } }]);
+  });
+});

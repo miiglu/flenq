@@ -1,5 +1,5 @@
 import { Button, InlineNotification, Stack, Tile, CodeSnippet, TextInput } from "@carbon/react";
-import { TrashCan, Close, Download as ExportIcon, ImportExport, Play } from "@carbon/icons-react";
+import { TrashCan, Close, Download as ExportIcon, ImportExport, TestTool } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { FlowNode } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
@@ -241,7 +241,7 @@ export function PropertyInspector({
             <Button kind="ghost" size="sm" renderIcon={ImportExport} iconDescription="Import node from JSON" tooltipPosition="bottom" hasIconOnly onClick={() => importNode(node, onImportNode)} />
           )}
           <Button kind="danger--ghost" size="sm" renderIcon={TrashCan} iconDescription="Delete node" tooltipPosition="bottom" hasIconOnly onClick={onDelete} />
-          {onTest && <Button kind="ghost" size="sm" renderIcon={Play} iconDescription="Test this block" tooltipPosition="bottom" hasIconOnly onClick={() => onTest(node.id)} />}
+          {onTest && <Button kind="ghost" size="sm" renderIcon={TestTool} iconDescription="Test this block" tooltipPosition="bottom" hasIconOnly onClick={() => onTest(node.id)} />}
         </div>
       </div>
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "0.75rem" }}>

@@ -19,7 +19,8 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useVoiceAgent } from "@cloudflare/voice/react";
-import type { TranscriptMessage } from "@cloudflare/voice";
+import type { TranscriptMessage, VoiceStatus } from "@cloudflare/voice";
+import { playCue } from "./sound-cues";
 import { Button, Layer } from "@carbon/react";
 import {
   Checkmark,
@@ -27,11 +28,14 @@ import {
   ChevronUp,
   Close,
   Headset,
+  Idea,
   MicrophoneFilled,
   MicrophoneOffFilled,
   PhoneFilled,
+  RecordingFilled,
   SendAlt,
   Settings,
+  ToolsAlt,
 } from "@carbon/icons-react";
 
 const env = import.meta.env as Record<string, string | undefined>;
@@ -46,6 +50,20 @@ function engineHost(): string {
 }
 
 type GraphLog = { id: number; kind: string; text: string; at: number };
+
+/** P2.6 — map a DO graph broadcast op to an honest working-state label shown in
+ *  the floating pill during the silent build time (instead of a generic
+ *  "Thinking"): the canvas IS changing, so tell the user what phase it's in.
+ *  Superseded by "Speaking…" the moment actual audio flows. */
+const WORKING_LABELS: Record<string, string> = {
+  apply: "Building…",
+  flow_created: "Building…",
+  undo: "Building…",
+  redo: "Building…",
+  test: "Testing…",
+  run: "Running…",
+  saved: "Saved",
+};
 
 function graphLogFor(msg: unknown): GraphLog | null {
   if (!msg || typeof msg !== "object") return null;
@@ -238,6 +256,14 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
     host: engineHost(),
     enabled: true,
     query: { speaker },
+    // The SDK's barge-in VAD stops playback when mic RMS stays above
+    // interruptThreshold for interruptChunks frames while audio is playing.
+    // Its defaults (0.05/−26dB, 2 frames) are so twitchy that the assistant's
+    // own voice leaking into the mic (or room noise) spuriously cuts the reply
+    // short — the "stops at 'here are five'" symptom. Raise the bar so only
+    // deliberate speech interrupts; real speech (RMS ~0.2–0.6) still wins.
+    interruptThreshold: 0.14,
+    interruptChunks: 4,
   });
 
   // Freeze the voice identity at call start (whatever flow is open then), and
@@ -248,6 +274,25 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
     if (prev === "idle" && voice.status !== "idle") setCallFlowId(flowId);
     else if (voice.status === "idle" && prev !== "idle") setCallFlowId(undefined);
   }, [voice.status, flowId]);
+
+  // Audible state cues: listening = one soft tone on entry. Transitions only —
+  // steady-state re-renders stay quiet.
+  const cuePrevStatus = useRef(voice.status);
+  useEffect(() => {
+    const prev = cuePrevStatus.current;
+    cuePrevStatus.current = voice.status;
+    if (prev === voice.status) return;
+    if (voice.status === "listening") playCue("listen");
+  }, [voice.status]);
+
+  // Thinking = a calm repeating pulse for the whole think phase: rings on entry,
+  // then a soft tone every ~1.3s until the model finishes and the status moves on.
+  useEffect(() => {
+    if (voice.status !== "thinking") return;
+    playCue("think");
+    const id = window.setInterval(() => playCue("think"), 1300);
+    return () => window.clearInterval(id);
+  }, [voice.status]);
 
   const lastMsg = voice.lastCustomMessage as unknown;
   const lastMsgRef = useRef<unknown>(null);
@@ -264,6 +309,30 @@ export default function VoiceBuilder({ userId, flowId, onAgentMessage }: VoiceBu
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMsg]);
+
+  // P2.6 — drive the pill's working state off the last graph broadcast while the
+  // turn is live. Reads are idempotent (same lastCustomMessage = no-op), so this
+  // re-runs cheaply on every message.
+  const workingSeen = useRef<unknown>(null);
+  const [workingOp, setWorkingOp] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lastMsg || lastMsg === workingSeen.current) return;
+    workingSeen.current = lastMsg;
+    if (typeof lastMsg !== "object" || lastMsg === null) return;
+    const m = lastMsg as Record<string, unknown>;
+    if (m["type"] !== "graph") return;
+    const label = WORKING_LABELS[String(m["op"] ?? "")];
+    if (label) {
+      setWorkingOp(label);
+      playCue("build");
+    }
+  }, [lastMsg]);
+
+  // A new turn's generation starts by flipping to "thinking" — clear the previous
+  // turn's working label so "Building…" never bleeds into the next request.
+  useEffect(() => {
+    if (voice.status === "thinking") setWorkingOp(null);
+  }, [voice.status]);
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
@@ -372,6 +441,33 @@ const active = voice.connected;
     };
   }, [voice.status, voice.metrics, voice.transcript]);
 
+  // Playback-cut observability. The SDK gives no playback-completed signal, but
+  // it DOES drop straight to "listening" (with no `metrics` marker) when its VAD
+  // barges in and cuts the reply. Log that transition so we can tell a real
+  // barge-in (high mic audioLevel) apart from a spurious one (near-zero, e.g.
+  // the assistant's own audio leaking into the mic) — which is what
+  // interruptThreshold/interruptChunks above are tuned against.
+  const cutStatusRef = useRef<VoiceStatus | null>(null);
+  const cutMetricsSeen = useRef<unknown>(null);
+  useEffect(() => {
+    const prev = cutStatusRef.current;
+    cutStatusRef.current = voice.status;
+    if (voice.status === "thinking") {
+      // New reply about to start — arm the detector and reset metrics once.
+      cutMetricsSeen.current = null;
+      return;
+    }
+    if (voice.status !== "listening") return;
+    if (voice.metrics) cutMetricsSeen.current = voice.metrics;
+    if (prev && prev !== "listening" && cutMetricsSeen.current === null && turnState.current.started) {
+      console.warn("[VoiceBuilder] reply cut short (listening before metrics)", {
+        audioLevel: voice.audioLevel,
+        hadStarted: turnState.current.started,
+        at: performance.now(),
+      });
+    }
+  }, [voice.status, voice.metrics, voice.audioLevel]);
+
   // The API exposes no playback-completed signal, so the tail is the last
   // assistant sentence's transcript text scaled by a stable TTS speech rate
   // (~15 chars/sec), clamped to a sane range. Self-scaling: short final sentence
@@ -390,9 +486,30 @@ const active = voice.connected;
 
   // While draining between sentences (audio still audible, barge-in window), the
   // pill stays on the turn instead of flashing back to "Listening".
-  const pillLabel = speechActive && voice.status === "listening" ? "Speaking…" : statusLabel;
-  // Animated gradient ring around the floating pill while the mic is open.
-  const listenRing = active && voice.status === "listening";
+  const workingLabel = voice.status === "thinking" && workingOp ? workingOp : statusLabel;
+  const pillLabel = speechActive && voice.status === "listening" ? "Speaking…" : workingLabel;
+  // Closed-card state widget: icon + ring + label under the pill. Building is
+  // the only state that animates its ring; the starburst behind the pill still
+  // plays for thinking/speaking, so the states themselves carry no burst.
+  const widget = (() => {
+    if (voice.status === "thinking" && workingOp) {
+      return { icon: ToolsAlt, label: workingOp.replace(/…$/, ""), spin: true, color: undefined as string | undefined };
+    }
+    switch (voice.status) {
+      case "listening":
+        return { icon: MicrophoneFilled, label: "Listening", spin: false, color: "#0f62fe" };
+      case "thinking":
+        return { icon: Idea, label: "Thinking", spin: false, color: "#8a3ffc" };
+      case "speaking":
+        return { icon: RecordingFilled, label: "Speaking", spin: false, color: "#14b8a6" };
+      default:
+        return null;
+    }
+  })();
+  const showWidget = Boolean(widget) && active && live && !open;
+  // Animated gradient ring around the plain "Voice" pill while the mic is
+  // listening (restored apart from the widget — it was not meant to be dropped).
+  const listenRing = !showWidget && active && voice.status === "listening";
 
   // Voice-synced starburst: a 24-spoke ring behind the floating tab whose spoke
   // length dances with a smoothed random walk, driven by requestAnimationFrame
@@ -678,6 +795,24 @@ const active = voice.connected;
               style={{ position: "absolute", inset: -2, borderRadius: 999, zIndex: 0 }}
             />
           )}
+          {showWidget && widget ? (
+            <button
+              type="button"
+              className="flenq-vb-widget"
+              onClick={togglePanel}
+              title="Voice builder — create or edit flows by voice"
+              aria-expanded={open}
+              aria-controls="flenq-vb-card"
+            >
+              <span
+                className={`flenq-vb-widget__ring${widget.spin ? " flenq-vb-widget__ring--spin" : " flenq-vb-widget__ring--static"}`}
+                style={widget.spin || !widget.color ? undefined : { border: `2px solid ${widget.color}` }}
+              >
+                <widget.icon size={20} aria-hidden />
+              </span>
+              <span className="flenq-vb-widget__label">{widget.label}</span>
+            </button>
+          ) : (
           <button
             type="button"
             className="flenq-vb-pill"
@@ -706,6 +841,7 @@ const active = voice.connected;
           <span style={{ width: 7, height: 7, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
           {open ? <ChevronDown size={14} aria-hidden /> : <ChevronUp size={14} aria-hidden />}
         </button>
+        )}
         </div>
       </div>
     </div>

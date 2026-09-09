@@ -296,6 +296,23 @@ export function toMediaRefs(raw: unknown): MediaRef[] {
   return [];
 }
 
+/** A function tool the model may call (spec §5.8). `parameters` uses OpenAI's
+ *  JSON-schema shape (`{ type: "object", properties, required }`). The adapter
+ *  decides whether the model's serving layer accepts `tools` — it is never
+ *  forwarded to models that don't support function calling (they fall through
+ *  to the text ReAct transcript instead). */
+export interface NativeToolDef {
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+}
+
+/** A resolved function call the model made. `args` is JSON-parsed. */
+export interface AiToolCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+
 /** The model-call egress boundary (spec §5.6). Wired to the AI worker later. */
 export interface AiAdapter {
   generate(params: {
@@ -315,8 +332,19 @@ export interface AiAdapter {
      *  text model's (spec §5.7 agent). Only used when `visionModel` names an
      *  `openai/`/`gemini/`/`claude/` model and images are attached. */
     visionApiKey?: string;
+    /** Function tools the model may call (native function calling). The adapter
+     *  includes them only for models whose serving layer supports `tools`. */
+    tools?: readonly NativeToolDef[];
+    /** Whether to force a tool call ("required"), allow either ("auto"), or
+     *  forbid one ("none"). Only forwarded where the model supports it. */
+    toolChoice?: "auto" | "required" | "none";
     signal?: AbortSignal;
-  }): Promise<{ text: string; usage?: { inputTokens?: number; outputTokens?: number } }>;
+  }): Promise<{
+    text: string;
+    /** Resolved function calls when the model returned `tool_calls`. */
+    toolCalls?: AiToolCall[];
+    usage?: { inputTokens?: number; outputTokens?: number };
+  }>;
   /**
    * Optional stream the full completion as deltas. When present, the agent
    * executor can emit progressive text (and a "thinking" status) to the user
@@ -337,12 +365,19 @@ export interface AiAdapter {
     visionModel?: string;
     /** Key for a standalone BYOK vision model (see `generate`). */
     visionApiKey?: string;
+    /** Function tools the model may call (see `generate`). */
+    tools?: readonly NativeToolDef[];
+    /** Tool-call pressure (see `generate`). */
+    toolChoice?: "auto" | "required" | "none";
     signal?: AbortSignal;
   }): AsyncIterable<{
     delta?: string;
     text?: string;
     reasoning?: string;
     reasoningDelta?: string;
+    /** Resolved function calls when the model returned `tool_calls`. Carried on
+     *  the chunk that first completes them (or on the terminal finish chunk). */
+    toolCalls?: AiToolCall[];
     /** Terminal finish signal from the provider: "stop" (clean end) or "length" (output capped → reply truncated). */
     finish?: string;
   }>;

@@ -30,6 +30,17 @@ export const FlowEdge = z.object({
   sourceHandle: z.string().optional(), // output port name
   target: z.string(), // target Node id
   targetHandle: z.string().optional(), // "main" | named param
+  // User-authored edge edit: optional bend points (flow coordinates) the editor
+  // stores when the user drags an edge's control handles to reshape its path.
+  // Absent = plain auto-routed edge. A single bend may be saved as an object
+  // (legacy) or an array of points; consumers normalize to an array.
+  data: z
+    .object({
+      bend: z
+        .union([z.object({ x: z.number(), y: z.number() }), z.array(z.object({ x: z.number(), y: z.number() }))])
+        .optional(),
+    })
+    .optional(),
 });
 export type FlowEdge = z.infer<typeof FlowEdge>;
 

@@ -103,6 +103,37 @@ describe("builder-tools graph appliers", () => {
     expect(out.graph.nodes[0].position).toEqual({ x: 500, y: 300 });
   });
 
+  it("places source blocks in the left-hand column", () => {
+    const a = applyGraphTool(empty, "add_node", { type: "chat_input" });
+    if (!a.ok) throw new Error("setup");
+    const b = applyGraphTool(a.graph, "add_node", { type: "trigger_http_webhook" });
+    if (!b.ok) throw new Error("setup");
+    const [src, src2] = b.graph.nodes;
+    expect(src.position.x).toBe(80);
+    expect(src2.position.x).toBe(80);
+    expect(Math.abs(src2.position.y - src.position.y)).toBeGreaterThanOrEqual(170);
+  });
+
+  it("places downstream blocks to the right of the rightmost node", () => {
+    const a = applyGraphTool(empty, "add_node", { type: "chat_input" });
+    if (!a.ok) throw new Error("setup");
+    const b = applyGraphTool(a.graph, "add_node", { type: "chat_output" });
+    if (!b.ok) throw new Error("setup");
+    const [src, out] = b.graph.nodes;
+    expect(out.position.x).toBe(src.position.x + 340);
+    expect(out.position.y).toBe(src.position.y);
+  });
+
+  it("honors near + below for a branch under its decision", () => {
+    const a = applyGraphTool(empty, "add_node", { type: "condition" });
+    if (!a.ok) throw new Error("setup");
+    const b = applyGraphTool(a.graph, "add_node", { type: "delay", near: a.graph.nodes[0].id, where: "below" });
+    if (!b.ok) throw new Error("setup");
+    const [cond, branch] = b.graph.nodes;
+    expect(branch.position.y).toBe(cond.position.y + 170);
+    expect(Math.abs(branch.position.x - cond.position.x)).toBeLessThanOrEqual(20);
+  });
+
   it("disconnects by edge id and by endpoints", () => {
     const g = graphWith(triggerA, condB);
     const connected = applyGraphTool(g, "connect", { source: "n_aaa", target: "n_bbb" });
@@ -187,10 +218,10 @@ describe("builder-tools graph appliers", () => {
 
   it("accepts natural-language aliases and label references the model uses", () => {
     const g = graphWith(triggerA, agentB);
-    const prop = applyGraphTool(g, "set_prop", { node: "AI Agent", prop: "model", value: "@cf/qwen/qwen2.5-coder-32b-instruct" });
+    const prop = applyGraphTool(g, "set_prop", { node: "AI Agent", prop: "model", value: "@cf/qwen/qwen3-30b-a3b-fp8" });
     expect(prop.ok).toBe(true);
     if (!prop.ok) return;
-    expect(prop.graph.nodes.find((n) => n.id === agentB.id)!.config.model).toBe("@cf/qwen/qwen2.5-coder-32b-instruct");
+    expect(prop.graph.nodes.find((n) => n.id === agentB.id)!.config.model).toBe("@cf/qwen/qwen3-30b-a3b-fp8");
     expect(prop.note).toContain("model");
     expect(prop.event.kind).toBe("prop");
 
@@ -208,10 +239,10 @@ describe("builder-tools graph appliers", () => {
   });
 
   it("resolves an id passed through the `node` alias", () => {
-    const out = applyGraphTool(graphWith(agentB), "set_prop", { node: agentB.id, prop: "model", value: "X" });
+    const out = applyGraphTool(graphWith(agentB), "set_prop", { node: agentB.id, prop: "model", value: "@cf/meta/llama-3.2-1b-instruct" });
     expect(out.ok).toBe(true);
     if (!out.ok) return;
-    expect(out.graph.nodes[0].config.model).toBe("X");
+    expect(out.graph.nodes[0].config.model).toBe("@cf/meta/llama-3.2-1b-instruct");
   });
 
   it("reports unresolved labels with the canvas roster so the model can retry", () => {
@@ -229,7 +260,7 @@ describe("builder-tools graph appliers", () => {
     if (!out.ok) return;
     expect(out.graph.nodes[0].name).toBe("Gate");
 
-    const prop = applyGraphTool(graphWith(agentB), "set_prop", { prop: "model", value: "@cf/qwen/qwen2.5-72b-instruct" });
+    const prop = applyGraphTool(graphWith(agentB), "set_prop", { prop: "model", value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" });
     expect(prop.ok).toBe(true);
   });
 
@@ -359,6 +390,48 @@ describe("builder-tools set_prop option validation", () => {
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.graph.nodes[0].config.mode).toBe("fireAt");
+  });
+
+  it("rejects an invented model with the exact ids for the provider named", () => {
+    const AI = { id: "n_ai", type: "ai", name: "Text AI", position: { x: 0, y: 0 }, config: { provider: "claude" } };
+    const bad = applyGraphTool(graphWith(AI), "set_prop", { node: "n_ai", prop: "model", value: "gpt-4o" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error).toContain("claude-sonnet-5");
+    const good = applyGraphTool(graphWith(AI), "set_prop", { node: "n_ai", prop: "model", value: "claude-sonnet-5" });
+    expect(good.ok).toBe(true);
+    if (good.ok) expect(good.graph.nodes[0].config.model).toBe("claude-sonnet-5");
+  });
+
+  it("rejects an invented provider with the real providers named", () => {
+    const AI = { id: "n_ai", type: "ai", name: "Text AI", position: { x: 0, y: 0 }, config: {} };
+    const out = applyGraphTool(graphWith(AI), "set_prop", { node: "n_ai", prop: "provider", value: "mistral" });
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.error).toContain("workers-ai");
+      expect(out.error).toContain("claude");
+      expect(out.error).toContain("openai");
+      expect(out.error).toContain("gemini");
+    }
+  });
+
+  it("rejects an invented database connection name", () => {
+    const store = { id: "n_ds", type: "data_store", name: "Store", position: { x: 0, y: 0 }, config: {} };
+    const out = applyGraphTool(graphWith(store), "set_prop", { node: "n_ds", prop: "connection", value: "my_custom_db" });
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.error).toContain("platform");
+      expect(out.error).toContain("postgres");
+    }
+  });
+
+  it("rejects an invented channel on chat blocks", () => {
+    const chat = { id: "n_co", type: "chat_output", name: "Reply", position: { x: 0, y: 0 }, config: {} };
+    const out = applyGraphTool(graphWith(chat), "set_prop", { node: "n_co", prop: "channel", value: "facebook" });
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.error).toContain("whatsapp");
+      expect(out.error).toContain("gmail");
+    }
   });
 });
 

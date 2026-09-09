@@ -188,6 +188,55 @@ body {
   }
 }
 
+/* State widget — the floating tab when the card is closed and a call is live:
+   a state icon inside a rounded ring with the state label below it. Building is
+   the only state that animates its ring (a conic border sweep, eased in/out);
+   every other state holds a static ring. The starburst stays behind the pill
+   itself, so the states don't carry their own burst. */
+.flenq-vb-widget {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  color: var(--cds-text-primary);
+  transform: translateY(-4px);
+}
+.flenq-vb-widget__ring {
+  width: 46px;
+  height: 46px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.flenq-vb-widget__ring--spin {
+  border: 2px solid transparent;
+  background:
+    linear-gradient(var(--cds-layer-02), var(--cds-layer-02)) padding-box,
+    conic-gradient(
+      from var(--vb-ring-angle, 0deg),
+      #f1c21b,
+      #f4d27a,
+      #8a3ffc,
+      #14b8a6,
+      #f1c21b
+    ) border-box;
+  animation: vb-ring-spin 2.4s ease-in-out infinite;
+}
+.flenq-vb-widget__label {
+  font-size: 0.7rem;
+  line-height: 1;
+  font-weight: 500;
+  color: var(--cds-text-secondary);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
 /* Gentle floating ease on the pill while it's live — the ring and pill ride the
    same transform so they bob as one unit. */
 .flenq-vb-float.flenq-vb-float--live {
@@ -204,6 +253,7 @@ body {
 }
 @media (prefers-reduced-motion: reduce) {
   .flenq-vb-pill-ring,
+  .flenq-vb-widget__ring--spin,
   .flenq-vb-float.flenq-vb-float--live {
     animation: none;
   }

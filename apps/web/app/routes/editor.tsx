@@ -264,6 +264,23 @@ export default function Editor() {
         setTimeout(() => setSaveState(null), 3000);
         return;
       }
+      if (op === "sync") {
+        // Server pushed the authoritative graph — on (re)connect and after every
+        // builder mutation. Replace the canvas wholesale so anything this tab
+        // missed (dropped/coalesced deltas, a socket blip) converges to the
+        // DO's truth; preserve the current selection so the inspector doesn't
+        // flicker while the agent works.
+        const sn = m["nodes"];
+        const se = m["edges"];
+        if (Array.isArray(sn) && Array.isArray(se)) {
+          setRfNodes((prev) => {
+            const selected = new Set(prev.filter((n) => n.selected).map((n) => n.id));
+            return toReactFlowNodes(sn as never).map((n) => (selected.has(n.id) ? { ...n, selected: true } : n));
+          });
+          setRfEdges(toReactFlowEdges(se as never));
+        }
+        return;
+      }
       if (op === "flow_created") {
         // The voice builder made a brand-new flow from an idea. Switch the
         // editor to it (URL only — no localStorage) and fetch its fresh graph.

@@ -8,12 +8,14 @@ import {
   applyNodeChanges,
   applyEdgeChanges,
   addEdge,
+  reconnectEdge,
   type Connection,
   type Edge,
   type Node,
   type NodeChange,
   type EdgeChange,
 } from "@xyflow/react";
+import { BendableEdge } from "./edges/BendableEdge";
 import "@xyflow/react/dist/style.css";
 import { Tile, ClickableTile, Button } from "@carbon/react";
 import { Plug, Calendar } from "@carbon/icons-react";
@@ -102,8 +104,41 @@ export function FlowCanvas({
   );
 
   const onConnect = useCallback(
-    (params: Connection) => onEdgesChange?.(addEdge({ ...params, id: `e_${Date.now()}` }, edges)),
+    (params: Connection) =>
+      onEdgesChange?.(addEdge({ ...params, id: `e_${Date.now()}`, type: "bendable" }, edges)),
     [edges, onEdgesChange],
+  );
+
+  // Dragging an edge endpoint onto a different handle re-attaches the edge
+  // (native React Flow reconnect). The updated edge keeps its data/bend.
+  const onReconnect = useCallback(
+    (oldEdge: Edge, newConnection: Connection) => {
+      onEdgesChange?.(reconnectEdge(oldEdge, newConnection, edges));
+    },
+    [edges, onEdgesChange],
+  );
+
+  // Persist bent edges: write the bend points into edge.data so they survive
+  // and are saved with the flow.
+  const commitBend = useCallback(
+    (edgeId: string, bends: { x: number; y: number }[]) => {
+      onEdgesChange?.((prev: Edge[]) =>
+        prev.map((e) =>
+          e.id === edgeId ? { ...e, data: { ...(e.data ?? {}), bend: bends } } : e,
+        ),
+      );
+    },
+    [onEdgesChange],
+  );
+
+  const edgeTypes = useMemo(
+    () =>
+      ({
+        bendable: (props: React.ComponentProps<typeof BendableEdge>) => (
+          <BendableEdge {...props} onBendCommit={commitBend} />
+        ),
+      }) as never,
+    [commitBend],
   );
 
   const onSelection = useCallback(
@@ -248,11 +283,13 @@ export function FlowCanvas({
           onNodesChange={handleNodesChange}
           onEdgesChange={handleEdgesChange}
           onConnect={onConnect}
+          onReconnect={onReconnect}
           onSelectionChange={onSelection}
           onNodeContextMenu={onNodeContextMenu}
           onDragOver={onDragOver}
           onDrop={onDrop}
           nodeTypes={nodeTypes as never}
+          edgeTypes={edgeTypes}
           proOptions={{ hideAttribution: true }}
           onError={onFlowError}
           style={{ width: "100%", height: "100%", background: "var(--cds-background)" }}
