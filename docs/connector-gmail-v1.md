@@ -29,7 +29,7 @@ no separate auth (they are an engine AI block wired to the Gmail adapter).
 ## 3. Design notes (to flesh out)
 
 - Ingress via **Google Pub/Sub push** to a single-platform topic that fans out to per-user
-  push endpoints, or per-user push to `https://gmail.flenq.app/webhooks/<connectionId>` →
+  push endpoints, or per-user push to `https://gmail.flenq.com/webhooks/<connectionId>` →
   verify the push token (`X-Goog-Resource-State`, ack claim) → **`gmail.users.watch`**
   `topicName` must exist (one per user or one shared with fan-out by mailbox historyId).
   Then `users.messages.list`/`get` on the `historyId` delta.

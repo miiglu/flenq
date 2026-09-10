@@ -27,14 +27,14 @@
     "INTERNAL_TOKEN": "dev-flenq-internal-token",
     "SECRETS_KEY": "dev-secrets-key-32-chars-minimum!",
     // Telegram connector public origin (webhook URL display in the UI).
-    "WEBHOOK_ORIGIN": "https://telegram.flenq.app"
+    "WEBHOOK_ORIGIN": "https://telegram.flenq.com"
   },
 
   "env": {
     "staging": {
       "name": "flenq-api-staging",
       "preview_urls": false,
-      "vars": { "FLENQ_ENV": "staging", "WEBHOOK_ORIGIN": "https://telegram-staging.flenq.app" },
+      "vars": { "FLENQ_ENV": "staging", "WEBHOOK_ORIGIN": "https://telegram-staging.flenq.com" },
       "kv_namespaces": [
         { "binding": "SESSION_STATE", "id": "7edce897944b4655815e27b29bda7f70" }
       ],

@@ -28,11 +28,11 @@ user, delivering fan-out to other channels via the normal flow-level `chat_outpu
 
 ### 2.2 Webhook (the only transport we use — never getUpdates long-polling)
 - **Custom HTTPS domain required.** Telegram rejects `*.workers.dev` certificates, so
-  the connector must live on a stable custom host (e.g. `telegram.flenq.app`).
+  the connector must live on a stable custom host (e.g. `telegram.flenq.com`).
 - Delivery from subnets **`149.154.160.0/20` and `91.108.4.0/22`**, ports **443 / 80 /
   88 / 8443**, **TLS 1.2+**, cert **CN/SAN must match the domain**.
 - Webhook URL carries **no query params** → the per-bot path is a path segment:
-  `https://telegram.flenq.app/webhooks/<connectionId>`.
+  `https://telegram.flenq.com/webhooks/<connectionId>`.
 - **`setWebhook(url, { secret_token, allowed_updates?, max_connections?, drop_pending_updates? })`**
   — returns `true`; `secret_token` 1–256 chars, charset `[A-Za-z0-9_-]`. Every webhook
   request then includes header **`X-Telegram-Bot-Api-Secret-Token`** with that value
@@ -81,7 +81,7 @@ user, delivering fan-out to other channels via the normal flow-level `chat_outpu
 ## 3. Deploy shape
 
 - **Worker**: `apps/connectors/telegram`, deploy name `flenq-connector-telegram`,
-  bound to the custom host (route/custom domain `telegram.flenq.app`). Modeled on
+  bound to the custom host (route/custom domain `telegram.flenq.com`). Modeled on
   `apps/code-runner` (plain Worker + `wrangler.jsonc`; `observability` on;
   `nodejs_compat` only if a dep needs it — prefer none).
 - **Package**: `packages/connectors` (workspace `@flenq/connectors`) holds the
@@ -227,7 +227,7 @@ Drawer on the Connections screen:
 1. **Bot token** (secret input) + optional **webhook secret** (default: generated) →
    **Test** calls the internal `POST /test` (`getMe`, returns `@username`, displays ok).
 2. **Install webhook**: shows the target URL
-   `https://telegram.flenq.app/webhooks/<connectionId>` + a clear **custom-domain
+   `https://telegram.flenq.com/webhooks/<connectionId>` + a clear **custom-domain
    required** note; calls internal `POST /install-webhook` → `setWebhook(url, {
    secret_token, allowed_updates: ["message","edited_message"], max_connections })`.
 3. **Status**: `getWebhookInfo` surfaced (url, pending_update_count, last_error*).
@@ -254,7 +254,7 @@ Drawer on the Connections screen:
 
 ## 9. Known limitations (v1)
 
-- Custom domain required (platform-hosted `telegram.flenq.app` — set the route at deploy).
+- Custom domain required (platform-hosted `telegram.flenq.com` — set the route at deploy).
 - No `getUpdates` fallback; webhook-only.
 - Group topic thread ids ignored (flattened to the chat); albums delivered per-message.
 - Media egress uploads from R2 body (no direct file_id reuse across bots — for our own

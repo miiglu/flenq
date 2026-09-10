@@ -45,5 +45,6 @@ export const CATALOG_GROUP = {
   Chat: "chat",
   Channel: "channel",
   Browser: "browser",
+  Integrations: "integrations",
 } as const;
 export type CatalogGroup = (typeof CATALOG_GROUP)[keyof typeof CATALOG_GROUP];

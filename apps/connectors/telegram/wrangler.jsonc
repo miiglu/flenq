@@ -74,7 +74,7 @@
     "INTERNAL_TOKEN": "dev-flenq-internal-token",
     "TELEGRAM_API_BASE": "https://api.telegram.org",
     "MEDIA_MAX_BYTES": "20971520",
-    "WEBHOOK_ORIGIN": "https://telegram.flenq.app"
+    "WEBHOOK_ORIGIN": "https://telegram.flenq.com"
   },
   "env": {
     "staging": {
@@ -84,7 +84,7 @@
         "FLENQ_ENV": "staging",
         "TELEGRAM_API_BASE": "https://api.telegram.org",
         "MEDIA_MAX_BYTES": "20971520",
-        "WEBHOOK_ORIGIN": "https://telegram-staging.flenq.app"
+        "WEBHOOK_ORIGIN": "https://telegram-staging.flenq.com"
       },
       "services": [
         {
@@ -140,7 +140,7 @@
       // automatically for a custom_domain route.
       "routes": [
         {
-          "pattern": "telegram.flenq.app",
+          "pattern": "telegram.flenq.com",
           "custom_domain": true
         }
       ],
@@ -148,7 +148,7 @@
         "FLENQ_ENV": "production",
         "TELEGRAM_API_BASE": "https://api.telegram.org",
         "MEDIA_MAX_BYTES": "20971520",
-        "WEBHOOK_ORIGIN": "https://telegram.flenq.app"
+        "WEBHOOK_ORIGIN": "https://telegram.flenq.com"
       },
       "services": [
         {

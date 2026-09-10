@@ -30,6 +30,7 @@ import {
 } from "@carbon/icons-react";
 import { useFunctionsList } from "./hooks/useFunctions";
 import { useScriptsList } from "./hooks/useScripts";
+import { TelegramBrand } from "../TelegramBrand";
 
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
@@ -52,6 +53,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   media: Document,
   web_search: SearchIcon,
   run_code: Code,
+  telegram_input: TelegramBrand,
+  telegram_output: TelegramBrand,
 };
 
 const groupOrder = [
@@ -62,7 +65,19 @@ const groupOrder = [
   CATALOG_GROUP.Channel,
   CATALOG_GROUP.Browser,
   CATALOG_GROUP.Chat,
+  CATALOG_GROUP.Integrations,
 ];
+
+const groupTitles: Record<string, string> = {
+  [CATALOG_GROUP.Triggers]: "Triggers",
+  [CATALOG_GROUP.Logic]: "Logic",
+  [CATALOG_GROUP.Ai]: "AI",
+  [CATALOG_GROUP.Data]: "Data",
+  [CATALOG_GROUP.Channel]: "Channels",
+  [CATALOG_GROUP.Browser]: "Browser",
+  [CATALOG_GROUP.Chat]: "Chat",
+  [CATALOG_GROUP.Integrations]: "Integrations",
+};
 
 export function BlockPalette({
   onAdd,
@@ -147,7 +162,7 @@ export function BlockPalette({
             }),
           )
           : groups.map(([group, blocks]) => (
-            <SideNavMenu key={group} title={group} defaultExpanded isActive={false}>
+            <SideNavMenu key={group} title={groupTitles[group] ?? group} defaultExpanded isActive={false}>
               {blocks.map(({ type, displayName }) => {
                 const Icon = iconMap[type] ?? Document;
                 return (

@@ -197,6 +197,13 @@ export async function installWebhookService(db: ApiDb, env: Env, user: AuthUser,
   return { ok: true, ...(data as object) };
 }
 
+export async function webhookStatusService(db: ApiDb, env: Env, user: AuthUser, id: string) {
+  const conn = await repo.getTelegramConnection(db, user.id, id);
+  if (!conn) throw new HttpError(404, "Telegram connection not found");
+  const data = await proxyToConnector(env, "/webhook-status", { connectionId: id });
+  return { ok: true, ...(data as object) };
+}
+
 export async function testTelegramService(
   db: ApiDb,
   env: Env,

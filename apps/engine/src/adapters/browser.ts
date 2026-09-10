@@ -14,12 +14,10 @@
  * page. These require the Browser Run add-on and remote-mode execution —
  * unavailable on the local simulator.
  */
-import { Stagehand } from "@browserbasehq/stagehand";
-import { endpointURLString } from "@cloudflare/playwright";
+import type { Stagehand } from "@browserbasehq/stagehand";
 import type { HandoffCompleteResponse } from "@cloudflare/playwright";
 import type { BrowserAdapter, MediaAdapter, QuickActionKind } from "@flenq/engine";
 import type { Env } from "../env";
-import { WorkersAiClient } from "./workersAiClient";
 
 export interface StagehandAdapterOptions {
   gatewayId?: string;
@@ -67,7 +65,6 @@ function capJson(v: unknown, depth = 0): unknown {
 /** A Stagehand page across one adapter lifetime (one browser node per agent turn). */
 class StagehandSession {
   stagehand?: Stagehand;
-  private cdpUrl: string;
   private ai: Ai;
   private browser: BrowserRun;
   private chatSession?: Pick<Env, "CHAT_SESSION">["CHAT_SESSION"];
@@ -77,7 +74,6 @@ class StagehandSession {
   private liveViewAt = 0;
 
   constructor(env: Pick<Env, "AI" | "BROWSER" | "CHAT_SESSION">, gatewayId?: string) {
-    this.cdpUrl = withKeepAlive(endpointURLString(env.BROWSER));
     this.ai = env.AI;
     this.browser = env.BROWSER;
     this.chatSession = env.CHAT_SESSION;
@@ -86,9 +82,17 @@ class StagehandSession {
 
   async ensure(): Promise<Stagehand> {
     if (this.stagehand) return this.stagehand;
+    // Stagehand/Playwright + the WorkersAI LLM client are heavy — they load CSS
+    // bundles, playwright-core, etc. Code-split them so they only evaluate on the
+    // FIRST browser use, never at Worker startup (startup CPU budget).
+    const [{ Stagehand }, { endpointURLString }, { WorkersAiClient }] = await Promise.all([
+      import("@browserbasehq/stagehand"),
+      import("@cloudflare/playwright"),
+      import("./workersAiClient"),
+    ]);
     const stagehand = new Stagehand({
       env: "LOCAL",
-      localBrowserLaunchOptions: { cdpUrl: this.cdpUrl },
+      localBrowserLaunchOptions: { cdpUrl: withKeepAlive(endpointURLString(this.browser)) },
       llmClient: new WorkersAiClient(this.ai, {
         gateway: this.gatewayId ? { id: this.gatewayId } : undefined,
       }),

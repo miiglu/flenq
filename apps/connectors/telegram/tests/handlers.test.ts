@@ -127,6 +127,45 @@ describe("handleFetch routes", () => {
     expect(res.status).toBe(400);
   });
 
+  it("/webhook-status reports the provider's registration via getWebhookInfo", async () => {
+    const env = makeEnv({ API: provisioned() as never });
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (url.endsWith("/getWebhookInfo")) {
+        return new Response(JSON.stringify({ ok: true, result: { url: `${ORIGIN_DEV}/webhooks/c1`, has_custom_certificate: false, pending_update_count: 3 } }));
+      }
+      return new Response("{}", { status: 404 });
+    }));
+    const res = await handleFetch(new Request(`${ORIGIN_DEV}/webhook-status`, {
+      method: "POST",
+      headers: { "x-flenq-internal-token": "dev-flenq-internal-token" },
+      body: JSON.stringify({ connectionId: "c1" }),
+    }), env);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.ok).toBe(true);
+    expect((body.info as { url: string }).url).toBe(`${ORIGIN_DEV}/webhooks/c1`);
+    expect((body.info as { pending_update_count: number }).pending_update_count).toBe(3);
+  });
+
+  it("/webhook-status is token-gated and 404s unprovisioned connections", async () => {
+    const env = makeEnv({ API: provisioned() as never });
+    let res = await handleFetch(new Request(`${ORIGIN_DEV}/webhook-status`, {
+      method: "POST",
+      body: JSON.stringify({ connectionId: "c1" }),
+    }), env);
+    expect(res.status).toBe(403);
+
+    const missing = makeEnv({ API: { fetch: vi.fn().mockResolvedValue(new Response("{}", { status: 404 })) } });
+    clearConnectionCache();
+    res = await handleFetch(new Request(`${ORIGIN_DEV}/webhook-status`, {
+      method: "POST",
+      headers: { "x-flenq-internal-token": "dev-flenq-internal-token" },
+      body: JSON.stringify({ connectionId: "cX" }),
+    }), missing);
+    expect(res.status).toBe(404);
+  });
+
   it("404s unknown routes", async () => {
     const res = await handleFetch(new Request(`${ORIGIN_DEV}/nope`, { method: "GET" }), makeEnv());
     expect(res.status).toBe(404);

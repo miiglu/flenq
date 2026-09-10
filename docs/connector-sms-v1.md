@@ -17,7 +17,7 @@
 
 ## 3. Design notes (to flesh out)
 
-- Ingress: provider webhook → `https://sms.flenq.app/webhooks/<connectionId>` (verify the
+- Ingress: provider webhook → `https://sms.flenq.com/webhooks/<connectionId>` (verify the
   provider signature / token / Twilio `X-Twilio-Signature` HMAC) →
   `event_id = sms:<message_sid>`, `session_id = sms:<from number>`, text + MMS media
   (urls → download → R2).

@@ -39,6 +39,12 @@ export const InstallWebhookRequest = z.object({
 });
 export type InstallWebhookRequest = z.infer<typeof InstallWebhookRequest>;
 
+/** `/webhook-status` helper body — probe the provider's webhook registration. */
+export const WebhookStatusRequest = z.object({
+  connectionId: z.string(),
+});
+export type WebhookStatusRequest = z.infer<typeof WebhookStatusRequest>;
+
 /**
  * What the TG_OUT queue carries. `attempt` lets the consumer (and ops) observe
  * how many redeliveries a send has survived before it exhausts `max_retries`

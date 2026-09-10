@@ -332,6 +332,23 @@ export function installTelegramWebhook(id: string) {
   return apiFetch<{ ok: boolean }>(`/telegram/${encodeURIComponent(id)}/install-webhook`, { method: "POST" });
 }
 
+export interface TelegramWebhookStatus {
+  ok: boolean;
+  info?: {
+    url: string;
+    has_custom_certificate: boolean;
+    pending_update_count?: number;
+    last_error_message?: string;
+    last_error_date?: number;
+    last_successful_date?: number;
+  };
+  error?: string;
+}
+
+export function getTelegramWebhookStatus(id: string) {
+  return apiFetch<TelegramWebhookStatus>(`/telegram/${encodeURIComponent(id)}/webhook-status`);
+}
+
 export function testTelegramIntegration(id: string, chat: { sessionId: string }, text?: string) {
   return apiFetch<{ ok: boolean }>(`/telegram/${encodeURIComponent(id)}/test`, {
     method: "POST",

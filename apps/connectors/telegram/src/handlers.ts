@@ -15,7 +15,7 @@ import {
 } from "@flenq/connectors";
 import type { Env } from "./env";
 import { queueNamesFor } from "./env";
-import { InstallWebhookRequest, TestRequest, WebhookEnqueue, type SendEnvelope } from "./schemas";
+import { InstallWebhookRequest, TestRequest, WebhookEnqueue, WebhookStatusRequest, type SendEnvelope } from "./schemas";
 import { resolveConnection } from "./connection";
 import { handleTelegramIn } from "./inbound";
 import { handleTelegramOut } from "./outbound";
@@ -147,6 +147,28 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       return json({ ok: true, url, webhookInfo: info });
     } catch (err) {
       log.error("webhook.install.failed", "setWebhook failed", {
+        connectionId: parsed.data.connectionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
+    }
+  }
+
+  // Operator helper: reports the provider's current webhook registration for a
+  // connection (getWebhookInfo) so the UI can badge "installed" accurately.
+  if (request.method === "POST" && url.pathname === "/webhook-status") {
+    if (!authorizeInternal(request, env)) return json({ error: "Forbidden" }, 403);
+    const body = await request.json().catch(() => null);
+    const parsed = WebhookStatusRequest.safeParse(body);
+    if (!parsed.success) return json({ error: "connectionId required" }, 400);
+    const conn = await resolveConnection(env, parsed.data.connectionId);
+    if (!conn?.botToken) return json({ error: "connection not provisioned (no bot token)" }, 404);
+    const client = new TelegramClient({ token: conn.botToken, apiBase: env.TELEGRAM_API_BASE });
+    try {
+      const info = await client.getWebhookInfo();
+      return json({ ok: true, info });
+    } catch (err) {
+      log.error("webhook.status.failed", "getWebhookInfo failed", {
         connectionId: parsed.data.connectionId,
         error: err instanceof Error ? err.message : String(err),
       });

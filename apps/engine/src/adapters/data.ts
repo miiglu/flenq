@@ -17,8 +17,6 @@ import type { D1Database, Fetcher } from "@cloudflare/workers-types";
 import { createLogger } from "@flenq/shared";
 import type { DataAdapter } from "@flenq/engine";
 import type { DataStoreBinding } from "../env";
-import postgres from "postgres";
-import mysql from "mysql2/promise";
 
 /** Minimal shape we use from a mysql2 promise connection. */
 type MySqlConn = {
@@ -486,6 +484,9 @@ async function byodStore(
   const t = targetOf(secret);
   const { text, params } = buildSql(t.dialect, p);
   if (t.dialect === "postgres") {
+    // Code-split the SQL driver: evaluated only on first BYOD postgres use,
+    // never at Worker startup.
+    const { default: postgres } = await import("postgres");
     const sql = postgres(pgConnString(t), { max: 1, idle_timeout: 1, connect_timeout: 5 });
     try {
       const rows = (await sql.unsafe(text, params as never[])) as Array<{ id?: unknown }>;
@@ -495,6 +496,7 @@ async function byodStore(
       await sql.end();
     }
   }
+  const { default: mysql } = await import("mysql2/promise");
   const conn = await mysql.createConnection({
     host: t.host,
     port: t.port,
@@ -525,6 +527,7 @@ async function byodQuery(
   const t = targetOf(secret);
   const { text, params } = buildSql(t.dialect, { ...p, operation: "select" });
   if (t.dialect === "postgres") {
+    const { default: postgres } = await import("postgres");
     const sql = postgres(pgConnString(t), { max: 1, idle_timeout: 1, connect_timeout: 5 });
     try {
       const rows = (await sql.unsafe(text, params as never[])) as unknown[];
@@ -533,6 +536,7 @@ async function byodQuery(
       await sql.end();
     }
   }
+  const { default: mysql } = await import("mysql2/promise");
   const conn = await mysql.createConnection({
     host: t.host,
     port: t.port,

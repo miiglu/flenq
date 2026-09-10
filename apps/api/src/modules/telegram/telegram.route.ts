@@ -123,6 +123,30 @@ telegramRoute.openapi(installRoute, async (c) => {
   return c.json(row as never, 200);
 });
 
+const webhookStatusRoute = createRoute({
+  method: "get",
+  path: "/{id}/webhook-status",
+  tags: ["telegram"],
+  summary: "Get the provider's current webhook registration for an integration",
+  request: { params: z.object({ id: z.string() }) },
+  responses: {
+    200: { description: "Status", content: { "application/json": { schema: ackSchema } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+telegramRoute.openapi(webhookStatusRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "connections:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const { id } = c.req.valid("param");
+  const db = createApiDb(c.env.DB);
+  const row = await service.webhookStatusService(db, c.env as Env, user, id);
+  return c.json(row as never, 200);
+});
+
 const testRoute = createRoute({
   method: "post",
   path: "/{id}/test",

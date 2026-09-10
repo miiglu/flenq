@@ -97,7 +97,10 @@ export class TelegramClient {
   constructor(options: TelegramClientOptions) {
     this.apiBase = (options.apiBase ?? "https://api.telegram.org").replace(/\/$/, "");
     this.token = options.token;
-    this.fetchFn = options.fetchFn ?? fetch;
+    // Late-bound so calls are a bare `fetch(...)` — workerd's platform `fetch`
+    // throws `Illegal invocation` when invoked as a method (wrong `this`). Tests
+    // inject a fake fetchFn; real runtime gets the global.
+    this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
     this.timeoutMs = options.timeoutMs ?? 0;
   }
 
@@ -117,7 +120,8 @@ export class TelegramClient {
       init.headers = { "content-type": "application/json" };
       init.body = JSON.stringify(params);
     }
-    const res = await this.fetchFn(url, init);
+    const { fetchFn } = this;
+    const res = await fetchFn(url, init);
     const text = await res.text();
     let json: unknown;
     try {

@@ -44,7 +44,7 @@ function env(overrides: Partial<Env> = {}): Env {
     FLENQ_ENV: "test",
     SECRETS_KEY: "master-key",
     TELEGRAM_API_BASE: "https://api.example.org",
-    WEBHOOK_ORIGIN: "https://telegram.flenq.app",
+    WEBHOOK_ORIGIN: "https://telegram.flenq.com",
     ...overrides,
   } as Env;
 }
@@ -143,7 +143,7 @@ describe("createTelegramService", () => {
     // no TELEGRAM_CONNECTOR binding → install skipped
     expect(view.status).toBe("configured");
     expect(view.bot.username).toBe("my_bot");
-    expect(view.webhookUrl).toBe("https://telegram.flenq.app/webhooks/tg1");
+    expect(view.webhookUrl).toBe("https://telegram.flenq.com/webhooks/tg1");
   });
 
   it("links to a flow when agentId is provided", async () => {
@@ -225,6 +225,16 @@ describe("installWebhookService / testTelegramService", () => {
     expect(url).toBe("https://connector-telegram/test");
     const body = JSON.parse((init as RequestInit).body as string);
     expect(body).toMatchObject({ connectionId: "tg1", chat: { sessionId: "tg:42" }, text: "hi" });
+  });
+
+  it("proxies webhook-status through the connector binding", async () => {
+    repo.getTelegramConnection.mockResolvedValue(conn());
+    const connectorFetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, info: { url: "u", pending_update_count: 2 } }), { status: 200 }));
+    const view = (await service.webhookStatusService(db, env({ TELEGRAM_CONNECTOR: { fetch: connectorFetch } as never }), user, "tg1")) as Record<string, unknown>;
+    const [url, init] = connectorFetch.mock.calls[0];
+    expect(url).toBe("https://connector-telegram/webhook-status");
+    expect((init as RequestInit).method).toBe("POST");
+    expect(view).toMatchObject({ ok: true, info: { url: "u", pending_update_count: 2 } });
   });
 
   it("surfaces connector errors as HttpError", async () => {

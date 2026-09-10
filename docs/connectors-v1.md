@@ -94,7 +94,7 @@ Shared shape, implemented per channel in `packages/connectors`:
 1. **Webhook route** — `POST /webhooks/:connectionId` (path-keyed per user connection;
    channel name conveyed by the channel's own Worker, so no cross-channel routing).
    Custom domain recommended (Telegram **requires** one — `*.workers.dev` certs are not
-   accepted; use a stable custom host like `telegram.flenq.app`).
+   accepted; use a stable custom host like `telegram.flenq.com`).
 2. **Secret verification** — provider-specific header, compared constant-time
    (Telegram: `X-Telegram-Bot-Api-Secret-Token`; WhatsApp: `X-Hub-Signature-256`;
    Gmail: push notification ack/claim). Reject non-matching or malformed fast (401/400).

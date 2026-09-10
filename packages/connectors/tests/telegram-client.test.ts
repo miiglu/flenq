@@ -48,13 +48,13 @@ describe("TelegramClient request plumbing", () => {
 
   it("setWebhook sends url + secret_token and returns the boolean", async () => {
     const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: true }));
-    const ok = await client.setWebhook("https://telegram.flenq.app/webhooks/c1", {
+    const ok = await client.setWebhook("https://telegram.flenq.com/webhooks/c1", {
       secretToken: "sec_123",
       maxConnections: 10,
     });
     expect(ok).toBe(true);
     const body = JSON.parse(calls[0]?.init?.body as string);
-    expect(body).toMatchObject({ url: "https://telegram.flenq.app/webhooks/c1", secret_token: "sec_123", max_connections: 10 });
+    expect(body).toMatchObject({ url: "https://telegram.flenq.com/webhooks/c1", secret_token: "sec_123", max_connections: 10 });
   });
 
   it("getFile returns the download path", async () => {
@@ -138,6 +138,23 @@ describe("TelegramClient media upload", () => {
     const fd = calls[0]?.init?.body as FormData;
     expect(fd.get("document")).toBeInstanceOf(Blob);
     expect((fd.get("document") as Blob).size).toBe(9);
+  });
+
+  it("never invokes the fetch function as a method (workerd `Illegal invocation` guard)", async () => {
+    // Cloudflare workerd implements platform `fetch` (and service-binding
+    // `.fetch`) as methods that throw `Illegal invocation` when called with a
+    // non-undefined `this` — e.g. `this.fetchFn(...)` inside a class. The client
+    // must always call the fetcher detached so the receiver stays undefined.
+    let receiverThis: unknown = "unset";
+    const client = new TelegramClient({
+      token: "123:ABC",
+      fetchFn: function (url, init) {
+        receiverThis = this;
+        return jsonResponse({ ok: true, result: { message_id: 1, date: 1, chat: { id: 1, type: "private" }, text: "ok" } });
+      },
+    });
+    await client.sendMessage(1, "hi");
+    expect(receiverThis).toBeUndefined();
   });
 });
 

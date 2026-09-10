@@ -32,6 +32,7 @@ import {
 } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import { NodeMenuContext } from "../nodeMenu";
+import { TelegramBrand } from "../../TelegramBrand";
 
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
@@ -53,6 +54,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   memory: Book,
   media: Document,
   web_search: Search,
+  telegram_input: TelegramBrand,
+  telegram_output: TelegramBrand,
 };
 
 const groupColor: Record<string, string> = {
@@ -74,6 +77,8 @@ const groupColor: Record<string, string> = {
   memory: "#0ea5e9",
   media: "#6366f1",
   web_search: "#14b8a6",
+  telegram_input: "#229ED9",
+  telegram_output: "#229ED9",
   custom: "#8b5cf6",
 };
 

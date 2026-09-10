@@ -23,7 +23,7 @@ Business Manager (BYO):
 
 Meta sends updates to an HTTPS endpoint we own; the number's webhook must be set by the
 user in their Meta dashboard (point it at
-`https://whatsapp.flenq.app/webhooks/<connectionId>`). Outbound: `POST /<phoneNumberId>/messages`
+`https://whatsapp.flenq.com/webhooks/<connectionId>`). Outbound: `POST /<phoneNumberId>/messages`
 (JSON) → `https://graph.facebook.com/v<api>/<phoneNumberId>/messages`.
 
 ## 3. Design notes (to flesh out)
