@@ -76,6 +76,34 @@ importers:
         specifier: ^4.0.0
         version: 4.127.0(@cloudflare/workers-types@5.20260827.1)
 
+  apps/connectors/telegram:
+    dependencies:
+      '@flenq/connectors':
+        specifier: workspace:*
+        version: link:../../../packages/connectors
+      '@flenq/shared':
+        specifier: workspace:*
+        version: link:../../../packages/shared
+      zod:
+        specifier: 3.25.60
+        version: 3.25.60
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20260827.1
+        version: 5.20260827.1
+      '@vitest/coverage-v8':
+        specifier: ^4.1.11
+        version: 4.1.11(vitest@4.1.11)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@opentelemetry/api@1.9.0)(@types/node@26.4.0)(@vitest/coverage-v8@4.1.11)(vite@8.2.2(@types/node@26.4.0)(esbuild@0.28.1)(jiti@2.7.0)(sass@1.103.1)(tsx@4.23.12)(yaml@2.9.0))
+      wrangler:
+        specifier: ^4.0.0
+        version: 4.127.0(@cloudflare/workers-types@5.20260827.1)
+
   apps/engine:
     dependencies:
       '@browserbasehq/stagehand':
@@ -233,6 +261,28 @@ importers:
       wrangler:
         specifier: ^4
         version: 4.127.0(@cloudflare/workers-types@5.20260827.1)
+
+  packages/connectors:
+    dependencies:
+      '@flenq/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.60
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20260827.1
+        version: 5.20260827.1
+      '@vitest/coverage-v8':
+        specifier: ^4.1.11
+        version: 4.1.11(vitest@4.1.11)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@opentelemetry/api@1.9.0)(@types/node@26.4.0)(@vitest/coverage-v8@4.1.11)(vite@8.2.2(@types/node@26.4.0)(esbuild@0.28.1)(jiti@2.7.0)(sass@1.103.1)(tsx@4.23.12)(yaml@2.9.0))
 
   packages/engine:
     dependencies:

@@ -103,6 +103,49 @@ describe("chatOutputExecutor", () => {
     expect(arg.media![0]).toMatchObject({ url: "/media/media/a.png" });
   });
 
+  it("passes the chat_output connectionId to the adapter (channel egress)", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    await chatOutputExecutor(adapter)(input({
+      nodeType: "chat_output",
+      config: { text: "hello", channel: "telegram", connectionId: "conn_01" },
+      input: { message: { session_id: "tg:42" } },
+    }));
+    const arg = sent.mock.calls[0]![0];
+    expect(arg.channel).toBe("telegram");
+    expect(arg.connectionId).toBe("conn_01");
+    expect(arg.sessionId).toBe("tg:42");
+  });
+
+  it("telegram_output pins the channel to telegram regardless of config", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    // config deliberately tries to set a different channel — the pinned block wins.
+    const out = await chatOutputExecutor(adapter, { channel: "telegram" })(input({
+      nodeType: "telegram_output",
+      config: { text: "hi", channel: "web_chat", connectionId: "conn_01" },
+      input: { message: { session_id: "tg:42" } },
+    }));
+    const arg = sent.mock.calls[0]![0];
+    expect(arg.channel).toBe("telegram");
+    expect(arg.connectionId).toBe("conn_01");
+    expect(arg.sessionId).toBe("tg:42");
+    expect(out.channel).toBe("telegram");
+  });
+
+  it("telegram_output resolves connectionId from run globals when not on the node", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    await chatOutputExecutor(adapter, { channel: "telegram" })(input({
+      nodeType: "telegram_output",
+      config: { text: "hi" },
+      globals: { connectionId: "glob_conn", sessionId: "tg:7", instanceId: "flow-x" },
+    }));
+    const arg = sent.mock.calls[0]![0];
+    expect(arg.connectionId).toBe("glob_conn");
+    expect(arg.sessionId).toBe("tg:7");
+  });
+
   it("flags a cancelled turn's reply as stoppedByUser (spec §8)", async () => {
     const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
     const adapter: ChatAdapter = { send: sent };

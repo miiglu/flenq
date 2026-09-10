@@ -23,6 +23,15 @@ export async function getSecretByNameOrId(db: ApiDb, ownerId: string, nameOrId: 
   return byName[0] ?? null;
 }
 
+export async function getSecretForConnection(db: ApiDb, ownerId: string, connectionId: string, name: string) {
+  const rows = await db
+    .select()
+    .from(secrets)
+    .where(and(eq(secrets.ownerId, ownerId), eq(secrets.connectionId, connectionId), eq(secrets.name, name)))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
 export async function deleteSecret(db: ApiDb, ownerId: string, id: string) {
   await db.delete(secrets).where(and(eq(secrets.ownerId, ownerId), eq(secrets.id, id)));
 }

@@ -17,21 +17,24 @@
   ],
 
   "services": [
-    { "binding": "ENGINE", "service": "flenq-engine" }
+    { "binding": "ENGINE", "service": "flenq-engine" },
+    { "binding": "TELEGRAM_CONNECTOR", "service": "flenq-connector-telegram" }
   ],
 
   "vars": {
     "FLENQ_ENV": "development",
     // Internal bridge auth (must match flenq-engine INTERNAL_TOKEN).
     "INTERNAL_TOKEN": "dev-flenq-internal-token",
-    "SECRETS_KEY": "dev-secrets-key-32-chars-minimum!"
+    "SECRETS_KEY": "dev-secrets-key-32-chars-minimum!",
+    // Telegram connector public origin (webhook URL display in the UI).
+    "WEBHOOK_ORIGIN": "https://telegram.flenq.app"
   },
 
   "env": {
     "staging": {
       "name": "flenq-api-staging",
       "preview_urls": false,
-      "vars": { "FLENQ_ENV": "staging" },
+      "vars": { "FLENQ_ENV": "staging", "WEBHOOK_ORIGIN": "https://telegram-staging.flenq.app" },
       "kv_namespaces": [
         { "binding": "SESSION_STATE", "id": "7edce897944b4655815e27b29bda7f70" }
       ],
@@ -39,7 +42,8 @@
         { "binding": "DB", "database_name": "flenq-api-staging", "database_id": "93ffb231-1bde-4cac-a3fc-c7c3e0918831" }
       ],
       "services": [
-        { "binding": "ENGINE", "service": "flenq-engine-staging" }
+        { "binding": "ENGINE", "service": "flenq-engine-staging" },
+        { "binding": "TELEGRAM_CONNECTOR", "service": "flenq-connector-telegram-staging" }
       ]
     },
     "production": {
@@ -54,7 +58,8 @@
         { "binding": "DB", "database_name": "flenq-api", "database_id": "819c411e-832e-4775-94fb-9d29549affe5" }
       ],
       "services": [
-        { "binding": "ENGINE", "service": "flenq-engine" }
+        { "binding": "ENGINE", "service": "flenq-engine" },
+        { "binding": "TELEGRAM_CONNECTOR", "service": "flenq-connector-telegram" }
       ]
     }
   }

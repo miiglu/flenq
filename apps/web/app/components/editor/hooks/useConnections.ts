@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { listConnections } from "~/lib/api";
-import { CONNECTIONS, type ResolvedOptions } from "../property-renderers/options";
+import { CONNECTIONS, type ResolvedOptions } from "@flenq/shared";
 
 /**
  * Live connection options for the store/web_search `connection` dropdown.

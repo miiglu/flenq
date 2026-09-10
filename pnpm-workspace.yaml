@@ -1,5 +1,6 @@
 packages:
   - "apps/*"
+  - "apps/connectors/*"
   - "packages/*"
 
 # Pre-approve build scripts for packages that need them: `workerd` downloads

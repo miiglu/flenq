@@ -6,6 +6,7 @@ import { resolveConnectionSecret } from "../connections/connections.repo";
 import { resolveUserFlow } from "../userflows/userflows.repo";
 import { resolveScript } from "../scripts/scripts.repo";
 import { resolveSecretValue } from "../secrets/secrets.service";
+import { resolveTelegramConnectionService } from "../telegram/telegram.service";
 import { createAgent, getAgent, updateAgent } from "../agents/agent.repo";
 import { getUser } from "../users/user.repo";
 import { validateFlowRefs } from "../agents/flow.validator";
@@ -106,6 +107,25 @@ internalRoute.get("/secrets/:key", async (c) => {
     return c.json({ error: "Not found" } as never, 404);
   }
   return c.json({ value } as never);
+});
+
+internalRoute.post("/connectors/telegram/resolve", async (c) => {
+  const token = c.req.header("x-flenq-internal-token");
+  const expected = c.env.INTERNAL_TOKEN;
+  if (!expected || token !== expected) {
+    log.warn("internal.telegram.token.invalid", "x-flenq-internal-token missing or mismatched on telegram resolve");
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { connectionId?: unknown };
+  const connectionId = body.connectionId;
+  if (typeof connectionId !== "string" || !connectionId) return c.json({ error: "connectionId required" } as never, 400);
+  const resolved = await resolveTelegramConnectionService(createApiDb(c.env.DB), c.env as Env, connectionId);
+  if (!resolved) {
+    log.info("internal.telegram.miss", "no telegram connection for id", { connectionId });
+    return c.json({ error: "Not found" } as never, 404);
+  }
+  log.debug("internal.telegram.ok", undefined, { connectionId });
+  return c.json(resolved as never);
 });
 
 /**

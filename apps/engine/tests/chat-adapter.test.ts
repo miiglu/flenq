@@ -42,12 +42,69 @@ describe("chatAdapter", () => {
     expect(res.messageId).toBeTruthy();
   });
 
-  it("deferred channels (whatsapp/telegram/email) never throw — log + return id", async () => {
+  it("deferred channels (whatsapp/email/slack) never throw — log + return id", async () => {
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
     const adapter = chatAdapter({});
     const res = await adapter.send({ channel: "whatsapp", sessionId: "s", text: "hello" });
     expect(res.messageId).toBeTruthy();
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
+  });
+
+  it("telegram posts a TelegramSendRequest to the connector /send over the binding", async () => {
+    const calls: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+    const fetcher = {
+      fetch: async (url: string, init?: { headers?: Record<string, string>; body?: string }) => {
+        calls.push({ url, headers: init?.headers as Record<string, string>, body: JSON.parse(init?.body ?? "{}") });
+        return new Response(JSON.stringify({ ok: true }), { status: 202 });
+      },
+    } as unknown as Parameters<typeof chatAdapter>[0]["TELEGRAM_CONNECTOR"];
+    const adapter = chatAdapter({ TELEGRAM_CONNECTOR: fetcher, INTERNAL_TOKEN: "tok" });
+    const res = await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "hi",
+      media: [{ url: "/media/media/s/p.png", key: "media/s/p.png", contentType: "image/png", kind: "image" }],
+    });
+    expect(res.delivered).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://connector-telegram/send");
+    expect(calls[0]!.headers["x-flenq-internal-token"]).toBe("tok");
+    expect(calls[0]!.body).toMatchObject({
+      chat: { connectionId: "conn_01", sessionId: "tg:42" },
+      message: {
+        text: "hi",
+        media: [{ url: "/media/media/s/p.png", key: "media/s/p.png", contentType: "image/png", kind: "image" }],
+      },
+    });
+  });
+
+  it("telegram non-2xx connector response degrades to delivered:false (never throws)", async () => {
+    const fetcher = {
+      fetch: async () => new Response(JSON.stringify({ error: "nope" }), { status: 400 }),
+    } as unknown as Parameters<typeof chatAdapter>[0]["TELEGRAM_CONNECTOR"];
+    const adapter = chatAdapter({ TELEGRAM_CONNECTOR: fetcher, INTERNAL_TOKEN: "tok" });
+    const res = await adapter.send({ channel: "telegram", connectionId: "c", sessionId: "tg:1", text: "x" });
+    expect(res.messageId).toBeTruthy();
+    expect(res.delivered).toBe(false);
+    expect(res.noop).toContain("rejected");
+  });
+
+  it("telegram no-ops when the binding/connectionId/sessionId are missing", async () => {
+    const boom = {
+      fetch: async () => {
+        throw new Error("must not fetch");
+      },
+    } as unknown as Parameters<typeof chatAdapter>[0]["TELEGRAM_CONNECTOR"];
+
+    const noBinding = await chatAdapter({}).send({ channel: "telegram", connectionId: "c", sessionId: "tg:1", text: "x" });
+    expect(noBinding.noop).toContain("TELEGRAM_CONNECTOR");
+
+    const noConn = await chatAdapter({ TELEGRAM_CONNECTOR: boom }).send({ channel: "telegram", sessionId: "tg:1", text: "x" });
+    expect(noConn.noop).toContain("connectionId");
+
+    const noSession = await chatAdapter({ TELEGRAM_CONNECTOR: boom }).send({ channel: "telegram", connectionId: "c", text: "x" });
+    expect(noSession.noop).toContain("sessionId");
   });
 });

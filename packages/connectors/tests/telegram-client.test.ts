@@ -1,0 +1,152 @@
+import { describe, expect, it, vi } from "vitest";
+import { TelegramClient, TelegramHttpError, telegramErrorFrom } from "../src/telegram/client";
+
+type Call = { url: string; init?: RequestInit };
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function fakeClient(handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
+  const calls: Call[] = [];
+  const client = new TelegramClient({
+    token: "123:ABC",
+    apiBase: "https://api.telegram.org",
+    fetchFn: async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push({ url, init });
+      return handler(url, init);
+    },
+  });
+  return { client, calls };
+}
+
+const botUser = { id: 1, is_bot: true, first_name: "MyFlowBot", username: "myflowbot" };
+const resultMessage = { message_id: 5, date: 1441645532, chat: { id: 42, type: "private" }, text: "ok" };
+
+describe("TelegramClient request plumbing", () => {
+  it("GET-method-less POST to /bot<token>/getMe parses the bot User", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: botUser }));
+    const me = await client.getMe();
+    expect(me.username).toBe("myflowbot");
+    expect(me.is_bot).toBe(true);
+    expect(calls[0]?.url).toBe("https://api.telegram.org/bot123:ABC/getMe");
+    expect(calls[0]?.init?.method).toBe("POST");
+  });
+
+  it("sendMessage posts chat_id/text/parse_mode as JSON", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: resultMessage }));
+    const sent = await client.sendMessage(42, "hi", { parseMode: "HTML" });
+    expect(sent.message_id).toBe(5);
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toEqual({ chat_id: 42, text: "hi", parse_mode: "HTML" });
+    expect(calls[0]?.url).toBe("https://api.telegram.org/bot123:ABC/sendMessage");
+  });
+
+  it("setWebhook sends url + secret_token and returns the boolean", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: true }));
+    const ok = await client.setWebhook("https://telegram.flenq.app/webhooks/c1", {
+      secretToken: "sec_123",
+      maxConnections: 10,
+    });
+    expect(ok).toBe(true);
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toMatchObject({ url: "https://telegram.flenq.app/webhooks/c1", secret_token: "sec_123", max_connections: 10 });
+  });
+
+  it("getFile returns the download path", async () => {
+    const { client, calls } = fakeClient(() =>
+      jsonResponse({ ok: true, result: { file_id: "f", file_unique_id: "fu", file_path: "docs/file.pdf" } }),
+    );
+    const file = await client.getFile("f");
+    expect(file.file_path).toBe("docs/file.pdf");
+    expect(JSON.parse(calls[0]?.init?.body as string)).toEqual({ file_id: "f" });
+  });
+
+  it("downloadFile hits the file endpoint and returns bytes + content type", async () => {
+    const { client, calls } = fakeClient((url) => {
+      expect(url).toBe("https://api.telegram.org/file/bot123:ABC/docs/file.pdf");
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "application/pdf" } });
+    });
+    const { data, contentType } = await client.downloadFile("docs/file.pdf");
+    expect(new Uint8Array(data)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(contentType).toBe("application/pdf");
+  });
+});
+
+describe("TelegramClient errors", () => {
+  it("turns a 429 with retry_after into a rate-limited error", async () => {
+    const { client } = fakeClient(() =>
+      jsonResponse({ ok: false, error_code: 429, description: "Too Many Requests: retry after 3", parameters: { retry_after: 3 } }),
+    );
+    await expect(client.getMe()).rejects.toBeInstanceOf(TelegramHttpError);
+    try {
+      await client.getMe();
+    } catch (err) {
+      const e = err as TelegramHttpError;
+      expect(e.isRateLimited).toBe(true);
+      expect(e.retryAfterSeconds).toBe(3);
+      expect(e.errorCode).toBe(429);
+    }
+  });
+
+  it("preserves migrate_to_chat_id from parameters", () => {
+    const err = telegramErrorFrom({ ok: false, error_code: 400, description: "chat migrated", parameters: { migrate_to_chat_id: 99999 } });
+    expect(err.migrateToChatId).toBe(99999);
+    expect(err.isRateLimited).toBe(false);
+  });
+
+  it("throws on a plain 400 with description", async () => {
+    const { client } = fakeClient(() => jsonResponse({ ok: false, error_code: 400, description: "Bad Request: chat not found" }));
+    await expect(client.getMe()).rejects.toThrow(/chat not found/);
+  });
+});
+
+describe("TelegramClient media upload", () => {
+  it("sendPhoto with a file_id sends JSON", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: resultMessage }));
+    await client.sendPhoto(42, "photo-file-id", { caption: "nice" });
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toMatchObject({ chat_id: 42, photo: "photo-file-id", caption: "nice" });
+    expect(calls[0]?.url).toContain("/sendPhoto");
+  });
+
+  it("sendPhoto with a byte upload sends multipart FormData", async () => {
+    const { client, calls } = fakeClient((url, init) => {
+      if (url.includes("sendPhoto")) return jsonResponse({ ok: true, result: resultMessage });
+      return jsonResponse({ ok: false, description: "unexpected call" });
+    });
+    await client.sendPhoto(42, { data: new Uint8Array([137, 80, 78, 71]), filename: "pic.png", contentType: "image/png" });
+    const form = calls[0]?.init?.body;
+    expect(form).toBeInstanceOf(FormData);
+    const fd = form as FormData;
+    expect(fd.get("chat_id")).toBe("42");
+    const photo = fd.get("photo");
+    expect(photo).toBeInstanceOf(Blob);
+    expect((photo as Blob).size).toBe(4);
+  });
+
+  it("sendDocument uploads under the document part", async () => {
+    const { client, calls } = fakeClient((url, init) => {
+      if (url.includes("sendDocument")) return jsonResponse({ ok: true, result: resultMessage });
+      return jsonResponse({ ok: false, description: "unexpected call" });
+    });
+    await client.sendDocument(42, { data: "pdf-bytes", filename: "r.pdf", contentType: "application/pdf" });
+    const fd = calls[0]?.init?.body as FormData;
+    expect(fd.get("document")).toBeInstanceOf(Blob);
+    expect((fd.get("document") as Blob).size).toBe(9);
+  });
+});
+
+describe("TelegramClient update parse", () => {
+  it("parses a raw webhook body via parseUpdate", () => {
+    const client = new TelegramClient({ token: "t", fetchFn: vi.fn() });
+    const parsed = client.parseUpdate(JSON.stringify({ update_id: 1, message: { message_id: 1, date: 1, chat: { id: 1, type: "private" }, text: "hi" } }));
+    expect(parsed?.update_id).toBe(1);
+    expect(client.parseUpdate("not json")).toBeNull();
+    expect(client.parseUpdate("{}")).toBeNull();
+  });
+});

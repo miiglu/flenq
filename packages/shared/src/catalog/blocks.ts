@@ -470,6 +470,45 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     ],
     executor: "chat_output",
   },
+
+  // ── Telegram (standalone) — pinned-channel aliases of chat_input/chat_output.
+  // Same executors, same runtime; these exist for discoverability so a bot flow
+  // can be built from Telegram On/Out without touching the channel picker. The
+  // bot connection itself is wired at Settings → Integrations (flow-level).
+  telegram_input: {
+    type: "telegram_input",
+    displayName: "Telegram On",
+    description: "Receives a message a user sent to your linked Telegram bot (first block of a bot flow).",
+    group: CATALOG_GROUP.Chat,
+    inputs: [],
+    outputs: ["main"],
+    properties: [
+      {
+        type: "notice",
+        name: "notice",
+        displayName: "Telegram On",
+        noticeText: "Receives messages sent to your Telegram bot. Connect the bot in Settings → Integrations and it routes here — no per-node setup.",
+      },
+    ],
+    executor: "chat_input",
+  },
+  telegram_output: {
+    type: "telegram_output",
+    displayName: "Telegram Out",
+    description: "Sends the turn's reply to the user over your linked Telegram bot.",
+    group: CATALOG_GROUP.Chat,
+    inputs: ["main"],
+    outputs: [],
+    properties: [
+      {
+        type: "notice",
+        name: "notice",
+        displayName: "Telegram Out",
+        noticeText: "Delivers the reply to Telegram. Connection comes from the bot wiring (Settings → Integrations); no per-node setup needed.",
+      },
+    ],
+    executor: "chat_output",
+  },
 };
 
 /** Per-node retry — inspector-configurable, defaults per block (0 for pure logic, 1 for I/O). */

@@ -1,0 +1,199 @@
+// Telegram connector Worker (docs/connector-telegram-v1.md, P2) — a SEPARATE
+// Worker per channel. Owns its TG_IN/TG_OUT queue pair (webhook fan-in + egress
+// fan-out), its own rate limiting, and resolves connection secrets over the API
+// service binding. Produces normalized InboundEvents onto the engine's
+// CHAT_QUEUE (`flenq-inbound-*`) so the engine consumer resumes the agent.
+//
+// PREREQUISITE: the engine must be deployed in the same account first — the
+// `flenq-inbound-chat` queue exists there. Unlike the engine, this Worker is
+// pure HTTP + queues: no `nodejs_compat` unless a dependency requires it.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flenq-connector-telegram",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-24",
+  "observability": {
+    "enabled": true
+  },
+  // Handler hit `flenq-connector-telegram-tg-in` / -out? No — the handler's
+  // `queue` export receives batches from BOTH consumers; it dispatches on the
+  // queue NAME (see src/handlers.ts `handleQueue`). Producers let the fetch
+  // routes enqueue: /webhooks/:connectionId → TG_IN, /send + /test → TG_OUT.
+  "queues": {
+    "producers": [
+      {
+        "queue": "flenq-connector-telegram-in",
+        "binding": "TG_IN"
+      },
+      {
+        "queue": "flenq-connector-telegram-out",
+        "binding": "TG_OUT"
+      },
+      // Engine inbound fan-out (owned by flenq-engine). The connector publishes
+      // normalized InboundEvents here; the engine consumer dedupes + resumes.
+      {
+        "queue": "flenq-inbound-chat",
+        "binding": "CHAT_QUEUE"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "flenq-connector-telegram-in",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "max_concurrency": 10
+      },
+      {
+        "queue": "flenq-connector-telegram-out",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 5,
+        "max_concurrency": 20
+      }
+    ]
+  },
+  // Connection + secret resolution bridge (secrets live in the api's D1).
+  // Present in every env; local dev expects `wrangler dev` on apps/api too.
+  "services": [
+    {
+      "binding": "API",
+      "service": "flenq-api"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ROOT_STORAGE",
+      "bucket_name": "flenq-engine-media-dev",
+      "preview_bucket_name": "flenq-engine-media-dev"
+    }
+  ],
+  "vars": {
+    "FLENQ_ENV": "development",
+    // Must match apps/api INTERNAL_TOKEN (dev token; staging/prod via secrets).
+    "INTERNAL_TOKEN": "dev-flenq-internal-token",
+    "TELEGRAM_API_BASE": "https://api.telegram.org",
+    "MEDIA_MAX_BYTES": "20971520",
+    "WEBHOOK_ORIGIN": "https://telegram.flenq.app"
+  },
+  "env": {
+    "staging": {
+      "name": "flenq-connector-telegram-staging",
+      "preview_urls": false,
+      "vars": {
+        "FLENQ_ENV": "staging",
+        "TELEGRAM_API_BASE": "https://api.telegram.org",
+        "MEDIA_MAX_BYTES": "20971520",
+        "WEBHOOK_ORIGIN": "https://telegram-staging.flenq.app"
+      },
+      "services": [
+        {
+          "binding": "API",
+          "service": "flenq-api-staging"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "ROOT_STORAGE",
+          "bucket_name": "flenq-engine-media-staging"
+        }
+      ],
+      "queues": {
+        "producers": [
+          {
+            "queue": "flenq-connector-telegram-in-staging",
+            "binding": "TG_IN"
+          },
+          {
+            "queue": "flenq-connector-telegram-out-staging",
+            "binding": "TG_OUT"
+          },
+          {
+            "queue": "flenq-inbound-chat-staging",
+            "binding": "CHAT_QUEUE"
+          }
+        ],
+        "consumers": [
+          {
+            "queue": "flenq-connector-telegram-in-staging",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 10
+          },
+          {
+            "queue": "flenq-connector-telegram-out-staging",
+            "max_batch_size": 10,
+            "max_batch_timeout": 1,
+            "max_retries": 5,
+            "max_concurrency": 20
+          }
+        ]
+      }
+    },
+    "production": {
+      "name": "flenq-connector-telegram",
+      "workers_dev": false,
+      "preview_urls": false,
+      // Custom HTTPS domain required by the Bot API (workers.dev cert is not
+      // accepted for webhooks). DNS via Cloudflare; the cert is issued
+      // automatically for a custom_domain route.
+      "routes": [
+        {
+          "pattern": "telegram.flenq.app",
+          "custom_domain": true
+        }
+      ],
+      "vars": {
+        "FLENQ_ENV": "production",
+        "TELEGRAM_API_BASE": "https://api.telegram.org",
+        "MEDIA_MAX_BYTES": "20971520",
+        "WEBHOOK_ORIGIN": "https://telegram.flenq.app"
+      },
+      "services": [
+        {
+          "binding": "API",
+          "service": "flenq-api"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "ROOT_STORAGE",
+          "bucket_name": "flenq-engine-media"
+        }
+      ],
+      "queues": {
+        "producers": [
+          {
+            "queue": "flenq-connector-telegram-in-prod",
+            "binding": "TG_IN"
+          },
+          {
+            "queue": "flenq-connector-telegram-out-prod",
+            "binding": "TG_OUT"
+          },
+          {
+            "queue": "flenq-inbound-chat-prod",
+            "binding": "CHAT_QUEUE"
+          }
+        ],
+        "consumers": [
+          {
+            "queue": "flenq-connector-telegram-in-prod",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "max_concurrency": 10
+          },
+          {
+            "queue": "flenq-connector-telegram-out-prod",
+            "max_batch_size": 10,
+            "max_batch_timeout": 1,
+            "max_retries": 5,
+            "max_concurrency": 20
+          }
+        ]
+      }
+    }
+  }
+}

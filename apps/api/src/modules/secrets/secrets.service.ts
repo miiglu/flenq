@@ -38,6 +38,25 @@ export async function resolveSecretValue(
   return row.value;
 }
 
+export async function resolveConnectionSecretValue(
+  db: ApiDb,
+  ownerId: string,
+  connectionId: string,
+  name: string,
+  masterKey?: string,
+): Promise<string | null> {
+  const row = await repo.getSecretForConnection(db, ownerId, connectionId, name);
+  if (!row) return null;
+  if (masterKey && isEncrypted(row.value)) {
+    try {
+      return await decryptSecret(row.value, ownerId, masterKey);
+    } catch {
+      return row.value;
+    }
+  }
+  return row.value;
+}
+
 export async function listSecretsService(db: ApiDb, user: AuthUser) {
   return repo.listSecrets(db, user.id);
 }

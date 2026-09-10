@@ -2,6 +2,42 @@ import { describe, it, expect } from "vitest";
 import { BLOCK_TYPES, getBlockType } from "../src/catalog/blocks";
 import { CATALOG_GROUP } from "../src/enums";
 
+describe("telegram_input catalog entry", () => {
+  it("declares a Channel block with no inputs and a main output", () => {
+    const def = getBlockType("telegram_input");
+    expect(def).toBeDefined();
+    expect(def!.group).toBe(CATALOG_GROUP.Chat);
+    expect(def!.inputs).toHaveLength(0);
+    expect(def!.outputs).toContain("main");
+    expect(def!.executor).toBe("chat_input");
+  });
+
+  it("has a jargon-free user-facing explainer in the inspector (notice)", () => {
+    const def = BLOCK_TYPES.telegram_input!;
+    const notice = def.properties.find((p) => p.type === "notice");
+    expect(notice?.noticeText).toBeDefined();
+    expect(notice?.noticeText).not.toContain("{{");
+  });
+});
+
+describe("telegram_output catalog entry", () => {
+  it("declares a Channel block with a main input and no outputs", () => {
+    const def = getBlockType("telegram_output");
+    expect(def).toBeDefined();
+    expect(def!.group).toBe(CATALOG_GROUP.Chat);
+    expect(def!.inputs).toContain("main");
+    expect(def!.outputs).toHaveLength(0);
+    expect(def!.executor).toBe("chat_output");
+  });
+
+  it("has a jargon-free user-facing explainer in the inspector (notice)", () => {
+    const def = BLOCK_TYPES.telegram_output!;
+    const notice = def.properties.find((p) => p.type === "notice");
+    expect(notice?.noticeText).toBeDefined();
+    expect(notice?.noticeText).not.toContain("{{");
+  });
+});
+
 describe("wait_for_inbound catalog entry", () => {
   it("declares the block in the Triggers group with a main output", () => {
     const def = getBlockType("wait_for_inbound");

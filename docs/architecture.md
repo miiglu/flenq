@@ -43,6 +43,10 @@ installed agent's Workflow instance via `sendEvent()`. Shared parsing/sending
 logic lives in `packages/connectors`; outbound sending is engine-side. The AI
 worker is a separate dedicated Worker.
 
+Implemented so far: **telegram** (ingress + egress, `apps/connectors/telegram` — see
+`docs/connector-telegram-v1.md`); the other channels (whatsapp/gmail/email/web-chat/sms)
+remain planned.
+
 ```
 Connector Worker ──publish──▶ Cloudflare Queue ──consumer──▶ sendEvent() ──▶ Workflow instance
    (webhook/SSE/WS)                 ▲                            (resumes waiting step)

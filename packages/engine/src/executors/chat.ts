@@ -11,6 +11,12 @@ export interface ChatAdapter {
     text: string;
     messageId?: string;
     media?: MediaAttachment[];
+    /**
+     * Serialized channel connection id that owns this reply (e.g. the telegram
+     * connection row for channel `telegram`). Set on the `chat_output` node or
+     * the run globals; required for non-web-chat egress.
+     */
+    connectionId?: string;
     /** True when the turn was stopped by the user (spec §8) — deliver the
      *  partial as an explicitly incomplete reply, never a complete answer. */
     stoppedByUser?: boolean;
@@ -53,10 +59,12 @@ export const chatInputExecutor: Executor = async (input: ExecutorInput): Promise
   });
 };
 
-export const chatOutputExecutor = (adapter: ChatAdapter | undefined): Executor => {
+export const chatOutputExecutor = (adapter: ChatAdapter | undefined, opts?: { channel?: string }): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
     return runExecutor(input, async (config, step) => {
-      const channel = field<string>(config, "channel", "web-chat");
+      // Pinned channel (e.g. standalone `telegram_output`) wins over config, so
+      // these blocks always egress on their fixed channel regardless of config.
+      const channel = opts?.channel ?? field<string>(config, "channel", "web-chat");
       const text = field<string>(config, "text", "");
       // Resolve the session that owns this reply. Prefer the node config, then
       // run globals (workflow sets globals.sessionId = instanceId), then the
@@ -74,6 +82,12 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined): Executor =
         (input.globals?.sessionId as string | undefined) ??
         (input.globals?.instanceId as string | undefined) ??
         ((typeof inboundSession === "string" && inboundSession) || undefined);
+      // Channel egress (telegram/whatsapp/email) is connection-addressed: the
+      // `chat_output` node names the connection that owns this reply, or the run
+      // globals carry it (set by the flow builder / deploy wiring).
+      const connectionId =
+        (field<string | undefined>(config, "connectionId", undefined) as string | undefined) ??
+        (input.globals?.connectionId as string | undefined);
       const media = resolveMedia(config) ?? mediaFromUpstream(input.outputs);
       // Send→Stop (spec §8): when the user cancelled this turn, deliver the
       // partial as a `stoppedByUser` reply instead of a complete answer — and if
@@ -86,7 +100,7 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined): Executor =
         throw new Error(`Chat adapter not configured — no chat transport for channel "${channel}"`);
       }
       const out = await step<{ messageId?: string; delivered?: boolean; noop?: string }>(`chat:${channel}`, () =>
-        adapter.send({ channel, sessionId, text, media, ...(stoppedByUser ? { stoppedByUser: true } : {}) }),
+        adapter.send({ channel, sessionId, text, media, ...(connectionId ? { connectionId } : {}), ...(stoppedByUser ? { stoppedByUser: true } : {}) }),
       );
       return { channel, ...out, media: media ?? [], ...(stoppedByUser ? { stoppedByUser: true } : {}) };
     });

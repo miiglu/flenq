@@ -33,6 +33,7 @@ import type { ConnectionRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
 import { AppHeader } from "~/components/AppHeader";
 import { SecretModal } from "~/components/SecretModal";
+import TelegramIntegrations from "~/components/TelegramIntegrations";
 import { useAppTheme } from "~/lib/theme";
 
 export function meta() {
@@ -234,6 +235,7 @@ export default function Settings() {
               <Tabs>
                 <TabList aria-label="Settings tabs">
                   <Tab>Connections</Tab>
+                  <Tab>Integrations</Tab>
                   <Tab>Vault</Tab>
                   <Tab>API Keys</Tab>
                   <Tab>Users</Tab>
@@ -297,6 +299,12 @@ export default function Settings() {
                           )}
                         </DataTable>
                       )}
+                    </Stack>
+                  </TabPanel>
+
+                  <TabPanel>
+                    <Stack gap={4}>
+                      <TelegramIntegrations />
                     </Stack>
                   </TabPanel>
 

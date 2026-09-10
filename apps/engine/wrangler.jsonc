@@ -105,6 +105,12 @@
     {
       "binding": "CODE_RUNNER",
       "service": "flenq-code-runner"
+    },
+    // Telegram connector egress (P3): the chatAdapter POSTs `chat_output` replies
+    // to `/send`. Name matches the connector Worker's deploy name per env.
+    {
+      "binding": "TELEGRAM_CONNECTOR",
+      "service": "flenq-connector-telegram"
     }
   ],
   "d1_databases": [
@@ -245,6 +251,10 @@
         {
           "binding": "CODE_RUNNER",
           "service": "flenq-code-runner"
+        },
+        {
+          "binding": "TELEGRAM_CONNECTOR",
+          "service": "flenq-connector-telegram-staging"
         }
       ],
       "d1_databases": [
@@ -368,6 +378,10 @@
         {
           "binding": "CODE_RUNNER",
           "service": "flenq-code-runner"
+        },
+        {
+          "binding": "TELEGRAM_CONNECTOR",
+          "service": "flenq-connector-telegram"
         }
       ],
       "d1_databases": [

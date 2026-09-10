@@ -16,6 +16,7 @@ import { recordsRoute } from "./modules/records/record.route";
 import { adminRoute } from "./modules/admin/admin.route";
 import { connectionsRoute } from "./modules/connections/connections.route";
 import { secretsRoute } from "./modules/secrets/secrets.route";
+import { telegramRoute } from "./modules/telegram/telegram.route";
 import { userFlowsRoute } from "./modules/userflows/userflows.route";
 import { scriptsRoute } from "./modules/scripts/scripts.route";
 import { internalRoute } from "./modules/internal/internal.route";
@@ -59,6 +60,7 @@ app.route("/records", recordsRoute);
 app.route("/admin", adminRoute);
 app.route("/connections", connectionsRoute);
 app.route("/secrets", secretsRoute);
+app.route("/telegram", telegramRoute);
 app.route("/functions", userFlowsRoute);
 app.route("/scripts", scriptsRoute);
 

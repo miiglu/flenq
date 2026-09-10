@@ -173,6 +173,17 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     });
     console.log(`[workflow] runTurn turn=${turn} instance=${instanceId} inputKeys=${Object.keys(input).join(",")}`);
     await this.journalLifecycle(db, instanceId, turn, "run.started");
+    // Channel-scoped session routing: exterior connectors stamp the inbound
+    // event's `message.session_id` with the address the reply must target
+    // (`tg:<chat.id>` for telegram). Web-chat inbound messages carry
+    // `session_id == instanceId`, so this is a no-op there — but connector
+    // channels must address the *chat*, not the instance, or the reply drops
+    // in the connector's session-id gate.
+    const inboundMessage = input?.message as { session_id?: unknown } | undefined;
+    const turnSessionId =
+      typeof inboundMessage?.session_id === "string" && inboundMessage.session_id
+        ? inboundMessage.session_id
+        : instanceId;
     try {
       const journal = await interpreter.run({
         graph: fg,
@@ -181,7 +192,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           agent_id: this.env.FLENQ_ENV,
           agentId,
           instanceId,
-          sessionId: instanceId,
+          sessionId: turnSessionId,
           ts: Date.now(),
           // Streaming toggle from the flow's chat_output "Stream response" config
           // (default true). The agent executor reads this to decide whether to emit

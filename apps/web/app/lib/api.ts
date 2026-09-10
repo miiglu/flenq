@@ -298,3 +298,47 @@ export function deleteScript(id: string) {
 export function createSecret(payload: { name: string; value: string; connectionId?: string | null }) {
   return apiFetch<{ id: string; name: string }>(`/secrets`, { method: "POST", body: JSON.stringify(payload) });
 }
+
+export interface TelegramBotView {
+  id: string;
+  ownerId: string;
+  name: string;
+  type: "telegram";
+  scope: string;
+  bot: { id: number | null; username: string | null; name: string | null };
+  linked: { agentId: string | null; instanceId: string } | null;
+  webhookUrl: string | null;
+  status: "connected" | "configured";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function listTelegramIntegrations() {
+  return apiFetch<TelegramBotView[]>(`/telegram`);
+}
+
+export function createTelegramIntegration(payload: { name: string; botToken: string; agentId?: string }) {
+  return apiFetch<TelegramBotView>(`/telegram`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function connectTelegramIntegration(id: string, agentId: string) {
+  return apiFetch<TelegramBotView>(`/telegram/${encodeURIComponent(id)}/connect`, {
+    method: "POST",
+    body: JSON.stringify({ agentId }),
+  });
+}
+
+export function installTelegramWebhook(id: string) {
+  return apiFetch<{ ok: boolean }>(`/telegram/${encodeURIComponent(id)}/install-webhook`, { method: "POST" });
+}
+
+export function testTelegramIntegration(id: string, chat: { sessionId: string }, text?: string) {
+  return apiFetch<{ ok: boolean }>(`/telegram/${encodeURIComponent(id)}/test`, {
+    method: "POST",
+    body: JSON.stringify({ chat, ...(text ? { text } : {}) }),
+  });
+}
+
+export function deleteTelegramIntegration(id: string) {
+  return apiFetch<{ ok: boolean }>(`/telegram/${encodeURIComponent(id)}`, { method: "DELETE" });
+}

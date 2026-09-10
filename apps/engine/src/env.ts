@@ -186,4 +186,11 @@ export interface Env {
   /** Service binding to the code-runner Worker — executes Custom Script (`run_code`)
    *  bodies (spec §3.15). The dedicated isolate is the sandbox. */
   CODE_RUNNER?: Fetcher;
+  /**
+   * Service binding to the Telegram connector Worker — egress for telegram
+   * `chat_output` replies (its `/send` enqueues TG_OUT). Only present in
+   * environments that provision the connector, so the adapter degrades to a
+   * no-op when it is absent.
+   */
+  TELEGRAM_CONNECTOR?: Fetcher;
 }

@@ -1,0 +1,262 @@
+# Flenq — Telegram connector (v1)
+
+> **Reference channel connector.** Implements the per-Worker channel pattern from
+> `docs/connectors-v1.md`. This spec is **fully authored** from official Telegram
+> docs (webhooks guide + Bot API, fetched 2026-09-09) before any code is written.
+> Build plan P0–P5 lives in `docs/connectors-v1.md` §11; this file is the source of
+> truth for the Telegram-specific design.
+
+---
+
+## 1. Goal
+
+Let a flow receive Telegram messages (private chats + group mentions) and reply with
+text/media: `chat_input`/`chat_output` with `channel: "telegram"`. One flow = one bot
+user, delivering fan-out to other channels via the normal flow-level `chat_output`.
+
+---
+
+## 2. Provider facts (official — verified from the Bot API 10.3 docs)
+
+### 2.1 Auth
+- Bot token from **BotFather**, shape `123456:ABC-DEF…_–` — used in every request:
+  `https://api.telegram.org/bot<token>/METHOD_NAME`. UTF-8 everywhere; methods are
+  case-insensitive; params via JSON body (except file uploads → multipart).
+- Response envelope: `{ ok: true, result: … }` or `{ ok: false, error_code?,
+  description, parameters? }`.
+- `getMe` validates the token, returns the bot `User`.
+
+### 2.2 Webhook (the only transport we use — never getUpdates long-polling)
+- **Custom HTTPS domain required.** Telegram rejects `*.workers.dev` certificates, so
+  the connector must live on a stable custom host (e.g. `telegram.flenq.app`).
+- Delivery from subnets **`149.154.160.0/20` and `91.108.4.0/22`**, ports **443 / 80 /
+  88 / 8443**, **TLS 1.2+**, cert **CN/SAN must match the domain**.
+- Webhook URL carries **no query params** → the per-bot path is a path segment:
+  `https://telegram.flenq.app/webhooks/<connectionId>`.
+- **`setWebhook(url, { secret_token, allowed_updates?, max_connections?, drop_pending_updates? })`**
+  — returns `true`; `secret_token` 1–256 chars, charset `[A-Za-z0-9_-]`. Every webhook
+  request then includes header **`X-Telegram-Bot-Api-Secret-Token`** with that value
+  (our verification). Webhook disabled ⇏ `getUpdates`; using both is an error.
+- **Retry policy:** a delivery is retried on any non-2xx response and abandoned "after a
+  reasonable amount of attempts" — so the webhook handler must **ack 200 fast** and push
+  work to a queue.
+- `getWebhookInfo` → `WebhookInfo { url, pending_update_count, last_error_date,
+  last_error_message, allowed_updates, … }` (status in the Connect UI).
+- `max_connections` default 40 — lower on the connector to keep burst bounded.
+
+### 2.3 Updates
+- Each delivery is a JSON `Update`; **at most one** optional kind is present per update
+  (message / edited_message / channel_post / callback_query / my_chat_member / …).
+- `update_id`: positive, increases sequentially — the **idempotency key**
+  (`event_id = tg:<update_id>`). After a week of no updates, ids restart randomly — keep
+  KV dedupe but bound the set by these resets (finalized: dedupe with the SAME
+  resilience as the engine's `event_id`+`instance_id` KV check).
+- `allowed_updates: ["message", "edited_message"]` at first — text/photo/voice/document
+  private + group inbound. `message_reaction*` need admin + explicit opt-in (later).
+
+### 2.4 Message/Minor structure
+- `Message`: `message_id`, `date`, `chat { id, type, title?, username?, first_name? }`,
+  optional `from { id, is_bot, first_name, username, language_code }`, and **one** content
+  kind: `text`, `photo: PhotoSize[]`, `voice { file_id, mime_type?, duration,
+  file_size? }`, `document { file_id, file_name?, mime_type?, file_size? }`, etc.
+  `caption` is the text on media; user IDs/chats ≤ 52 significant bits → **string, never
+  JS `number`** (chat.id serialized as string in `session_id`).
+- Ignore messages sent **by a bot** (`from.is_bot === true`) — including ourselves.
+
+### 2.5 Files & rate limits
+- `getFile(file_id)` → `File { file_id, file_unique_id, file_path? }`; download via
+  `https://api.telegram.org/file/bot<token>/<file_path>`. **Link valid ≥ 1 h** after
+  `getFile`; re-request if expired. Max file 20 MB.
+- **Rate limits** (bot guidance): ~1 msg/sec **per chat**, ~20/min per group, ~30/sec
+  total across broadcasts. **429** errors carry `parameters.retry_after` = seconds to
+  wait. Official posture: **use a queue and sleep exactly `retry_after`** on the retry.
+- `sendMessage` requires `chat_id` + `text` (1–4096 chars); `parse_mode ∈ {HTML,
+  MarkdownV2, Markdown}` (v1: send plain text — the engine already formats replies; a
+  `parseMode` pass-through exists in the `/send` contract for the future).
+- Media send: `sendPhoto`/`sendVoice`/`sendDocument` with a `file_id`, `URL`, or
+  uploaded file (multipart). `caption` alongside. v1 uploads from the R2 body.
+
+---
+
+## 3. Deploy shape
+
+- **Worker**: `apps/connectors/telegram`, deploy name `flenq-connector-telegram`,
+  bound to the custom host (route/custom domain `telegram.flenq.app`). Modeled on
+  `apps/code-runner` (plain Worker + `wrangler.jsonc`; `observability` on;
+  `nodejs_compat` only if a dep needs it — prefer none).
+- **Package**: `packages/connectors` (workspace `@flenq/connectors`) holds the
+  Telegram client + verifier + mapper + schemas + rate-limit helper, all pure +
+  unit-testable in Node (mirror `packages/engine` package/tsconfig/vitest setup).
+- Custom domain flag: the **Connect UI must warn** that Telegram requires a custom host
+  (the webhook install step fails on `*.workers.dev`).
+
+### 3.1 Bindings / env
+| Binding | Type | Purpose |
+|---|---|---|
+| `TG_IN` | Queue | inbound updates (per-bot dedupe/ordering; consumer → engine) |
+| `TG_OUT` | Queue | outbound deliver (per-chat rate limiter; retrier) |
+| `API` | Service (`flenq-api`) | resolve connection → secrets + `instance_id` (internal route, service-binding-gated) |
+| `ROOT_STORAGE` | R2 | inbound media capture (`/media/<connectionId>/<file_unique_id>.<ext>`) |
+| `MEDIA_PROXY`? | — | media egress fetches engine `/media/{key}` body for upload (subject to same-key resolution) |
+
+Env on `Env`: queues, service, R2, plus `TG_API_BASE` (default `https://api.telegram.org`).
+
+---
+
+## 4. Connection & secrets
+
+`connections` row (type **`telegram`**), non-secret config:
+```jsonc
+{
+  "type": "telegram",
+  "config": {
+    "botUsername": "@myflowbot",   // from getMe (display only)
+    "webhookSecret": "<random 32+ hex, stored? non-secret? see below>",
+    "defaultInstanceId": null,     // optional 1:1 shortcut (connectors-v1 §6)
+    "webhookPath": "<short uuid>, kept stable"
+  }
+}
+```
+`secrets` row (secret, `connectionId`): `{ "botToken": "<BotFather token>" }`.
+
+**Security decision:** `webhookSecret` is the provider-facing secret token. Per the
+backend model, secrets live in the `secrets` table (encrypted at rest) — so
+`webhookSecret` sits in **secrets**, not the non-secret `connection.config` (keep the
+`connection` row to non-secret metadata only). Tokenize `getMe` display fields on
+`connection.config`.
+
+`/internal/telegram/connections/:id` (API) returns `{ config, secrets: { botToken,
+webhookSecret }, instanceId|null }` to the connector over the service binding — same
+isolation as `apiSecretsResolver` (`architecture.md` §7.10).
+
+---
+
+## 5. Inbound (TL webhook → flow)
+
+### 5.1 Route `POST /webhooks/:connectionId`
+1. Resolve connection via API binding; **404** if unknown.
+2. Constant-time compare `X-Telegram-Bot-Api-Secret-Token` vs `webhookSecret` →
+   **401** on mismatch.
+3. Json-parse body (≤ 512 KB cap); shape-check with the zod `TelegramUpdate`.
+4. If the update is not a `message`/`edited_message` or `from.is_bot`, **ack 200, drop**.
+5. Map → normalized envelope, **enqueue `TG_IN`**, then **ack 200 immediately**.
+
+> All provider-API work belongs in the consumer, never in the webhook handler.
+
+### 5.2 `TG_IN` consumer
+Per-channel concurrency bounded (the webhook sets `max_connections` low); per-`update_id`
+ordering is best-effort (update is idempotent by `tg:<update_id>`; engine dedupes).
+
+1. Resolve connection + secrets + `instance_id` (API binding).
+2. `event_id = "tg:<update_id>"`, `instance_id`, `type:"message"`,
+   `channel:"telegram"`.
+3. `session_id = "tg:<chat.id>"` (string). Private + group both map to their own
+   `chat.id` — memory is per-chat, per-bot. (Topic/message_thread v1: flatten to the chat;
+   document as a limitation.)
+4. `text = update.message.text ?? update.message.caption ?? ""`.
+5. **Media in** (best-effort, never fail the event on a download error):
+   - `photo` → largest `PhotoSize.file_id` → `getFile` → download → R2
+     key `telegram/<connectionId>/<file_unique_id>.jpg` →
+     `MediaAttachment { kind:"image", url:"/media/<key>", key, contentType, name }`.
+   - `voice` → similar, `kind:"voice"`, mime from `mime_type`/`kindFor`.
+   - `document` → `kind: kindFor(file_name/mime)` (usually `"file"`), preserve name.
+   - Album (`media_group_id`): v1 delivers **each** media message as its own event
+     (dedupe key is `tg:<update_id>`, so they don't collide); grouping is a known
+     limitation.
+6. Publish `InboundEvent` to the engine **`CHAT_QUEUE`** (existing consumer dedupes +
+   resumes the Workflow — `apps/engine/src/handlers.ts`; no engine change for inbound).
+
+### 5.3 Zod contracts (`packages/connectors/src/telegram/`)
+- `TelegramUpdate` — subset: `update_id`, `message?`, `edited_message?`;
+  `Message`: `message_id`, `date`, `chat { id, type, title?, username?, first_name? }`,
+  `from?`, `text?`, `caption?`, `photo?`, `voice?`, `document?`, `media_group_id?`;
+  `PhotoSize`, `Voice`, `Document` minimal; unknown fields passthrough (`.passthrough()`)
+  so future API fields don't break parsing.
+- `TelegramSend` (internal `/send` body) — `{ chat: { connectionId, sessionId } },
+  message: { text, media?, parseMode? } }`.
+- `TelegramConnection` config + secrets schema.
+
+### 5.4 Mapper (pure)
+`telegramUpdateToInbound(update, { connectionId, instanceId, media }) → InboundEvent`,
+unit-tested against the official example update payloads.
+
+---
+
+## 6. Outbound (`chat_output` → Telegram)
+
+### 6.1 Engine side
+`apps/engine/src/adapters/chat.ts` gains a `telegram` branch (service binding
+`TELEGRAM_CONNECTOR` → `flenq-connector-telegram`):
+```
+POST /send  { chat: { connectionId, sessionId }, message: { text, media?, parseMode? } }
+```
+`connectionId` comes from the `chat_output` node config (binding picker) cascading down to
+`chat_input`. Delivery via `fetch(binding)`, no per-user token inside the engine
+(request-time secret handling in the connector only). Keep the safe no-op fallback for
+`telegram` when the binding is absent (existing deferred-channel behavior) so old flows
+never error.
+
+### 6.2 Connector `/send`
+1. Validate with zod; resolve connection + `botToken`.
+2. Reject unknown connection / missing token → `400`.
+3. **Enqueue `TG_OUT`** `{ connectionId, sessionId: chatId, message, attempt: 0 }`,
+   return `{ ok:true, queued:true }`.
+
+### 6.3 `TG_OUT` consumer (the only place that calls the Bot API)
+1. **Per-chat token bucket** (in-memory KV-friendly counter per `chatId`): ~1 msg/s per
+   chat, global burst ceiling ~30/s. Serialized per chat via queue concurrency + a short
+   retry-backoff on `retry_after`.
+2. Deliver:
+   - text only → `sendMessage(chat_id, text, parseMode?)`;
+   - with media → fetch R2 body → `sendPhoto` / `sendVoice` / `sendDocument` (multipart)
+     with the caption text; a caption over 1024 chars → send text separately.
+3. Errors:
+   - **429 (+`retry_after`)** → requeue with visibility/backoff = `retry_after`
+     (cap at queue max), never busy-loop.
+   - **400/403 (chat not found / bot blocked / chat migrated)** → **DLQ + log** with a
+     stable `ChatReadableError` (surface in run inspector / Connect UI), drop.
+   - transient/`5xx` → retry with backoff (bounded attempts), then DLQ.
+4. Return `message_id` from the API as the send result (fed back to
+   `chat_output` output / `ChatAdapter.send` return).
+
+---
+
+## 7. Connect-Telegram UI (P4)
+
+Drawer on the Connections screen:
+1. **Bot token** (secret input) + optional **webhook secret** (default: generated) →
+   **Test** calls the internal `POST /test` (`getMe`, returns `@username`, displays ok).
+2. **Install webhook**: shows the target URL
+   `https://telegram.flenq.app/webhooks/<connectionId>` + a clear **custom-domain
+   required** note; calls internal `POST /install-webhook` → `setWebhook(url, {
+   secret_token, allowed_updates: ["message","edited_message"], max_connections })`.
+3. **Status**: `getWebhookInfo` surfaced (url, pending_update_count, last_error*).
+4. Persists `connection` + `secrets` rows; optional `defaultInstanceId` picker (binding
+   a connection to one flow) — otherwise the connection→instance mapping is the general
+   mechanism (connectors-v1 §6).
+5. **Revoke**: `deleteWebhook` + delete rows.
+
+---
+
+## 8. Testing (P1/P5)
+
+- `packages/connectors` unit tests (Node, vitest): webhook verifier (constant-time,
+  wrong/missing secret, length), mapper (text/photo/voice/document/caption/edited,
+  bot-message skip, 52-bit chat id as string), zod rejects/accepts, rate-limit helper,
+  envelope builder. ~30 tests.
+- `apps/connectors/telegram` (miniflare): webhook route (404 unknown connection, 401
+  bad secret, 200 + enqueue, oversized body), `/send` (400 unknown / ok + enqueue,
+  missing token), consumer retry-on-429/`retry_after` + DLQ on 400.
+- Engine: `telegram` branch adapter test with a fake service binding fetcher.
+- Typecheck across the repo; docs checklists flipped (P5).
+
+---
+
+## 9. Known limitations (v1)
+
+- Custom domain required (platform-hosted `telegram.flenq.app` — set the route at deploy).
+- No `getUpdates` fallback; webhook-only.
+- Group topic thread ids ignored (flattened to the chat); albums delivered per-message.
+- Media egress uploads from R2 body (no direct file_id reuse across bots — for our own
+  inbound captions we can pass the original `file_id` as an optimization later).
+- No paid-broadcast, business-connection, or reaction updates.

@@ -213,7 +213,7 @@ export const connections = sqliteTable(
     id: text("id").primaryKey(),
     ownerId: text("owner_id").notNull().references(() => users.id),
     name: text("name").notNull(),
-    type: text("type", { enum: ["platform", "postgres", "mysql", "rest", "d1", "oauth"] }).notNull(),
+    type: text("type", { enum: ["platform", "postgres", "mysql", "rest", "d1", "oauth", "telegram"] }).notNull(),
     config: text("config", { mode: "json" }).$type<unknown>().notNull().default(sql`'{}'`),
     scope: text("scope").notNull().default("generic"), // generic | JSON '["flowId1",...]' for dedicated
     createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),

@@ -55,7 +55,11 @@ Interface: `packages/engine/src/executors/chat.ts` (`ChatAdapter`). Now wired (w
 - [x] **Adapter** `apps/engine/src/adapters/chat.ts`: `chatAdapter(env)` implements `ChatAdapter.send`.
       - `web-chat` → pushes to the per-session **`ChatSession` Durable Object** (`env.CHAT_SESSION`),
         which broadcasts over WebSocket + buffers history (architecture §7.11, spec §3.9).
-      - other channels (whatsapp/telegram/email/slack) → **deferred connectors**: safe no-op
+      - telegram → **connector egress** over the `TELEGRAM_CONNECTOR` service binding
+        (posts `TelegramSendRequest` to `https://connector-telegram/send` with
+        `x-flenq-internal-token`; non-2xx degrades to `delivered:false` no-op so flows
+        never error; requires `connectionId` + `sessionId`).
+      - other channels (whatsapp/email/slack) → **deferred connectors**: safe no-op
         (returns `messageId`, logs) so flows never error.
       - no binding / no `sessionId` → degrades to no-op return (reply still produced).
 - [x] **Durable Object** `apps/engine/src/durable/chat-session.ts`: WebSocket upgrade + history buffer
@@ -64,10 +68,14 @@ Interface: `packages/engine/src/executors/chat.ts` (`ChatAdapter`). Now wired (w
 - [x] **Wire into `workflow.ts`**: `chat: chatAdapter(this.env)` passed to `buildRegistry`.
 - [x] `media` refs (R2 `/media/{key}` URLs) are forwarded on send.
 - [x] Unit tests — `apps/engine/tests/chat-adapter.test.ts` (web-chat delivery, per-session scoping,
-      missing-binding no-op, deferred-channel safety). 28 tests pass.
+      missing-binding no-op, deferred-channel safety, telegram egress) + `packages/engine/tests/chat.test.ts`
+      (connectionId passthrough). 16 chat tests pass.
 - [ ] **Frontend WS client** (`apps/web`) — connect to `ChatSession` WebSocket to render live replies.
       Separate task; required for true end-to-end web-chat.
-- [ ] **Channel connectors** (WhatsApp/Telegram/email) — deferred (per-Worker ingress + egress).
+- [x] **Telegram connector** — per-Worker ingress + egress built (`apps/connectors/telegram`,
+      `docs/connector-telegram-v1.md`). Control plane + Settings Integrations tab live
+      (`docs/connectors-v1.md` §11, `apps/api/src/modules/telegram`).
+- [ ] **Other channel connectors** (WhatsApp/email/slack) — deferred (per-Worker ingress + egress).
 
 ## 3. MemoryStore (`agent` + `memory` blocks) — ✅ (Our MemoryDO + Vectorize)
 Interface: `packages/engine/src/memory.ts` (`MemoryStore`). Production default is `DoMemoryStore`

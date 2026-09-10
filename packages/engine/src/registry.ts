@@ -58,6 +58,8 @@ export function buildRegistry(adapters: Adapters = {}): ExecutorRegistry {
     web_search: webSearchExecutor(undefined, adapters.search),
     chat_input: chatInputExecutor,
     chat_output: chatOutputExecutor(adapters.chat),
+    telegram_input: chatInputExecutor,
+    telegram_output: chatOutputExecutor(adapters.chat, { channel: "telegram" }),
     agent: agentExecutor(adapters.ai, adapters.memory),
     memory: memoryExecutor(adapters.memory),
     custom: customExecutor,
