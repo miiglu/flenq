@@ -9,6 +9,64 @@ export type Template = {
 
 export const TEMPLATES: Template[] = [
   {
+    id: "telegram-support",
+    name: "Telegram Support Bot",
+    business: "Telegram",
+    description: "Telegram On → AI agent with chat memory → Telegram Out. Stays listening (Wait / Listen) so every follow-up DM keeps the same conversation.",
+    nodes: [
+      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 120 }, data: { label: "Telegram On", config: {} } },
+      { id: "n_mem1", type: "memory", position: { x: 0, y: 0 }, data: { label: "This chat", config: { sessionKey: "session", maxTurns: 20, query: "", remember: "" } } },
+      { id: "n_ag1", type: "agent", position: { x: 320, y: 80 }, data: { label: "Support Agent", config: { provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", systemPrompt: "You are the friendly support assistant for Flenq. Answer the customer's question clearly and briefly. If you don't know the answer, say so and offer to escalate to a human.", prompt: "{{ step.n_tg1.message }}", tools: [], maxSteps: 3, memoryKey: "session", retryCount: 1 } } },
+      { id: "n_out1", type: "telegram_output", position: { x: 640, y: 80 }, data: { label: "Telegram Out", config: { text: "{{ step.n_ag1.text }}" } } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 960, y: 80 }, data: { label: "Wait / Listen", config: {} } },
+    ],
+    edges: [
+      { id: "e1", source: "n_tg1", target: "n_ag1" },
+      { id: "e2", source: "n_mem1", target: "n_ag1", targetHandle: "memory" },
+      { id: "e3", source: "n_ag1", target: "n_out1" },
+      { id: "e4", source: "n_out1", target: "n_wait1" },
+      { id: "e5", source: "n_wait1", target: "n_ag1" },
+    ],
+  },
+  {
+    id: "telegram-concierge",
+    name: "Telegram Knowledge Concierge",
+    business: "Telegram",
+    description: "Telegram On → agent with data/API/web tools → Telegram Out. Stays listening so a multi-step conversation works across messages.",
+    nodes: [
+      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 120 }, data: { label: "Telegram On", config: {} } },
+      { id: "n_mem1", type: "memory", position: { x: 0, y: 0 }, data: { label: "This chat", config: { sessionKey: "session", maxTurns: 30, query: "", remember: "" } } },
+      { id: "n_ag1", type: "agent", position: { x: 320, y: 80 }, data: { label: "Concierge Agent", config: { provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", systemPrompt: "You are a concierge. Use the data tool to look up stored records (orders, customers, inventory) when the user asks about their data, http_request for live APIs, and web_search for fresh facts. Answer on Telegram in short, friendly messages.", prompt: "{{ step.n_tg1.message }}", tools: ["data_store", "http_request", "web_search"], maxSteps: 6, memoryKey: "session", retryCount: 1 } } },
+      { id: "n_out1", type: "telegram_output", position: { x: 640, y: 80 }, data: { label: "Telegram Out", config: { text: "{{ step.n_ag1.text }}" } } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 960, y: 80 }, data: { label: "Wait / Listen", config: {} } },
+    ],
+    edges: [
+      { id: "e1", source: "n_tg1", target: "n_ag1" },
+      { id: "e2", source: "n_mem1", target: "n_ag1", targetHandle: "memory" },
+      { id: "e3", source: "n_ag1", target: "n_out1" },
+      { id: "e4", source: "n_out1", target: "n_wait1" },
+      { id: "e5", source: "n_wait1", target: "n_ag1" },
+    ],
+  },
+  {
+    id: "telegram-classic",
+    name: "Telegram Assistant (Classic Blocks)",
+    business: "Telegram",
+    description: "Standard Chat Input/Output blocks pinned to the telegram channel — the non-standalone path, same runtime, stays listening.",
+    nodes: [
+      { id: "n_ci1", type: "chat_input", position: { x: 0, y: 100 }, data: { label: "Telegram On", config: { channel: "telegram" } } },
+      { id: "n_ag1", type: "agent", position: { x: 320, y: 80 }, data: { label: "Assistant", config: { provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", systemPrompt: "You are a concise, helpful assistant. Reply in short messages suitable for Telegram.", prompt: "{{ step.n_ci1.message }}", tools: [], maxSteps: 3, memoryKey: "off", retryCount: 1 } } },
+      { id: "n_co1", type: "chat_output", position: { x: 640, y: 80 }, data: { label: "Telegram Out", config: { channel: "telegram", stream: true, text: "{{ step.n_ag1.text }}" } } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 960, y: 80 }, data: { label: "Wait / Listen", config: {} } },
+    ],
+    edges: [
+      { id: "e1", source: "n_ci1", target: "n_ag1" },
+      { id: "e2", source: "n_ag1", target: "n_co1" },
+      { id: "e3", source: "n_co1", target: "n_wait1" },
+      { id: "e4", source: "n_wait1", target: "n_ag1" },
+    ],
+  },
+  {
     id: "content-digest",
     name: "Content Digest",
     business: "Media / Blog",
