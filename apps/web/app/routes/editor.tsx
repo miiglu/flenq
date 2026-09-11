@@ -330,7 +330,7 @@ export default function Editor() {
         return;
       }
       if (op === "apply") {
-        const event = (m["event"] as { kind?: string }) ?? {};
+        const event = (m["event"] as { kind?: string; nodeId?: unknown }) ?? {};
         const removedNode = m["removedNodeId"] ? String(m["removedNodeId"]) : null;
         const removedEdge = m["removedEdgeId"] ? String(m["removedEdgeId"]) : null;
         if (m["node"]) {
@@ -1088,6 +1088,7 @@ export default function Editor() {
     const payload = { name: agentList.find((a) => a.id === agentId)?.name ?? "flow", flowGraph: graph, exportedAt: new Date().toISOString() };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
     a.href = url;
     a.download = `flenq-flow-${(payload.name as string).replace(/\s+/g, "-")}.json`;
     a.click();
