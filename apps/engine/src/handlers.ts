@@ -10,6 +10,8 @@
  *  queueMessages() — the inbound consumer: Connectors publish InboundEvents to
  *                  the Queue, this handler parses them and resumes the matching
  *                  agent's Workflow instance via sendEvent (at-least-once).
+ *                  Deployed flows park forever (see AgentWorkflow), so the
+ *                  instance is always waiting and every inbound is a plain resume.
  */
 import { InboundEvent, MediaKind, createLogger, errorFields, kindFor } from "@flenq/shared";
 import { and, asc, desc, eq, gt } from "drizzle-orm";
@@ -52,6 +54,23 @@ function buildEvent(body: Record<string, unknown>): InboundEvent | { error: stri
   };
   const parsed = InboundEvent.safeParse(event);
   return parsed.success ? parsed.data : { error: JSON.stringify(parsed.error.issues) };
+}
+
+/** KV key prefix for the deploy-params snapshot (instance id → graph/agent/owner). */
+const INSTANCE_PARAMS_PREFIX = "instanceParams:";
+
+/** Persist the deploy snapshot (instance id → graph/agent/owner). Parked deployed
+ *  flows keep this as their provisioning blueprint — the rotation escape valve
+ *  (terminate + fresh id) consumes it to re-create a run with a new instance id.
+ *  Editor test runs (`instanceMode: "test"`) are one-shot and skip the cache. */
+async function cacheInstanceParams(env: Env, instanceId: string, params: { agentId: string; graph: Record<string, unknown>; ownerId?: string }): Promise<void> {
+  await env.SESSION_STATE.put(`${INSTANCE_PARAMS_PREFIX}${instanceId}`, JSON.stringify(params));
+}
+
+/** True when Workflows reports the instance already reached a finite state
+ *  (`in_finite_state` on send, `cannot send events` on paused/terminal). */
+function isTerminalError(msg: string): boolean {
+  return msg.includes("in_finite_state") || msg.includes("cannot send events");
 }
 
 export async function handleFetch(request: Request, env: Env): Promise<Response> {
@@ -148,6 +167,7 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
             graph: body.graph,
             ownerId: body.ownerId,
             initialInput: body.initialInput,
+            instanceMode,
           },
         });
       } catch (err) {
@@ -170,6 +190,17 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
           ownerId: body.ownerId,
         }, { instanceMode });
       }
+    }
+    // Deploy-params cache for the inbound re-provision fallback: the queue
+    // consumer re-creates terminal/missing instances from this snapshot when it
+    // cannot sendEvent, so a completed flow still answers the next inbound.
+    // Editor test runs (`instanceMode: "test"`) are one-shot and skip the cache.
+    if (instanceMode !== "test") {
+      await cacheInstanceParams(env, body.instanceId, {
+        agentId: body.agentId,
+        graph: body.graph,
+        ownerId: body.ownerId,
+      });
     }
     log.info(resumed ? "instance.resumed" : "instance.created", undefined, {
       trace: body.instanceId,
@@ -615,28 +646,39 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
     }
     await env.SESSION_STATE.put(dedupKey, "1", { expirationTtl: 60 * 60 * 24 });
 
-    const instance = await env.AGENT_WORKFLOW.get(ev.instance_id);
+    const targetId = ev.instance_id;
+
+    const payload = {
+      event_id: ev.event_id,
+      channel: ev.channel,
+      message: ev.message,
+      payload: ev.payload,
+      timestamp: ev.timestamp,
+    };
+
+    // Deployed flows park forever (AgentWorkflow park-forever loop), so the
+    // instance is always waiting and a plain sendEvent resumes it. terminal/
+    // errored only occurs on a genuine flow failure or a configured one-shot —
+    // there is nothing to resume then, so warn and drop. Any other error
+    // propagates so the queue retries.
     try {
-      await instance.sendEvent({
-        type: INBOUND_EVENT_TYPE,
-        payload: {
-          event_id: ev.event_id,
-          channel: ev.channel,
-          message: ev.message,
-          payload: ev.payload,
-          timestamp: ev.timestamp,
-        },
-      });
-    } catch (err) {
-      // The instance may already be in a finite state (completed/errored/
-      // terminated — e.g. a scheduler fired after the run finished). Sending is
-      // illegal then; the dedup key above is already written, so dropping the
-      // message is safe and prevents an infinite retry storm.
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("in_finite_state") || msg.includes("cannot send events")) {
+      const handle = await env.AGENT_WORKFLOW.get(targetId);
+      const status = await handle.status();
+      if (["complete", "terminated", "errored"].includes(status.status)) {
         elog.warn("inbound.instance.finite", "instance terminal — inbound event dropped", {
-          instanceId: ev.instance_id,
-          eventId: ev.event_id,
+          instanceId: targetId,
+          error: status.status,
+        });
+        continue;
+      }
+      await handle.sendEvent({ type: INBOUND_EVENT_TYPE, payload });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Instance reached a finite state between the status check and the send
+      // (e.g. a configured one-shot that completed mid-flight) — drop safely.
+      if (isTerminalError(msg)) {
+        elog.warn("inbound.instance.finite", "instance terminal — inbound event dropped", {
+          instanceId: targetId,
           error: msg,
         });
         continue;

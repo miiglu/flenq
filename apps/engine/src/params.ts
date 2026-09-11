@@ -13,4 +13,8 @@ export interface AgentParams {
   ownerId?: string;
   /** Initial inbound payload the very first turn should process. */
   initialInput?: Record<string, unknown>;
+  /** One-shot editor canvas run (`"test"`) vs an installed/deployed flow (`"deploy"`).
+   *  Test runs complete after their turn; deployed runs park forever so the flow
+   *  stays live and answers every subsequent inbound (chat or webhook). */
+  instanceMode?: "test" | "deploy";
 }

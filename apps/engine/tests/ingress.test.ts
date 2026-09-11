@@ -11,8 +11,10 @@ import type { Env } from "../src/env";
 /** Minimal Map-backed KV stand-in for session state. */
 class MapKv {
   private m = new Map<string, string>();
-  async get(key: string): Promise<string | null> {
-    return this.m.get(key) ?? null;
+  async get(key: string, type?: "json"): Promise<string | object | null> {
+    const v = this.m.get(key) ?? null;
+    if (v === null) return null;
+    return type === "json" ? JSON.parse(v) : v;
   }
   async put(key: string, value: string, _opts?: unknown): Promise<void> {
     this.m.set(key, value);
@@ -48,6 +50,7 @@ function makeEnv(overrides: Record<string, unknown> = {}) {
     AGENT_WORKFLOW: {
       create: vi.fn(async () => undefined),
       get: (instanceId: string) => ({
+        status: vi.fn(async () => ({ status: "waiting" })),
         sendEvent: vi.fn(async (resume: unknown) => {
           resumes.push({ instanceId: String(instanceId), resume });
         }),
@@ -400,6 +403,58 @@ describe("queue() consumer", () => {
     expect(resumes).toHaveLength(2);
   });
 
+  it("drops an inbound for a terminal (complete) instance — no create", async () => {
+    const createFn = vi.fn(async () => undefined);
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: () => ({ status: vi.fn(async () => ({ status: "complete" })), sendEvent: vi.fn(async () => undefined) }),
+      },
+    }).env;
+    await queueMessages(
+      { messages: [{ body: { event_id: "ev-x", instance_id: "flow-agent-1", type: "message", timestamp: "t" } }] } as unknown as Parameters<typeof queueMessages>[0],
+      env,
+    );
+    expect(createFn).not.toHaveBeenCalled();
+  });
+
+  it("resumes a running instance (first inbound during the initial run is buffered)", async () => {
+    const sendEventFn = vi.fn(async () => undefined);
+    const createFn = vi.fn(async () => undefined);
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: () => ({ status: vi.fn(async () => ({ status: "running" })), sendEvent: sendEventFn }),
+      },
+    }).env;
+    await queueMessages(
+      { messages: [{ body: { event_id: "ev-r", instance_id: "flow-agent-1", channel: "telegram", message: { session_id: "tg:1", text: "hi", sender: "User" }, type: "message", timestamp: "t" } }] } as unknown as Parameters<typeof queueMessages>[0],
+      env,
+    );
+    expect(sendEventFn).toHaveBeenCalledTimes(1);
+    expect(createFn).not.toHaveBeenCalled();
+  });
+
+  it("drops when sendEvent hits in_finite_state (instance completed mid-flight)", async () => {
+    const createFn = vi.fn(async () => undefined);
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: () => ({
+          status: vi.fn(async () => ({ status: "running" })),
+          sendEvent: vi.fn(async () => {
+            throw new Error("(instance.in_finite_state) Instance reached a finite state, cannot send events to it");
+          }),
+        }),
+      },
+    }).env;
+    await queueMessages(
+      { messages: [{ body: { event_id: "ev-t", instance_id: "flow-agent-1", channel: "telegram", message: { session_id: "tg:1", text: "hi", sender: "User" }, type: "message", timestamp: "t" } }] } as unknown as Parameters<typeof queueMessages>[0],
+      env,
+    );
+    expect(createFn).not.toHaveBeenCalled();
+  });
+
   it("retries a message that is not a valid InboundEvent", async () => {
     const { env, resumes } = makeEnv();
     const retry = vi.fn();
@@ -460,6 +515,7 @@ describe("POST /instances resume-or-create + instance control", () => {
     );
     expect(res.status).toBe(201);
     expect(createFn).toHaveBeenCalled();
+    expect(createFn).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ instanceMode: "deploy" }) }));
   });
 
   it("create mode always creates (editor Run semantics)", async () => {
@@ -480,6 +536,7 @@ describe("POST /instances resume-or-create + instance control", () => {
     );
     expect(res.status).toBe(201);
     expect(createFn).toHaveBeenCalled();
+    expect(createFn).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ instanceMode: "test" }) }));
   });
 
   it("PATCH /instances/:id pause calls the workflow pause()", async () => {

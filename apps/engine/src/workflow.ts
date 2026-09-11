@@ -81,12 +81,17 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
     let pending: Record<string, unknown> | undefined = initialInput;
     let turn = 0;
+    let first = true;
 
-    // Terminal-state semantics: a graph that contains NO `wait_for_inbound` node
-    // has no parking point — the instance completes after its turn instead of
-    // sleeping forever. Graphs WITH a wait node park at wait-for-inbound between
-    // turns (always-on / chat / multi-event flows).
-    const hasWaitNode = (graph?.nodes as Array<{ type?: string }> | undefined)?.some((n) => n.type === "wait_for_inbound") ?? false;
+    // Liveness policy. Editor canvas runs (`instanceMode: "test"`) are one-shot:
+    // the instance completes after its single turn, never parks (no leaks from
+    // the builder's Run button). EVERYTHING deployed (`deploy`) parks: the graph
+    // runs once per inbound — chat message or webhook/trigger — then the instance
+    // re-parks at the tail listener instead of completing. Parking is what makes
+    // a deployed flow stay alive forever (fast sendEvent resume, no 24h expiry,
+    // and no unreachable-terminal state, since Cloudflare never lets us re-use a
+    // completed instance id). Idle parked instances are free (waiting state).
+    const oneShot = event.payload.instanceMode === "test";
 
     while (true) {
       const resumed = (await (step.do as unknown as (name: string, cb: () => Promise<unknown>) => Promise<unknown>)(
@@ -98,21 +103,33 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         },
       )) as InboundResume | undefined;
 
-      const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
-      await step.do("run-turn", async () => {
+      // Run the graph for the initial deploy turn and for every resumed inbound.
+      // Idle re-parks (timeout) skip the turn entirely.
+      if (first || resumed) {
+        const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
         await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId, event.payload.agentId, turn);
-      });
-      turn += 1;
+        turn += 1;
+        first = false;
+      }
 
-      if (!hasWaitNode) {
-        // No parking point — the flow is finished; the instance completes.
+      // One-shot test runs finish; deployed flows park and stay alive.
+      if (oneShot) {
         return;
       }
 
-      const next = (await step.waitForEvent("wait-for-inbound", {
-        type: INBOUND_EVENT_TYPE,
-        timeout: WAIT_TIMEOUT,
-      })) as WorkflowStepEvent<unknown>;
+      let next: WorkflowStepEvent<unknown> | undefined;
+      try {
+        next = (await step.waitForEvent("wait-for-inbound", {
+          type: INBOUND_EVENT_TYPE,
+          timeout: WAIT_TIMEOUT,
+        })) as WorkflowStepEvent<unknown>;
+      } catch (err) {
+        // Idle timer elapsed (waitForEvent throws on timeout) — this is NOT an
+        // error: loop back and re-park so a deployed flow never dies from idleness.
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("timeout") || msg.includes("Timed out")) continue;
+        throw err;
+      }
 
       pending = (next?.payload ?? {}) as Record<string, unknown>;
     }

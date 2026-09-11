@@ -17,7 +17,10 @@
     {
       "binding": "AGENT_WORKFLOW",
       "name": "agent",
-      "class_name": "AgentWorkflow"
+      "class_name": "AgentWorkflow",
+      "limits": {
+        "steps": 25000
+      }
     }
   ],
   // Inbound fan-out: Connectors publish InboundEvents on class-isolated queues
@@ -280,7 +283,10 @@
         {
           "binding": "AGENT_WORKFLOW",
           "name": "agent",
-          "class_name": "AgentWorkflow"
+          "class_name": "AgentWorkflow",
+          "limits": {
+            "steps": 25000
+          }
         }
       ],
       "queues": {
@@ -407,7 +413,10 @@
         {
           "binding": "AGENT_WORKFLOW",
           "name": "agent",
-          "class_name": "AgentWorkflow"
+          "class_name": "AgentWorkflow",
+          "limits": {
+            "steps": 25000
+          }
         }
       ],
       "queues": {
