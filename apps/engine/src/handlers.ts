@@ -657,26 +657,83 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
       timestamp: ev.timestamp,
     };
 
-    // Deployed flows park forever (AgentWorkflow park-forever loop), so the
-    // instance is always waiting and a plain sendEvent resumes it. terminal/
-    // errored only occurs on a genuine flow failure or a configured one-shot —
-    // there is nothing to resume then, so warn and drop. Any other error
-    // propagates so the queue retries.
+    // B — rotation escape valve (restart/reconnect). Deployed flows park
+    // forever, so a plain sendEvent resumes a live instance. When the instance
+    // is terminal (errored/terminated/completed — e.g. a Cloudflare redeploy
+    // desynced the step structure and the parked run was rolled back) or
+    // missing, we do NOT drop the message: we revive it on a FRESH id
+    // (terminal instance ids cannot be reused) from the deploy-params snapshot
+    // and re-route the chat there via a persistent alias, so the bot keeps
+    // answering instead of going dark.
+    let resumed = false;
     try {
-      const handle = await env.AGENT_WORKFLOW.get(targetId);
-      const status = await handle.status();
-      if (["complete", "terminated", "errored"].includes(status.status)) {
+      const cached = JSON.parse(
+        (await env.SESSION_STATE.get(`${INSTANCE_PARAMS_PREFIX}${targetId}`)) ?? "null",
+      ) as { agentId: string; graph: Record<string, unknown>; ownerId?: string } | null;
+      const alias = await env.SESSION_STATE.get(`instanceAlias:${targetId}`);
+      const liveId = alias ?? targetId;
+
+      let terminal = false;
+      let handle: Awaited<ReturnType<Env["AGENT_WORKFLOW"]["get"]>> | undefined;
+      try {
+        handle = await env.AGENT_WORKFLOW.get(liveId);
+        const status = await handle.status();
+        terminal = ["complete", "terminated", "errored"].includes(status.status);
+      } catch (err) {
+        // Missing (never created / already rolled back) or transient failure.
+        // A DEPLOY instance is revivable — we hold its blueprint and the chat
+        // must keep answering. A one-shot (test/terminal singleton) without a
+        // blueprint has nothing to revive: preserve the old rethrow so genuine
+        // transient errors still retry on the queue.
+        if (!cached) throw err;
+        terminal = true;
+      }
+
+      if (terminal && cached) {
+        const rot = Number((await env.SESSION_STATE.get(`instanceRot:${targetId}`)) ?? "0");
+        const suffix = `-r${rot}`;
+        const base = targetId.length + suffix.length > 64 ? targetId.slice(0, 64 - suffix.length) : targetId;
+        const newId = `${base}${suffix}`;
+        const params: AgentParams = {
+          agentId: cached.agentId,
+          instanceId: newId,
+          graph: cached.graph,
+          ownerId: cached.ownerId,
+          instanceMode: "deploy",
+        };
+        await env.AGENT_WORKFLOW.create({ id: newId, params });
+        if (cached.ownerId) {
+          await provisionTriggers(
+            cached.graph,
+            env,
+            { instanceId: newId, agentId: cached.agentId, ownerId: cached.ownerId },
+            { instanceMode: "deploy" },
+          );
+        }
+        await cacheInstanceParams(env, newId, cached);
+        await env.SESSION_STATE.put(`instanceAlias:${targetId}`, newId);
+        await env.SESSION_STATE.put(`instanceRot:${targetId}`, String(rot + 1));
+        elog.warn("inbound.revived", "instance terminal — revived on a fresh instance id", {
+          instanceId: targetId,
+          rotatedId: newId,
+        });
+        handle = await env.AGENT_WORKFLOW.get(newId);
+      } else if (terminal) {
+        // Terminal, but no deploy blueprint (editor one-shot / test run) —
+        // nothing to resume or revive. Drop safely (a one-shot completing is not
+        // an error and must not retry-spin on the queue).
         elog.warn("inbound.instance.finite", "instance terminal — inbound event dropped", {
           instanceId: targetId,
-          error: status.status,
         });
         continue;
       }
-      await handle.sendEvent({ type: INBOUND_EVENT_TYPE, payload });
+
+      await handle!.sendEvent({ type: INBOUND_EVENT_TYPE, payload });
+      resumed = true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // Instance reached a finite state between the status check and the send
-      // (e.g. a configured one-shot that completed mid-flight) — drop safely.
+      // (e.g. a one-shot that completed mid-flight) — drop safely.
       if (isTerminalError(msg)) {
         elog.warn("inbound.instance.finite", "instance terminal — inbound event dropped", {
           instanceId: targetId,
@@ -686,6 +743,6 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
       }
       throw err;
     }
-    elog.info("inbound.resumed", undefined, { eventId: ev.event_id, timestamp: ev.timestamp });
+    elog.info(resumed ? "inbound.resumed" : "inbound.dropped", undefined, { eventId: ev.event_id, timestamp: ev.timestamp });
   }
 }

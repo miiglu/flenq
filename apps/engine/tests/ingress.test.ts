@@ -455,6 +455,64 @@ describe("queue() consumer", () => {
     expect(createFn).not.toHaveBeenCalled();
   });
 
+  it("revives a terminal deploy instance on a fresh id and aliases the chat to it", async () => {
+    const createFn = vi.fn(async () => undefined);
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: (instanceId: string) => ({
+          status: vi.fn(async () => ({ status: "errored" })),
+          sendEvent: vi.fn(async () => undefined),
+        }),
+      },
+    }).env;
+    // Deploy-params snapshot exists (parked chat flow): revival is possible.
+    await env.SESSION_STATE.put("instanceParams:flow-agent-1", JSON.stringify({ agentId: "a1", graph: { nodes: [] }, ownerId: "o1" }));
+    await queueMessages(
+      { messages: [{ body: { event_id: "ev-x", instance_id: "flow-agent-1", channel: "telegram", message: { session_id: "tg:1", text: "hi", sender: "User" }, type: "message", timestamp: "t" } }] } as unknown as Parameters<typeof queueMessages>[0],
+      env,
+    );
+    // Fresh instance created under a rotated id (terminal ids can't be reused).
+    expect(createFn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "flow-agent-1-r0",
+        params: expect.objectContaining({ agentId: "a1", instanceId: "flow-agent-1-r0", ownerId: "o1", instanceMode: "deploy" }),
+      }),
+    );
+    // The chat is re-pointed at the revived instance and the rotation advances.
+    expect(await env.SESSION_STATE.get("instanceAlias:flow-agent-1")).toBe("flow-agent-1-r0");
+    expect(await env.SESSION_STATE.get("instanceRot:flow-agent-1")).toBe("1");
+  });
+
+  it("routes subsequent inbounds straight to the aliased (revived) instance", async () => {
+    const createFn = vi.fn(async () => undefined);
+    const seenIds: string[] = [];
+    const sends: string[] = [];
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: (instanceId: string) => {
+          seenIds.push(String(instanceId));
+          return {
+            status: vi.fn(async () => ({ status: "waiting" })),
+            sendEvent: vi.fn(async () => {
+              sends.push(String(instanceId));
+            }),
+          };
+        },
+      },
+    }).env;
+    await env.SESSION_STATE.put("instanceAlias:flow-agent-1", "flow-agent-1-r0");
+    await env.SESSION_STATE.put("instanceParams:flow-agent-1", JSON.stringify({ agentId: "a1", graph: { nodes: [] }, ownerId: "o1" }));
+    await queueMessages(
+      { messages: [{ body: { event_id: "ev-a", instance_id: "flow-agent-1", channel: "telegram", message: { session_id: "tg:1", text: "hello", sender: "User" }, type: "message", timestamp: "t" } }] } as unknown as Parameters<typeof queueMessages>[0],
+      env,
+    );
+    expect(seenIds).toEqual(["flow-agent-1-r0"]);
+    expect(sends).toEqual(["flow-agent-1-r0"]);
+    expect(createFn).not.toHaveBeenCalled();
+  });
+
   it("retries a message that is not a valid InboundEvent", async () => {
     const { env, resumes } = makeEnv();
     const retry = vi.fn();
