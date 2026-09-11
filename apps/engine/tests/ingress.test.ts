@@ -365,6 +365,60 @@ describe("POST /instances (trigger → instance wiring)", () => {
     expect(provisions).toHaveLength(0);
     expect(watches).toHaveLength(0);
   });
+
+  it("rotates a terminal deploy instance onto a fresh id when deploy-params are cached", async () => {
+    const provisions: PollConfig[] = [];
+    const createFn = vi.fn(async () => undefined);
+    const env = makeEnv({
+      AGENT_WORKFLOW: {
+        create: createFn,
+        get: () => ({
+          status: vi.fn(async () => ({ status: "errored" })),
+          sendEvent: vi.fn(async () => undefined),
+        }),
+      },
+      POLL_TRIGGER: {
+        idFromName: (name: string) => ({ tag: `poll:${name}` }),
+        get: () => ({
+          provision: vi.fn(async (cfg: PollConfig) => void provisions.push(cfg)),
+        }),
+      },
+      SCHEDULER_TRIGGER: {
+        idFromName: () => ({ tag: "s" }),
+        get: () => ({ provision: vi.fn(async () => {}) }),
+      },
+      DATA_STORE: {
+        idFromName: () => ({ tag: "d" }),
+        get: () => ({ addWatch: vi.fn(async () => {}) }),
+      },
+    }).env;
+    // Seed the deploy-params snapshot so the rotation knows what to revive.
+    await env.SESSION_STATE.put(
+      "instanceParams:inst-terminal",
+      JSON.stringify({ agentId: "a1", graph: { nodes: [] }, ownerId: "o1" }),
+    );
+    const res = await handleFetch(
+      new Request("http://engine/instances", {
+        method: "POST",
+        body: JSON.stringify({
+          agentId: "a1",
+          instanceId: "inst-terminal",
+          ownerId: "o1",
+          mode: "resume_or_create",
+          graph: { nodes: [] },
+        }),
+      }),
+      env,
+    );
+    const json = (await res.json()) as { ok: boolean; instanceId: string; resumed: boolean };
+    expect(res.status).toBe(200);
+    expect(json.resumed).toBe(true);
+    expect(json.instanceId).toBe("inst-terminal-r0");
+    expect(createFn).toHaveBeenCalledTimes(1);
+    expect(createFn.mock.calls[0][0].id).toBe("inst-terminal-r0");
+    expect(await env.SESSION_STATE.get("instanceAlias:inst-terminal")).toBe("inst-terminal-r0");
+    expect(await env.SESSION_STATE.get("instanceRot:inst-terminal")).toBe("1");
+  });
 });
 
 describe("queue() consumer", () => {
@@ -385,7 +439,7 @@ describe("queue() consumer", () => {
     expect(resumes[0].instanceId).toBe("inst-1");
     expect(resumes[0].resume).toEqual({
       type: INBOUND_EVENT_TYPE,
-      payload: { event_id: "ev-1", channel: "web-chat", message, payload: undefined, timestamp: "t" },
+      payload: { event_id: "ev-1", type: "message", channel: "web-chat", message, payload: undefined, timestamp: "t" },
     });
   });
 

@@ -25,7 +25,7 @@ describe("workflowsStep", () => {
     expect(calls).toEqual(["condition"]);
   });
 
-  it("runs nested calls inline (no step.do inside a step callback)", async () => {
+  it("passes every call through to step.do (nesting is inlined by the interpreter's per-node guard)", async () => {
     const calls: string[] = [];
     const step = fakeStep(async (name, cb) => {
       calls.push(name);
@@ -34,13 +34,15 @@ describe("workflowsStep", () => {
     const s = workflowsStep(step as unknown as WorkflowStep);
 
     const result = await s("http_request", async () => {
-      // Simulates the executor's inner call running inside the outer durable step.
+      // workflowsStep is a raw bridge: the interpreter wraps each node in its
+      // own guardedStep, which is what runs an inner call inline instead of
+      // parking a step inside another step. The bridge itself always delegates.
       const inner = await s("https://api.example.com", async () => "inner");
       return `outer+${inner}`;
     });
 
     expect(result).toBe("outer+inner");
-    expect(calls).toEqual(["http_request"]);
+    expect(calls).toEqual(["http_request", "https://api.example.com"]);
   });
 
   it("resets the guard between separate nodes", async () => {

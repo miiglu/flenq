@@ -10,19 +10,19 @@ import { and, desc, eq } from "drizzle-orm";
 import { buildRegistry, Interpreter } from "@flenq/engine";
 import type { DataAdapter, NodeResult, Step } from "@flenq/engine";
 import type { FlowGraph } from "@flenq/shared";
-import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type WorkflowStepEvent } from "cloudflare:workers";
+import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type WorkflowStepEvent, type WorkflowSleepDuration } from "cloudflare:workers";
 import { workflowsStep } from "./step";
 import { workersAiAdapter, r2MediaResolver } from "./adapters/ai";
 import { stagehandBrowserAdapter } from "./adapters/browser";
 import { storageAdapter } from "./adapters/storage";
 import { dataAdapter, apiSecretsResolver } from "./adapters/data";
-import { apiFlowResolver } from "./adapters/flow";
+import { apiAgentGraphResolver, apiFlowResolver } from "./adapters/flow";
 import { apiScriptResolver } from "./adapters/script";
 import { fetchSecrets } from "./adapters/secrets";
 import { memoryStore } from "./adapters/memory";
 import { chatAdapter } from "./adapters/chat";
 import { codeRunnerAdapter } from "./adapters/codeRunner";
-import { collectSecretNames } from "@flenq/shared";
+import { collectSecretNames, eventPassesListenGate, waitListenHold } from "@flenq/shared";
 import { createEngineDb, type EngineDb } from "./db/client";
 import { journals } from "./db/schema";
 import type { AgentParams } from "./params";
@@ -32,7 +32,8 @@ import type { Env } from "./env";
 // types against /^[a-zA-Z0-9_][a-zA-Z0-9-_]*$/ (no dots), hence the underscore.
 import { INBOUND_EVENT_TYPE } from "./inbound";
 export { INBOUND_EVENT_TYPE };
-const WAIT_TIMEOUT = "24 hours";
+
+const DEFAULT_PARK_TIMEOUT = "24 hours";
 
 /**
  * Resolve whether live streaming is enabled for a flow by scanning its
@@ -58,7 +59,7 @@ interface InboundResume {
 
 export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
   async run(event: WorkflowEvent<AgentParams>, step: WorkflowStep): Promise<void> {
-    const { graph, initialInput } = event.payload;
+    const { graph: stampedGraph, initialInput } = event.payload;
 
     const registry = buildRegistry({
       ai: workersAiAdapter(this.env.AI, this.env.FLENQ_AI_GATEWAY, { mediaResolver: this.env.ROOT_STORAGE ? r2MediaResolver(this.env.ROOT_STORAGE) : undefined }),
@@ -78,6 +79,29 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       const durableStep = workflowsStep(step);
     const db = createEngineDb(this.env.DB);
     const instanceId = event.payload.instanceId;
+
+    // Park duration: per-instance `parkTimeout` wins, then the engine binding,
+    // then "24 hours". A Wait / Listen block's `hold` override wins over all of
+    // these (computed each turn below). The timeout only controls the re-park
+    // cadence, not the liveness policy — deployed instances loop and re-park
+    // forever, so the flow still answers every inbound regardless of this value.
+    let parkTimeout = (event.payload.parkTimeout ?? this.env.PARK_TIMEOUT ?? DEFAULT_PARK_TIMEOUT) as WorkflowSleepDuration;
+
+    // Edit-flow propagation (deploy): re-read the agent's CURRENT canvas from
+    // the API before every turn so edits saved in the editor reach live (parked)
+    // instances immediately — not just on the next deploy/revive. Falls back to
+    // the provisioning snapshot when the API is unavailable or the agent is gone.
+    const resolveAgentGraph = apiAgentGraphResolver(this.env, event.payload.ownerId);
+    const currentGraph = async (): Promise<Record<string, unknown>> => {
+      if (!event.payload.agentId) return stampedGraph as Record<string, unknown>;
+      try {
+        const live = await resolveAgentGraph(event.payload.agentId, event.payload.ownerId);
+        return (live as unknown as Record<string, unknown>) ?? (stampedGraph as Record<string, unknown>);
+      } catch (err) {
+        console.error(`[workflow] live graph resolve failed agent=${event.payload.agentId}`, err);
+        return stampedGraph as Record<string, unknown>;
+      }
+    };
 
     let pending: Record<string, unknown> | undefined = initialInput;
     let turn = 0;
@@ -103,13 +127,37 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         },
       )) as InboundResume | undefined;
 
-      // Run the graph for the initial deploy turn and for every resumed inbound.
-      // Idle re-parks (timeout) skip the turn entirely.
+      // Run the graph for the initial deploy turn and for every resumed inbound
+      // that passes the listen gate. Idle re-parks (timeout) skip the turn.
+      const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
       if (first || resumed) {
-        const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
-        await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId, event.payload.agentId, turn);
-        turn += 1;
-        first = false;
+        const graph = await currentGraph();
+        // The Wait / Listen block's `hold` overrides the internal park timeout
+        // (per-instance parkTimeout → engine binding → "24 hours").
+        const hold = waitListenHold(graph);
+        if (hold) parkTimeout = hold as WorkflowSleepDuration;
+
+        if (first) {
+          // The initial deploy turn always runs — its input is the deploy
+          // config, not a real inbound event, so no listener gate applies.
+          await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId, event.payload.agentId, turn);
+          turn += 1;
+          first = false;
+        } else {
+          // Listen gate (spec §5): when the graph has Wait / Listen blocks, a
+          // deployed flow is only woken when the inbound matches at least one
+          // block's filter (Listen for / Channel / When). Non-matching events
+          // are dropped here — the flow re-parks and keeps waiting.
+          const gate = eventPassesListenGate(graph, input);
+          if (gate.passes) {
+            await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId, event.payload.agentId, turn);
+            turn += 1;
+          } else {
+            console.log(
+              `[workflow] listen gate idle instance=${instanceId} listeners=${gate.listeners} type=${String(input.type)} channel=${String(input.channel)}`,
+            );
+          }
+        }
       }
 
       // One-shot test runs finish; deployed flows park and stay alive.
@@ -121,7 +169,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       try {
         next = (await step.waitForEvent("wait-for-inbound", {
           type: INBOUND_EVENT_TYPE,
-          timeout: WAIT_TIMEOUT,
+          timeout: parkTimeout,
         })) as WorkflowStepEvent<unknown>;
       } catch (err) {
         // Idle timer elapsed (waitForEvent throws on timeout) — this is NOT an
@@ -210,6 +258,14 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           agentId,
           instanceId,
           sessionId: turnSessionId,
+          // Channel connection that owns this turn — set by the connector on the
+          // inbound event (`telegramUpdateToInbound` → InboundEvent.connectionId)
+          // so a generic chat_output can address its reply on the same bot that
+          // received the message. Pinned per-node config still wins (executor
+          // prefers config.connectionId).
+          ...((input as { connectionId?: unknown }).connectionId
+            ? { connectionId: (input as { connectionId?: unknown }).connectionId }
+            : {}),
           ts: Date.now(),
           // Streaming toggle from the flow's chat_output "Stream response" config
           // (default true). The agent executor reads this to decide whether to emit

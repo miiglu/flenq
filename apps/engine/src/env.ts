@@ -177,6 +177,9 @@ export interface Env {
   SCHEDULER_TRIGGER?: SchedulerTriggerBinding;
   /** Deployment target: development | staging | production. */
   FLENQ_ENV: string;
+  /** Default park duration for deployed instances (a Cloudflare duration string
+   *  like "24 hours"). Per-instance `parkTimeout` overrides this. */
+  PARK_TIMEOUT?: string;
   /** Optional AI Gateway id (dashboard-provisioned). Omit to call Workers AI directly. */
   FLENQ_AI_GATEWAY?: string;
   /** Builder voice STT backend: "nova3" (default) or "flux". Flux has been

@@ -98,5 +98,5 @@ export async function runExecutor(
   if (input.signal.aborted) {
     throw new Error(`Node ${input.nodeType} aborted`);
   }
-  return input.step(input.nodeType, () => fn(input.config, input.step));
+  return input.step(`${input.nodeType}:${input.nodeId}`, () => fn(input.config, input.step));
 }

@@ -46,6 +46,13 @@ export const InboundEvent = z.object({
   channel: z.string().optional(),
   message: Message.optional(),
   payload: z.record(z.unknown()).optional(), // non-chat webhook/cron data
+  /**
+   * Serialized channel connection id that owns this inbound (e.g. the telegram
+   * connection row). The engine threads it into the run globals so a generic
+   * `chat_output` can address its reply on the same bot that received the
+   * message — without hard-coding a connectionId on the node.
+   */
+  connectionId: z.string().optional(),
   timestamp: z.string().optional(),
 });
 export type InboundEvent = z.infer<typeof InboundEvent>;

@@ -1,4 +1,5 @@
 import { AiProvider, Channel } from "../enums";
+import { InboundEvent } from "../message/message";
 
 /** One entry in a `loadOptionsMethod`-driven picker: a display name and the
  *  value stored in config (the value is what flows into the graph/executor).
@@ -139,6 +140,31 @@ export const CHANNELS: ResolvedOptions = [
   { name: "SMS", value: Channel.Sms },
 ];
 
+/**
+ * Event kinds a Wait / Listen block can gate on — "Any event" plus every
+ * `InboundEvent.type`, derived from the shared schema so the picker can never
+ * drift from what the queue delivers.
+ */
+export const LISTEN_EVENT_KINDS: ResolvedOptions = [
+  { name: "Any event", value: "any" },
+  ...InboundEvent.shape.type.options.map((t) => ({
+    name:
+      t === "message"
+        ? "Chat message"
+        : t === "webhook"
+          ? "Webhook / trigger"
+          : t === "cron"
+            ? "Schedule (cron)"
+            : t === "approval"
+              ? "Approval"
+              : "Data change",
+    value: t,
+  })),
+];
+
+/** Channels a Wait / Listen block can gate on — "Any channel" + every platform channel. */
+export const CHANNELS_WITH_ANY: ResolvedOptions = [{ name: "Any channel", value: "any" }, ...CHANNELS];
+
 /** BYOD database connections. Real connections are user-defined (resolved from
  *  the account at runtime); these are the curated defaults the editor/builder
  *  can reference today. */
@@ -178,6 +204,10 @@ export function resolveLoadedOptions(method: string | undefined, config?: Record
       return AI_PROVIDERS;
     case "channels":
       return CHANNELS;
+    case "channelsWithAny":
+      return CHANNELS_WITH_ANY;
+    case "eventKinds":
+      return LISTEN_EVENT_KINDS;
     case "connections":
       return CONNECTIONS;
     case "timezones":

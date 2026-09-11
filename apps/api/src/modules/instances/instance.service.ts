@@ -130,15 +130,23 @@ export async function createInstanceService(
   try {
     // provision Workflow via engine service binding
     const req = new Request("http://engine/instances", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agentId: input.agentId, instanceId, graph, ownerId: user.id, initialInput: input.config ?? {}, mode: "resume_or_create", instanceMode: mode === "create" ? "test" : "deploy" }),
-    }) as unknown as never;
-    const res = (await env.ENGINE.fetch(req as never)) as Response;
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new HttpError(502, `Engine failed to create instance: ${text}`);
-    }
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            agentId: input.agentId,
+            instanceId,
+            graph,
+            ownerId: user.id,
+            initialInput: input.config ?? {},
+            mode: "resume_or_create",
+            instanceMode: mode === "create" ? "test" : "deploy",
+          }),
+        }) as unknown as never;
+        const res = (await env.ENGINE.fetch(req as never)) as Response;
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new HttpError(502, `Engine failed to create instance: ${text}`);
+        }
   } catch (e) {
     if (e instanceof HttpError) throw e;
     throw new HttpError(502, `Engine unreachable: ${String(e)}`);

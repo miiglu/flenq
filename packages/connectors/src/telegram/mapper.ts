@@ -135,6 +135,7 @@ export function telegramUpdateToInbound(update: TelegramUpdate, context: Telegra
     instance_id: context.instanceId,
     type: "message",
     channel: TELEGRAM_CHANNEL,
+    connectionId: context.connectionId,
     timestamp: now,
     message: {
       session_id: telegramSessionId(message.chat),

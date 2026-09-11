@@ -59,12 +59,49 @@ function buildEvent(body: Record<string, unknown>): InboundEvent | { error: stri
 /** KV key prefix for the deploy-params snapshot (instance id → graph/agent/owner). */
 const INSTANCE_PARAMS_PREFIX = "instanceParams:";
 
-/** Persist the deploy snapshot (instance id → graph/agent/owner). Parked deployed
+/** Persist the deploy snapshot (instance id → graph/agent/owner/park). Parked deployed
  *  flows keep this as their provisioning blueprint — the rotation escape valve
  *  (terminate + fresh id) consumes it to re-create a run with a new instance id.
  *  Editor test runs (`instanceMode: "test"`) are one-shot and skip the cache. */
-async function cacheInstanceParams(env: Env, instanceId: string, params: { agentId: string; graph: Record<string, unknown>; ownerId?: string }): Promise<void> {
+async function cacheInstanceParams(env: Env, instanceId: string, params: { agentId: string; graph: Record<string, unknown>; ownerId?: string; parkTimeout?: string }): Promise<void> {
   await env.SESSION_STATE.put(`${INSTANCE_PARAMS_PREFIX}${instanceId}`, JSON.stringify(params));
+}
+
+/**
+ * Rotation escape valve for a burnt (terminal) deploy instance. Cloudflare never
+ * lets us re-use a terminal workflow id, so instead of failing we rotate onto a
+ * FRESH id derived from the canonical one, re-provision triggers from the params
+ * snapshot, and re-point the chat at it via a persistent `instanceAlias:<id>`
+ * KV mapping (with an `instanceRot:<id>` counter so rotations always move to a
+ * never-used id). Both the queue consumer and the POST /instances deploy path
+ * use this, so a redeploy collision self-heals instead of going dark.
+ */
+async function reviveTerminalInstance(env: Env, targetId: string, cached: { agentId: string; graph: Record<string, unknown>; ownerId?: string; parkTimeout?: string }): Promise<string> {
+  const rot = Number((await env.SESSION_STATE.get(`instanceRot:${targetId}`)) ?? "0");
+  const suffix = `-r${rot}`;
+  const base = targetId.length + suffix.length > 64 ? targetId.slice(0, 64 - suffix.length) : targetId;
+  const newId = `${base}${suffix}`;
+  const params: AgentParams = {
+    agentId: cached.agentId,
+    instanceId: newId,
+    graph: cached.graph,
+    ownerId: cached.ownerId,
+    instanceMode: "deploy",
+    ...(cached.parkTimeout ? { parkTimeout: cached.parkTimeout } : {}),
+  };
+  await env.AGENT_WORKFLOW.create({ id: newId, params });
+  if (cached.ownerId) {
+    await provisionTriggers(
+      cached.graph,
+      env,
+      { instanceId: newId, agentId: cached.agentId, ownerId: cached.ownerId },
+      { instanceMode: "deploy" },
+    );
+  }
+  await cacheInstanceParams(env, newId, cached);
+  await env.SESSION_STATE.put(`instanceAlias:${targetId}`, newId);
+  await env.SESSION_STATE.put(`instanceRot:${targetId}`, String(rot + 1));
+  return newId;
 }
 
 /** True when Workflows reports the instance already reached a finite state
@@ -123,10 +160,15 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     // ("create") is a canvas test; everything else is a deploy.
     const instanceMode: "test" | "deploy" = body.instanceMode ?? (mode === "create" ? "test" : "deploy");
     let resumed = false;
+    let liveInstanceId = body.instanceId;
     if (mode === "resume_or_create") {
+      // The chat may already be aliased to a rotated (revived) instance — route
+      // the status check at the live id, never the stale canonical one.
+      const alias = await env.SESSION_STATE.get(`instanceAlias:${body.instanceId}`);
+      const targetId = (alias as string | null) ?? body.instanceId;
       let existing: Awaited<ReturnType<Env["AGENT_WORKFLOW"]["get"]>> | null = null;
       try {
-        existing = await env.AGENT_WORKFLOW.get(body.instanceId);
+        existing = await env.AGENT_WORKFLOW.get(targetId);
       } catch {
         existing = null;
       }
@@ -138,22 +180,49 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
           status = null;
         }
       }
-      if (existing && status && !["complete", "terminated", "errored"].includes(status.status)) {
+      const terminal = !existing || !status || ["complete", "terminated", "errored"].includes(status.status);
+      if (!terminal) {
         resumed = true;
+        liveInstanceId = targetId;
         if (body.ownerId) {
           await provisionTriggers(body.graph, env, {
-            instanceId: body.instanceId,
+            instanceId: targetId,
             agentId: body.agentId,
             ownerId: body.ownerId,
           }, { instanceMode });
         }
         // Deliver the initial input as an inbound event so a resumed instance
         // wakes and runs the new input through the graph.
-        if (body.initialInput && status.status === "waiting") {
-          await existing.sendEvent({
+        if (body.initialInput && status!.status === "waiting") {
+          await existing!.sendEvent({
             type: INBOUND_EVENT_TYPE,
             payload: { event_id: crypto.randomUUID(), channel: "resume", payload: body.initialInput, timestamp: new Date().toISOString() },
           });
+        }
+      } else if (body.instanceId === targetId) {
+        // Terminal/missing and un-aliased: try the rotation from the deploy
+        // snapshot. First-ever deploys have no snapshot and legitimately fall
+        // through to the fresh `create` below; redeploy collisions rotate.
+        const cached = JSON.parse(
+          (await env.SESSION_STATE.get(`${INSTANCE_PARAMS_PREFIX}${body.instanceId}`)) ?? "null",
+        ) as { agentId: string; graph: Record<string, unknown>; ownerId?: string } | null;
+        if (cached) {
+          liveInstanceId = await reviveTerminalInstance(env, body.instanceId, cached);
+          resumed = true;
+          log.warn("instance.revived", "instance terminal — revived on a fresh instance id", {
+            instanceId: body.instanceId,
+            rotatedId: liveInstanceId,
+          });
+          if (body.initialInput && Object.keys(body.initialInput).length > 0) {
+            const fresh = await env.AGENT_WORKFLOW.get(liveInstanceId);
+            const st = await fresh.status();
+            if (st.status === "waiting") {
+              await fresh.sendEvent({
+                type: INBOUND_EVENT_TYPE,
+                payload: { event_id: crypto.randomUUID(), channel: "resume", payload: body.initialInput, timestamp: new Date().toISOString() },
+              });
+            }
+          }
         }
       }
     }
@@ -168,6 +237,7 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
             ownerId: body.ownerId,
             initialInput: body.initialInput,
             instanceMode,
+            ...(body.parkTimeout ? { parkTimeout: body.parkTimeout } : {}),
           },
         });
       } catch (err) {
@@ -200,17 +270,18 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
         agentId: body.agentId,
         graph: body.graph,
         ownerId: body.ownerId,
+        ...(body.parkTimeout ? { parkTimeout: body.parkTimeout } : {}),
       });
     }
     log.info(resumed ? "instance.resumed" : "instance.created", undefined, {
       trace: body.instanceId,
-      instanceId: body.instanceId,
+      instanceId: liveInstanceId,
       agentId: body.agentId,
       ownerId: body.ownerId,
       sessionId: body.sessionId,
       resumed,
     });
-    return new Response(JSON.stringify({ ok: true, instanceId: body.instanceId, resumed }), { status: resumed ? 200 : 201 });
+    return new Response(JSON.stringify({ ok: true, instanceId: liveInstanceId, resumed }), { status: resumed ? 200 : 201 });
   }
 
   // Instance control (workflow lifecycle API): pause / resume / terminate a live
@@ -246,6 +317,18 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     const status = await handle.status().catch(() => null);
     log.info("instance.control", undefined, { instanceId, action, status: status?.status });
     return new Response(JSON.stringify({ ok: true, instanceId, action, status: status?.status }), { status: 200 });
+  }
+
+  // Instance teardown (DELETE services): removes the deploy snapshot + rotation
+  // pointers so a deleted flow can never be revived by the queue consumer.
+  // Idempotent — safe to call after the Workflow is already gone.
+  if (request.method === "DELETE" && instanceMatch) {
+    const instanceId = decodeURIComponent(instanceMatch[1]);
+    await env.SESSION_STATE.delete(`${INSTANCE_PARAMS_PREFIX}${instanceId}`);
+    await env.SESSION_STATE.delete(`instanceAlias:${instanceId}`);
+    await env.SESSION_STATE.delete(`instanceRot:${instanceId}`);
+    log.info("instance.cache.cleared", undefined, { instanceId });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }
 
   // Local/dev event inlet — enqueues an InboundEvent onto INBOUND_QUEUE so the
@@ -651,9 +734,11 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
 
     const payload = {
       event_id: ev.event_id,
+      type: ev.type,
       channel: ev.channel,
       message: ev.message,
       payload: ev.payload,
+      ...(ev.connectionId ? { connectionId: ev.connectionId } : {}),
       timestamp: ev.timestamp,
     };
 
@@ -669,7 +754,7 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
     try {
       const cached = JSON.parse(
         (await env.SESSION_STATE.get(`${INSTANCE_PARAMS_PREFIX}${targetId}`)) ?? "null",
-      ) as { agentId: string; graph: Record<string, unknown>; ownerId?: string } | null;
+      ) as { agentId: string; graph: Record<string, unknown>; ownerId?: string; parkTimeout?: string } | null;
       const alias = await env.SESSION_STATE.get(`instanceAlias:${targetId}`);
       const liveId = alias ?? targetId;
 
@@ -690,29 +775,7 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
       }
 
       if (terminal && cached) {
-        const rot = Number((await env.SESSION_STATE.get(`instanceRot:${targetId}`)) ?? "0");
-        const suffix = `-r${rot}`;
-        const base = targetId.length + suffix.length > 64 ? targetId.slice(0, 64 - suffix.length) : targetId;
-        const newId = `${base}${suffix}`;
-        const params: AgentParams = {
-          agentId: cached.agentId,
-          instanceId: newId,
-          graph: cached.graph,
-          ownerId: cached.ownerId,
-          instanceMode: "deploy",
-        };
-        await env.AGENT_WORKFLOW.create({ id: newId, params });
-        if (cached.ownerId) {
-          await provisionTriggers(
-            cached.graph,
-            env,
-            { instanceId: newId, agentId: cached.agentId, ownerId: cached.ownerId },
-            { instanceMode: "deploy" },
-          );
-        }
-        await cacheInstanceParams(env, newId, cached);
-        await env.SESSION_STATE.put(`instanceAlias:${targetId}`, newId);
-        await env.SESSION_STATE.put(`instanceRot:${targetId}`, String(rot + 1));
+        const newId = await reviveTerminalInstance(env, targetId, cached);
         elog.warn("inbound.revived", "instance terminal — revived on a fresh instance id", {
           instanceId: targetId,
           rotatedId: newId,

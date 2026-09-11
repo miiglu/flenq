@@ -64,12 +64,27 @@ export const delayExecutor: Executor = async (input: ExecutorInput): Promise<Rec
 };
 
 /**
- * Wait / Listen executor — surfaces the inbound event that woke the current
- * turn (message, payload, channel, timestamp) as the node's output, so
- * downstream blocks can bind e.g. `{{step.<id>.message}}`. The durable wait
- * itself is owned by the runtime loop (`step.waitForEvent` between turns);
- * this node only exposes the event at its position in the flow.
+ * Wait / Listen executor — exposes the inbound event that woke the current
+ * turn (message, payload, channel, timestamp, type) as the node's output, so
+ * downstream blocks can bind e.g. `{{step.<id>.message}}`. It also reports
+ * `matched` — whether THIS block's Listen for / Channel / When filter accepted
+ * the event. The durable gate between turns already dropped events no block
+ * matched, so `matched:false` here only appears when several listener blocks
+ * coexist and a sibling block claimed the event. The durable wait itself is
+ * owned by the runtime loop (`step.waitForEvent` between turns).
  */
 export const waitForInboundExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-  return runExecutor(input, async () => ({ ...(input.input ?? {}) }));
+  return runExecutor(input, async (config) => {
+    const event = (input.input ?? {}) as Record<string, unknown>;
+    const listen = config.listen;
+    const channel = config.channel;
+    const schema = config.conditions as Parameters<typeof evaluateConditions>[0] | undefined;
+    const kindOk = !listen || listen === "any" || event.type === listen;
+    const channelOk = !channel || channel === "any" || event.channel === channel;
+    const whenOk =
+      !schema || !Array.isArray(schema.conditions) || schema.conditions.length === 0
+        ? true
+        : evaluateConditions(schema);
+    return { matched: kindOk && channelOk && whenOk, ...event };
+  });
 };

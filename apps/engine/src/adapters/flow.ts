@@ -36,3 +36,37 @@ export function apiFlowResolver(
     return data.graph as FlowGraph;
   };
 }
+
+/**
+ * Resolver for the TOP-LEVEL agent graph (`agents.flowGraph`). This is the
+ * edit-flow propagation seam: every deployed (parked) turn re-reads the agent's
+ * CURRENT canvas from the API so edits in the editor reach live instances
+ * immediately. Falls back to `null` (caller uses the provisioning snapshot)
+ * when the API is absent, the agent is gone (404), or the fetch fails.
+ */
+export function apiAgentGraphResolver(
+  env: { API?: Fetcher; INTERNAL_TOKEN?: string },
+  defaultOwnerId?: string,
+): (agentId: string, ownerId?: string) => Promise<FlowGraph | null> {
+  return async (agentId, ownerId) => {
+    const scoped = ownerId ?? defaultOwnerId;
+    if (!env.API) {
+      log.warn("agent-graph.resolve.no-api", "engine has no API service binding", { agentId, ownerId: scoped });
+      return null;
+    }
+    const headers: Record<string, string> = {};
+    if (scoped) headers["x-owner-id"] = scoped;
+    if ((env as Record<string, unknown>)["INTERNAL_TOKEN"]) headers["x-flenq-internal-token"] = String((env as Record<string, unknown>)["INTERNAL_TOKEN"]);
+    const res = await env.API.fetch(`https://api/internal/agents/${encodeURIComponent(agentId)}`, { headers });
+    if (!res.ok) {
+      if (res.status === 404) {
+        log.warn("agent-graph.resolve.404", "API answered 404 for agent", { agentId, ownerId: scoped });
+      } else {
+        log.warn("agent-graph.resolve.failed", "API answered non-ok for agent", { agentId, ownerId: scoped, status: res.status });
+      }
+      return null;
+    }
+    const data = (await res.json()) as { flowGraph?: unknown };
+    return (data.flowGraph as FlowGraph) ?? null;
+  };
+}

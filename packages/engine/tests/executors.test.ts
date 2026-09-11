@@ -544,8 +544,8 @@ describe("waitForInboundExecutor", () => {
     expect(out.payload).toEqual({ approved: true });
   });
 
-  it("returns an empty object when no inbound event is present", async () => {
-    expect(await waitForInboundExecutor(input({}))).toEqual({});
+  it("returns a pass-all gate result when no inbound event is present", async () => {
+    expect(await waitForInboundExecutor(input({}))).toEqual({ matched: true });
   });
 });
 

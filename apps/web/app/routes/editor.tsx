@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderGlobalBar, HeaderGlobalAction, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet } from "@carbon/react";
-import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close } from "@carbon/icons-react";
+import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderGlobalBar, HeaderGlobalAction, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet, Tag } from "@carbon/react";
+import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close, Rocket, StopOutline } from "@carbon/icons-react";
 import { InspectorShell } from "~/components/editor/InspectorShell";
 import { FlowTemplates } from "~/components/editor/FlowTemplates";
 import type { Template } from "~/components/editor/templates";
@@ -13,7 +13,7 @@ import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { LiveViewOverlay } from "~/components/editor/LiveViewOverlay";
 import VoiceBuilder from "~/components/editor/VoiceBuilder";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
-import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, streamJournals, testNode } from "~/lib/api";
+import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listInstances, controlInstance, streamJournals, testNode } from "~/lib/api";
 import type { JournalRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
 import { useAppTheme } from "~/lib/theme";
@@ -64,6 +64,8 @@ export default function Editor() {
   const [agentList, setAgentList] = useState<AgentRecord[]>([]);
   const [runState, setRunState] = useState<{ running: boolean; ok: boolean; msg: string; instanceId?: string } | null>(null);
   const [runInstanceId, setRunInstanceId] = useState<string | null>(null);
+  const [deployState, setDeployState] = useState<{ running: boolean; ok: boolean; msg: string; instanceId?: string } | null>(null);
+  const [deployedInstance, setDeployedInstance] = useState<{ id: string; active: boolean } | null>(null);
   const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
   const [lastOutputs, setLastOutputs] = useState<Record<string, unknown>>({});
   const [edgeExec, setEdgeExec] = useState<Record<string, "active" | "done">>({});
@@ -802,6 +804,26 @@ export default function Editor() {
       .catch(() => { });
   }, [agentId]);
 
+  // Check whether the current agent already has a live deployed instance.
+  useEffect(() => {
+    if (!agentId) { setDeployedInstance(null); return; }
+    let cancelled = false;
+    listInstances()
+      .then((rows) => {
+        if (cancelled) return;
+        const live = Array.isArray(rows)
+          ? rows.find(
+              (r) => r.agentId === agentId
+                && r.active !== false
+                && !["terminated", "errored", "complete"].includes(r.status ?? ""),
+            )
+          : null;
+        setDeployedInstance(live ? { id: live.id, active: true } : null);
+      })
+      .catch(() => { if (!cancelled) setDeployedInstance(null); });
+    return () => { cancelled = true; };
+  }, [agentId]);
+
   // Undo/redo keyboard shortcuts (Cmd/Ctrl+Z, Shift+Z or Ctrl+Y to redo).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1021,12 +1043,51 @@ export default function Editor() {
     setTimeout(() => setRunState(null), 6000);
   }, [agentId, rfNodes, rfEdges, resetExecution]);
 
+  const handleDeploy = useCallback(async () => {
+    const res = validateGraph(fromReactFlow(rfNodes as never, rfEdges as never));
+    if (!res.ok) {
+      setValidation({ ok: false, error: res.error });
+      setTimeout(() => setValidation(null), 3000);
+      return;
+    }
+    if (!agentId) {
+      setFlowName("");
+      setShowSaveFlowModal(true);
+      return;
+    }
+    // Live bot → clicking Stop unpublishes it.
+    if (deployedInstance) {
+      try {
+        setDeployState({ running: true, ok: false, msg: "Stopping…" });
+        await controlInstance(deployedInstance.id, "deactivate");
+        setDeployState({ running: false, ok: true, msg: "Stopped — bot is offline" });
+        setDeployedInstance(null);
+      } catch (err) {
+        setDeployState({ running: false, ok: false, msg: `Stop failed: ${err instanceof Error ? err.message : String(err)}` });
+      }
+      setTimeout(() => setDeployState(null), 4000);
+      return;
+    }
+    // Offline bot → Deploy saves the canvas and creates/resumes the
+    // deterministic flow-<agentId> instance. Idempotent, never destructive.
+    setDeployState({ running: true, ok: true, msg: "Saving + deploying…" });
+    try {
+      const payload = { name: agentList.find((a) => a.id === agentId)?.name ?? "Flow", flowGraph: res.graph };
+      await updateAgent(agentId, payload);
+      const instance = await createInstance({ agentId, mode: "resume_or_create" });
+      setDeployState({ running: false, ok: true, msg: "Deployed", instanceId: instance.id });
+      setDeployedInstance({ id: instance.id, active: true });
+    } catch (e) {
+      setDeployState({ running: false, ok: false, msg: `Deploy failed: ${e instanceof Error ? e.message : String(e)}` });
+    }
+    setTimeout(() => setDeployState(null), 6000);
+  }, [agentId, rfNodes, rfEdges, agentList, deployedInstance]);
+
   const handleExport = useCallback(() => {
     const graph = fromReactFlow(rfNodes as never, rfEdges as never);
     const payload = { name: agentList.find((a) => a.id === agentId)?.name ?? "flow", flowGraph: graph, exportedAt: new Date().toISOString() };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
     a.href = url;
     a.download = `flenq-flow-${(payload.name as string).replace(/\s+/g, "-")}.json`;
     a.click();
@@ -1349,6 +1410,26 @@ export default function Editor() {
             <Button kind="tertiary" size="sm" renderIcon={PlayFilled} onClick={handleRun} disabled={editing || rfNodes.length === 0}>
               {runState?.running ? "Running…" : "Run"}
             </Button>
+            <Button
+              kind={deployedInstance ? "danger--tertiary" : "primary"}
+              size="sm"
+              renderIcon={deployedInstance ? StopOutline : Rocket}
+              onClick={handleDeploy}
+              disabled={editing || rfNodes.length === 0}
+            >
+              {deployState?.running
+                ? (deployedInstance ? "Stopping…" : "Deploying…")
+                : (deployedInstance ? "Stop" : "Deploy")}
+            </Button>
+            {deployedInstance ? (
+              <Tag type="green" size="sm">
+                ● Live
+              </Tag>
+            ) : (
+              <Tag type="gray" size="sm">
+                Offline
+              </Tag>
+            )}
             {execConsole.length > 0 && (
               <Button kind="ghost" size="sm" renderIcon={Restart} iconDescription="Reset execution trace" tooltipPosition="bottom" hasIconOnly onClick={resetExecution} />
             )}
@@ -1412,6 +1493,18 @@ export default function Editor() {
                 subtitle={runState.ok && runState.instanceId ? `${runState.msg} (${runState.instanceId})` : runState.msg}
                 timeout={5000}
                 onCloseButtonClick={() => setRunState(null)}
+                lowContrast
+              />
+            </div>
+          )}
+          {deployState && !deployState.running && (
+            <div className={styles.toast}>
+              <ToastNotification
+                kind={deployState.ok ? "success" : "error"}
+                title={deployState.ok ? "Deployed" : "Deploy failed"}
+                subtitle={deployState.ok && deployState.instanceId ? `${deployState.msg} (${deployState.instanceId})` : deployState.msg}
+                timeout={5000}
+                onCloseButtonClick={() => setDeployState(null)}
                 lowContrast
               />
             </div>

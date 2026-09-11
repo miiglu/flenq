@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
-import { Interpreter } from "../src/interpreter";
+import { Interpreter, guardedStep } from "../src/interpreter";
 import { buildRegistry } from "../src/registry";
 import { InMemoryStore } from "../src/memory";
+import { runExecutor } from "../src/executors/util";
 import type { AiAdapter } from "../src/executors/ai";
+import type { ExecutorRegistry, Step } from "../src/types";
 import type { FlowGraph } from "@flenq/shared";
 
 const registry = buildRegistry();
@@ -366,5 +368,142 @@ describe("Interpreter (trigger_data_change)", () => {
     expect(journal[0]!.success).toBe(true);
     expect(journal[0]!.output).toMatchObject({ table: "orders", kind: "insert" });
     expect((journal[0]!.output.rows as Array<Record<string, unknown>>)[0].status).toBe("paid");
+  });
+});
+
+describe("Interpreter (parallel fan-out)", () => {
+  interface ActiveCounter {
+    inflight: number;
+    max: number;
+    order: string[];
+  }
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // A "slow" block whose durable step sleeps, so concurrent execution of the
+  // step exposes itself as overlapping `inflight` counts. Goes through
+  // runExecutor so the durable step gets the real `${nodeType}:${nodeId}` name.
+  function slowRegistry(active: ActiveCounter): ExecutorRegistry {
+    return {
+      ...registry,
+      slow: (input) =>
+        runExecutor(input, async () => {
+          active.inflight += 1;
+          active.max = Math.max(active.max, active.inflight);
+          active.order.push(input.nodeId);
+          await sleep(25);
+          active.inflight -= 1;
+          return { nodeId: input.nodeId, done: true };
+        }),
+    };
+  }
+
+  // A Step that records every real (non-inlined) durable step issued, and how
+  // many were in flight at once — proving parallel siblings each emitted a
+  // genuine step.do instead of being inlined behind each other.
+  function trackingStep(active: ActiveCounter & { names: string[] }) {
+    const track: Step = async <T>(id: string, fn: () => Promise<T>): Promise<T> => {
+      active.names.push(id);
+      active.inflight += 1;
+      active.max = Math.max(active.max, active.inflight);
+      try {
+        return await fn();
+      } finally {
+        active.inflight -= 1;
+      }
+    };
+    return track;
+  }
+
+  it("runs a dependency-free fan-out concurrently, each as its own durable step", async () => {
+    const work: ActiveCounter = { inflight: 0, max: 0, order: [] };
+    const steps: ActiveCounter & { names: string[] } = { inflight: 0, max: 0, order: [], names: [] };
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "b", type: "slow", config: {} },
+        { id: "c", type: "slow", config: {} },
+        { id: "d", type: "slow", config: {} },
+      ],
+      [
+        { id: "e1", source: "a", target: "b" },
+        { id: "e2", source: "a", target: "c" },
+        { id: "e3", source: "a", target: "d" },
+      ],
+    );
+    const journal = await new Interpreter({
+      registry: slowRegistry(work),
+      step: trackingStep(steps),
+    }).run({ graph: g });
+    expect(journal.map((j) => j.nodeId)).toEqual(["a", "b", "c", "d"]);
+    expect(journal.filter((j) => j.nodeId !== "a").every((j) => j.success)).toBe(true);
+    expect(work.max).toBe(3);
+    expect(steps.names.sort()).toEqual(["slow:b", "slow:c", "slow:d"]);
+  });
+
+  it("falls back to sequential for diamond shapes (sibling depends on sibling)", async () => {
+    const active: ActiveCounter = { inflight: 0, max: 0, order: [] };
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "b", type: "slow", config: {} },
+        { id: "c", type: "slow", config: {} },
+      ],
+      [
+        { id: "e1", source: "a", target: "b" },
+        { id: "e2", source: "a", target: "c" },
+        { id: "e3", source: "b", target: "c" },
+      ],
+    );
+    const journal = await new Interpreter({ registry: slowRegistry(active) }).run({ graph: g });
+    expect(journal.map((j) => j.nodeId)).toEqual(["a", "b", "c"]);
+    expect(active.max).toBe(1);
+  });
+
+  it("fans out in parallel then merges through a single node exactly once", async () => {
+    const active: ActiveCounter = { inflight: 0, max: 0, order: [] };
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook", config: {} },
+        { id: "b", type: "slow", config: {} },
+        { id: "c", type: "slow", config: {} },
+        { id: "d", type: "slow", config: {} },
+        { id: "m", type: "trigger_http_webhook", config: {} },
+      ],
+      [
+        { id: "e1", source: "a", target: "b" },
+        { id: "e2", source: "a", target: "c" },
+        { id: "e3", source: "a", target: "d" },
+        { id: "e4", source: "b", target: "m" },
+        { id: "e5", source: "c", target: "m" },
+        { id: "e6", source: "d", target: "m" },
+      ],
+    );
+    const journal = await new Interpreter({ registry: slowRegistry(active) }).run({ graph: g });
+    const ms = journal.filter((j) => j.nodeId === "m");
+    expect(ms).toHaveLength(1);
+    expect(active.max).toBe(3);
+  });
+
+  it("inlines nested step calls on the same node but keeps siblings durable", async () => {
+    const base: Step = async <T>(id: string, fn: () => Promise<T>): Promise<T> => fn();
+    const called = vi.fn(base);
+
+    const node = guardedStep(called);
+    const flat = await node("agent:a", async () => {
+      // A nested step issued from inside the node's own callback must NOT
+      // reach the durable base — it runs inline inside the outer step.
+      const inner = await node("tool:http_request", async () => ({ ok: true }));
+      return { inner };
+    });
+
+    expect(called).toHaveBeenCalledTimes(1);
+    expect(called.mock.calls[0]![0]).toBe("agent:a");
+    expect(flat).toEqual({ inner: { ok: true } });
+
+    // A FRESH wrapper (a parallel sibling) still emits a real durable step.
+    const sibling = guardedStep(called);
+    await sibling("agent:b", async () => ({ ok: true }));
+    expect(called).toHaveBeenCalledTimes(2);
+    expect(called.mock.calls[1]![0]).toBe("agent:b");
   });
 });

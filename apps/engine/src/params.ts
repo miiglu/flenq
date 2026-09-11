@@ -17,4 +17,8 @@ export interface AgentParams {
    *  Test runs complete after their turn; deployed runs park forever so the flow
    *  stays live and answers every subsequent inbound (chat or webhook). */
   instanceMode?: "test" | "deploy";
+  /** How long a deployed instance re-parks (waits for the next inbound) before it
+   *  loops back and parks again — e.g. "24 hours" or "2 hours". Defaults to
+   *  the engine's `PARK_TIMEOUT` binding or "24 hours". */
+  parkTimeout?: string;
 }

@@ -164,6 +164,6 @@ agentsRoute.openapi(deleteRoute, async (c) => {
   }
   const db = createApiDb(c.env.DB);
   const { id } = c.req.valid("param");
-  await service.deleteAgentService(db, user, id);
+  await service.deleteAgentService(db, c.env, user, id);
   return c.json({ ok: true } as never, 200);
 });
