@@ -83,7 +83,10 @@ export function field<T>(config: Record<string, unknown>, name: string, fallback
 export function requireField(config: Record<string, unknown>, name: string): asserts config is Record<string, unknown> {
   const v = config[name];
   if (v === undefined || v === null || v === "") {
-    throw new Error(`Missing required property "${name}"`);
+    const hint = name === "url"
+      ? " — http_request requires a full url (e.g. https://example.com); if you meant to search the web, use web_search with a query parameter instead."
+      : "";
+    throw new Error(`Missing required property "${name}"${hint}`);
   }
 }
 

@@ -615,7 +615,7 @@ describe("agentExecutor", () => {
     expect(text).toContain("previously captured value");
   });
 
-  it("persists url media refs and lists them for later turns without re-attaching bytes (image history)", async () => {
+  it("persists url media refs but only surfaces them for re-inspection when a vision tool is selected (image history)", async () => {
     const store = new InMemoryStore();
     const prompts: string[] = [];
     const imageSets: Array<Array<{ url?: string }>> = [];
@@ -627,24 +627,32 @@ describe("agentExecutor", () => {
       },
     };
     const exec = agentExecutor(adapter, store);
-    const run = (prompt: string, media?: Array<{ url: string }>) =>
-      exec(input({ config: { provider: "workers-ai", model: "m", prompt, memoryKey: "img_01", tools: [] }, input: media ? { media } : {} }));
+    const run = (prompt: string, media: Array<{ url: string }> | undefined, tools: string[]) =>
+      exec(input({ config: { provider: "workers-ai", model: "m", prompt, memoryKey: "img_01", tools }, input: media ? { media } : {} }));
 
-    await run("look at the image", [{ url: "/media/alice.png" }]);
+    await run("look at the image", [{ url: "/media/alice.png" }], []);
     const stored = await store.load("mem:img_01");
     const storedMedia = stored.find((t) => t.role === "user");
     expect(storedMedia?.media).toMatchObject([{ url: "/media/alice.png" }]);
     expect(imageSets[0]).toMatchObject([{ url: "/media/alice.png" }]);
 
-    await run("compare it to the previous one");
-    // A plain text follow-up never re-attaches the old image as bytes (no forced
-    // vision swap on every turn); the ref is listed in the transcript so the
-    // agent knows the image existed and can re-inspect it via the vision tool.
+    // Plain text follow-up with NO vision tool: the old ref is never re-attached
+    // as bytes and never re-listed — text-only turns stay clean and the agent is
+    // not steered back to an old picture.
+    await run("compare it to the previous one", undefined, []);
     expect(imageSets[1]).toEqual([]);
-    const conversation = prompts[prompts.length - 1];
-    expect(conversation).toContain("/media/alice.png");
-    expect(conversation).toContain("earlier in this conversation");
-    expect(conversation).not.toContain("re-attached");
+    const clean = prompts[prompts.length - 1];
+    expect(clean).not.toContain("/media/alice.png");
+    expect(clean).not.toContain("re-inspect");
+
+    // Same follow-up WITH the vision tool selected: still no byte re-attach, but
+    // the ref is now offered for explicit re-inspection (the model can look at
+    // the old picture again when the user asks about it).
+    await run("compare it to the previous one", undefined, ["vision"]);
+    expect(imageSets[2]).toEqual([]);
+    const withVision = prompts[prompts.length - 1];
+    expect(withVision).toContain("/media/alice.png");
+    expect(withVision).toContain("re-inspect");
   });
 
   it("invokes a callable with an embedded schema and passes model args through", async () => {

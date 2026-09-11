@@ -65,13 +65,11 @@ const MAX_TOOL_OBSERVATION_CHARS = 2000;
  *  at the call boundary anyway, so a full-ceiling reservation here is both
  *  wrong (kills history) and unnecessary (the call clamps by real input). */
 const REPLY_OUTPUT_ALLOWANCE = 4_096;
-/** Cap on how many prior-turn image refs are listed for the model (so it can
- *  re-inspect one through the `vision` tool when the user actually asks about
- *  it). Prior images are never auto-attached as bytes to every later prompt —
- *  that would force the vision-model swap on plain text follow-ups and keep
- *  steering the model back to the old picture. */
+/** Cap on how many prior-turn image refs are listed for re-inspection. Only
+ *  used when the agent has a `vision` tool selected — the model can then look
+ *  at an old picture again if the user asks. Without the tool the list is
+ *  empty, so text-only follow-ups are never steered back to an old image. */
 const MAX_LISTED_HISTORY_IMAGES = 6;
-
 /**
  * Editor binding examples embedded in tool descriptions (e.g. the vision block's
  * imageUrl help text — "the image to analyze: a chat attachment
@@ -254,6 +252,23 @@ export function describeTools(map: Record<string, ToolDef>): string {
 const TOOL_NAME_RE = /TOOL:\s*([a-zA-Z0-9_-]+)/gi;
 const ANSWER_RE = /^ANSWER:\s*([\s\S]*)$/i;
 const PROTO_ANNOUNCE_RE = /^\s*(?:TOOL\s*:|ANSWER\s*:|<{2})/i;
+
+/**
+ * Compact, typed summary of a tool's expected arguments, used to self-correct a
+ * failed call (e.g. `http_request expects: url(string): the target URL, …`).
+ * Short descriptions keep the observation within the truncation cap while still
+ * telling a weak model exactly which fields to fill in next.
+ */
+function toolArgsHint(map: Record<string, ToolDef>, name: string): string {
+  const schema = map[name]?.schema;
+  if (!Array.isArray(schema) || schema.length === 0) return "(tool takes no documented parameters)";
+  return schema
+    .map((p) => {
+      const desc = p.description ? sanitizeToolDescription(p.description).replace(/\s+/g, " ").trim().slice(0, 90) : "";
+      return `${p.name}(${p.type})${desc ? `: ${desc}` : ""}`;
+    })
+    .join(", ");
+}
 
 /**
  * Native function calling (spec §5.8): when the builder/enabled run passes
@@ -650,11 +665,10 @@ export const agentExecutor = (
       const visionApiKey = field<string>(config, "visionApiKey", "");
       // THIS turn's attachments (config `images` + chat inbound's media refs),
       // normalized to `MediaRef[]`. Only THIS turn's images swap the adapter to
-      // a vision model. Prior-turn images are never auto-attached as bytes again
-      // — that forced the vision swap (and its "image attached" note) onto every
-      // later text turn, making the agent re-answer about an old picture for the
-      // rest of the conversation. Instead recent ones are listed as refs below,
-      // and the agent re-inspects one on request through the `vision` tool.
+      // a vision model. Prior-turn images are never re-attached — neither as
+      // bytes nor as a text note on later turns — so a plain text follow-up
+      // ("okay nice", "let's move on") stays on the fast text model and the
+      // agent never re-answers about an old picture it was shown before.
       const turnImages: MediaRef[] = visionDisabled(visionModel)
         ? []
         : [
@@ -685,22 +699,24 @@ export const agentExecutor = (
       const history: MemoryTurn[] = key && memory ? await memory.load(key) : [];
 
       // Image history (spec §2.3): prior turns persist url-based media refs (see
-      // `turnMedia` below). They are NOT re-attached as bytes — a plain text
-      // follow-up ("can we continue?", "what else?") must stay on the fast text
-      // model and never be steered back to an old picture. The recent unique
-      // refs are listed in the transcript instead, so the agent knows the images
-      // existed and can re-inspect one via the `vision` tool when the user asks
-      // about it.
-      const historyRefs: MediaRef[] = [...history]
-        .reverse()
-        .flatMap((t) => t.media ?? [])
-        .filter((ref, idx, all) => !!ref.url && idx === all.findIndex((r) => r.url === ref.url))
-        .slice(0, MAX_LISTED_HISTORY_IMAGES);
+      // `turnMedia` below) so the transcript stays durable. They are NEVER
+      // surfaced on text-only turns unless the agent has a `vision` tool — then
+      // a bounded list is offered purely as re-inspection fodder for when the
+      // user explicitly asks about an old picture. No vision tool → empty list,
+      // so a plain text follow-up ("okay nice", "let's move on") stays on the
+      // fast text model and is never steered back to an old image.
       const images: MediaRef[] = turnImages;
+      const historyRefs: MediaRef[] = canReinspect
+        ? [...history]
+            .reverse()
+            .flatMap((t) => t.media ?? [])
+            .filter((ref, idx, all) => !!ref.url && ref.url.length > 0 && idx === all.findIndex((r) => r.url === ref.url))
+            .slice(0, MAX_LISTED_HISTORY_IMAGES)
+        : [];
       const mediaNote =
         attachmentHint +
         (historyRefs.length > 0
-          ? `\n\n(You were shown image${historyRefs.length > 1 ? "s" : ""} earlier in this conversation: ${historyRefs.map((r) => `"${r.url}"`).join(", ")}.${canReinspect ? " If the user asks about one of them, inspect it again with the vision tool using its ref." : ""})`
+          ? `\n\n(Prior images you can re-inspect with the vision tool if the user asks about one of them: ${historyRefs.map((r) => `"${r.url}"`).join(", ")}. Requesting the vision tool's ref for an old image is permitted; mentioning them in a plain reply that does not ask about them is not.)`
           : "");
 
       // Durable semantic recall (memory adapter). Enriches the prompt with
@@ -992,6 +1008,7 @@ export const agentExecutor = (
           // fix available (valid action values / tool names), instead of the
           // executor silently falling through to another action.
           let result: unknown;
+          let hint = "";
           for (let c = 0; c < calls.length; c++) {
             const { name, args } = calls[c];
             const def = toolMap[name];
@@ -1041,9 +1058,17 @@ export const agentExecutor = (
                   ...(ok ? {} : { error: (result as Record<string, unknown>).error }),
                 });
               }
+              // Failed calls carry a self-correction hint: the tool's expected
+              // parameters (name, type, description) are appended to the error
+              // observation so a weak model can fix its next call instead of
+              // repeating the same malformed one. Covers any tool / any missing
+              // or mistyped arg — no per-field hints to maintain.
+              if (!ok) {
+                hint = ` — correct arguments for ${name}: ${toolArgsHint(toolMap, name)}`;
+              }
             }
             sessionTurns.push({ role: "assistant", content: calls.length === 1 ? calls[0].raw : replyBody });
-            const obs = `${name} result: ${JSON.stringify(result)}`;
+            const obs = `${name} result: ${JSON.stringify(result)}${hint}`;
             sessionTurns.push({ role: "tool", content: obs.length > MAX_TOOL_OBSERVATION_CHARS ? `${obs.slice(0, MAX_TOOL_OBSERVATION_CHARS)}\n…[observation truncated]` : obs });
           }
           continue;
