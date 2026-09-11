@@ -65,9 +65,12 @@ const MAX_TOOL_OBSERVATION_CHARS = 2000;
  *  at the call boundary anyway, so a full-ceiling reservation here is both
  *  wrong (kills history) and unnecessary (the call clamps by real input). */
 const REPLY_OUTPUT_ALLOWANCE = 4_096;
-/** Cap on how many prior-turn images are re-attached to each prompt (bounded
- *  vision context cost; current-turn attachments are always included first). */
-const MAX_REATTACHED_HISTORY_IMAGES = 6;
+/** Cap on how many prior-turn image refs are listed for the model (so it can
+ *  re-inspect one through the `vision` tool when the user actually asks about
+ *  it). Prior images are never auto-attached as bytes to every later prompt —
+ *  that would force the vision-model swap on plain text follow-ups and keep
+ *  steering the model back to the old picture. */
+const MAX_LISTED_HISTORY_IMAGES = 6;
 
 /**
  * Editor binding examples embedded in tool descriptions (e.g. the vision block's
@@ -646,22 +649,26 @@ export const agentExecutor = (
       const visionModel = field<string>(config, "visionModel", "");
       const visionApiKey = field<string>(config, "visionApiKey", "");
       // THIS turn's attachments (config `images` + chat inbound's media refs),
-      // normalized to `MediaRef[]`. Prior-turn images from durable memory are
-      // re-attached below (`historyImages`) once history is loaded, so the model
-      // can compare against / re-analyze pictures it was sent earlier.
+      // normalized to `MediaRef[]`. Only THIS turn's images swap the adapter to
+      // a vision model. Prior-turn images are never auto-attached as bytes again
+      // — that forced the vision swap (and its "image attached" note) onto every
+      // later text turn, making the agent re-answer about an old picture for the
+      // rest of the conversation. Instead recent ones are listed as refs below,
+      // and the agent re-inspects one on request through the `vision` tool.
       const turnImages: MediaRef[] = visionDisabled(visionModel)
         ? []
         : [
             ...toMediaRefs(field<unknown>(config, "images", undefined)),
             ...mediaRefsFromInput(input),
           ];
+      const canReinspect = Object.keys(toolMap).includes("vision");
       // A short note so the model actually looks at the attachment(s) instead of
       // answering from the text alone. Appended to the per-step conversation
       // (not persisted into `sessionTurns`, keeping memory transcripts clean).
       const attachmentHint =
         !visionDisabled(visionModel) && turnImages.length > 0
           ? `\n\n(The user attached ${turnImages.length > 1 ? `${turnImages.length} image attachments` : "an image attachment"}. Examine the attachment${turnImages.length > 1 ? "s" : ""} first, then answer based on what they show.${
-              turnImages.filter((i) => i.url).length > 0
+              canReinspect && turnImages.filter((i) => i.url).length > 0
                 ? ` If you need to analyze or re-inspect one, use the vision tool with its ref: ${turnImages
                     .filter((i) => i.url)
                     .map((i) => `"${i.url}"`)
@@ -678,20 +685,22 @@ export const agentExecutor = (
       const history: MemoryTurn[] = key && memory ? await memory.load(key) : [];
 
       // Image history (spec §2.3): prior turns persist url-based media refs (see
-      // `turnMedia` below); re-attach the most recent ones every step so the
-      // model can SEE pictures it was sent earlier — a plain-text transcript can
-      // never let it "look again". Current-turn attachments always come first;
-      // re-attached ones are deduped and capped so vision context stays bounded.
-      const historyImages: MediaRef[] = [...history]
+      // `turnMedia` below). They are NOT re-attached as bytes — a plain text
+      // follow-up ("can we continue?", "what else?") must stay on the fast text
+      // model and never be steered back to an old picture. The recent unique
+      // refs are listed in the transcript instead, so the agent knows the images
+      // existed and can re-inspect one via the `vision` tool when the user asks
+      // about it.
+      const historyRefs: MediaRef[] = [...history]
         .reverse()
         .flatMap((t) => t.media ?? [])
         .filter((ref, idx, all) => !!ref.url && idx === all.findIndex((r) => r.url === ref.url))
-        .slice(0, MAX_REATTACHED_HISTORY_IMAGES);
-      const images: MediaRef[] = [...turnImages, ...historyImages];
+        .slice(0, MAX_LISTED_HISTORY_IMAGES);
+      const images: MediaRef[] = turnImages;
       const mediaNote =
         attachmentHint +
-        (historyImages.length > 0
-          ? ` (For reference, the ${historyImages.length} most recent previously attached ${historyImages.length > 1 ? "images" : "image"} ${historyImages.length > 1 ? "were" : "was"} also re-attached — compare against it when asked.)`
+        (historyRefs.length > 0
+          ? `\n\n(You were shown image${historyRefs.length > 1 ? "s" : ""} earlier in this conversation: ${historyRefs.map((r) => `"${r.url}"`).join(", ")}.${canReinspect ? " If the user asks about one of them, inspect it again with the vision tool using its ref." : ""})`
           : "");
 
       // Durable semantic recall (memory adapter). Enriches the prompt with

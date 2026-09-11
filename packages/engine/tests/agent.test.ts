@@ -615,12 +615,14 @@ describe("agentExecutor", () => {
     expect(text).toContain("previously captured value");
   });
 
-  it("persists url media refs and re-attaches them into later turns (image history)", async () => {
+  it("persists url media refs and lists them for later turns without re-attaching bytes (image history)", async () => {
     const store = new InMemoryStore();
     const prompts: string[] = [];
+    const imageSets: Array<Array<{ url?: string }>> = [];
     const adapter: AiAdapter = {
-      generate: async ({ prompt }) => {
+      generate: async ({ prompt, images }) => {
         prompts.push(prompt);
+        imageSets.push((images ?? []) as Array<{ url?: string }>);
         return { text: "ANSWER: ok" };
       },
     };
@@ -632,14 +634,17 @@ describe("agentExecutor", () => {
     const stored = await store.load("mem:img_01");
     const storedMedia = stored.find((t) => t.role === "user");
     expect(storedMedia?.media).toMatchObject([{ url: "/media/alice.png" }]);
+    expect(imageSets[0]).toMatchObject([{ url: "/media/alice.png" }]);
 
     await run("compare it to the previous one");
+    // A plain text follow-up never re-attaches the old image as bytes (no forced
+    // vision swap on every turn); the ref is listed in the transcript so the
+    // agent knows the image existed and can re-inspect it via the vision tool.
+    expect(imageSets[1]).toEqual([]);
     const conversation = prompts[prompts.length - 1];
-    // Re-attached media is delivered as real bytes to the vision model via the
-    // `images` array (mediaNote flags it in the transcript); assert the intent
-    // is surfaced in the prompt rather than a URL string in the text.
-    expect(conversation).toContain("re-attached");
-    expect(conversation).toContain("compare");
+    expect(conversation).toContain("/media/alice.png");
+    expect(conversation).toContain("earlier in this conversation");
+    expect(conversation).not.toContain("re-attached");
   });
 
   it("invokes a callable with an embedded schema and passes model args through", async () => {
