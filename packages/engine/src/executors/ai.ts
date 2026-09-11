@@ -405,7 +405,7 @@ export interface AiAdapter {
  */
 export const aiExecutor = (adapter: AiAdapter | undefined): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       const operation = field<string>(config, "operation", "generate");
       const provider = field<string>(config, "provider", "workers-ai");
       const model = field<string>(config, "model", "");
@@ -422,9 +422,7 @@ export const aiExecutor = (adapter: AiAdapter | undefined): Executor => {
       if (!model) {
         throw new Error(`AI block requires a model — pick one in the inspector (e.g. @cf/meta/llama-3.2-3b-instruct)`);
       }
-      const out = await step(`ai:${operation}`, () =>
-        adapter.generate({ provider, model, prompt, temperature, images, visionModel: visionModel || undefined, signal: input.signal }),
-      );
+      const out = await adapter.generate({ provider, model, prompt, temperature, images, visionModel: visionModel || undefined, signal: input.signal });
       return { operation, provider, model, ...out };
     });
   };

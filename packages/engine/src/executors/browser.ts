@@ -94,16 +94,9 @@ export interface BrowserAdapter {
   }): Promise<{ ok: boolean; data?: unknown; error?: string }>;
 }
 
-interface LiveViewOutput {
-  url?: string;
-  targetId?: string;
-  mode?: string;
-}
-
 interface ToolInput {
   adapter: BrowserAdapter;
   config: Record<string, unknown>;
-  step: ExecutorInput["step"];
   emit?: ExecutorInput["emit"];
   signal: AbortSignal;
   action: string;
@@ -129,7 +122,7 @@ interface ToolInput {
  */
 export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       const rawAction = field<string>(config, "action", "goto");
       const action = ACTION_ALIASES[rawAction] ?? rawAction;
       const url = field<string>(config, "url", "");
@@ -154,25 +147,22 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
       if (QUICK_ACTION_KINDS.has(action as QuickActionKind)) {
         if (!adapter.quickAction) throw new Error("Browser adapter has no Quick Action (quickAction) support");
         requireField(config, "url");
-        const out = await step(`browser:quick:${action}`, () =>
-          adapter.quickAction!({
-            kind: action as QuickActionKind,
-            url,
-            selector,
-            prompt,
-            maxSeconds,
-            signal: input.signal,
-            saveToStorage,
-            fileName,
-          }),
-        );
+        const out = await adapter.quickAction!({
+          kind: action as QuickActionKind,
+          url,
+          selector,
+          prompt,
+          maxSeconds,
+          signal: input.signal,
+          saveToStorage,
+          fileName,
+        });
         return { action, url, ...out };
       }
 
       const ctx: ToolInput = {
         adapter,
         config,
-        step,
         emit: input.emit,
         signal: input.signal,
         action,
@@ -205,31 +195,27 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
       switch (action) {
         case "screenshot":
           if (!ctx.adapter.screenshot) throw new Error("Browser adapter has no screenshot support");
-          out = await ctx.step(`browser:screenshot`, () =>
-            ctx.adapter.screenshot!({ url, selector, maxSeconds, signal: ctx.signal, saveToStorage, fileName }),
-          );
+          out = await ctx.adapter.screenshot!({ url, selector, maxSeconds, signal: ctx.signal, saveToStorage, fileName });
           await mintLive();
           break;
         case "click":
           if (!ctx.adapter.click) throw new Error("Browser adapter has no click support");
-          out = await ctx.step(`browser:click`, () => ctx.adapter.click!({ url, selector, maxSeconds, signal: ctx.signal }));
+          out = await ctx.adapter.click!({ url, selector, maxSeconds, signal: ctx.signal });
           await mintLive();
           break;
         case "fill":
           if (!ctx.adapter.fill) throw new Error("Browser adapter has no fill support");
-          out = await ctx.step(`browser:fill`, () => ctx.adapter.fill!({ url, selector, value: text, maxSeconds, signal: ctx.signal }));
+          out = await ctx.adapter.fill!({ url, selector, value: text, maxSeconds, signal: ctx.signal });
           await mintLive();
           break;
         case "agentic":
           if (!ctx.adapter.act) throw new Error("Browser adapter has no agentic (act) support");
-          out = await ctx.step(`browser:act`, () => ctx.adapter.act!({ url, prompt, maxSeconds, signal: ctx.signal }));
+          out = await ctx.adapter.act!({ url, prompt, maxSeconds, signal: ctx.signal });
           await mintLive();
           break;
         case "live_view": {
           if (!ctx.adapter.liveView) throw new Error("Browser adapter has no live view support");
-          const live = await ctx.step<LiveViewOutput>(`browser:liveView`, () =>
-            ctx.adapter.liveView!({ url: url || undefined, expiresInMs: expiresInMs || undefined, signal: ctx.signal }),
-          );
+          const live = await ctx.adapter.liveView!({ url: url || undefined, expiresInMs: expiresInMs || undefined, signal: ctx.signal });
           // Emit the minted URL immediately so the editor can open a live card
           // over the canvas while the node is still running.
           ctx.emit?.({ type: "browser", ...live });
@@ -245,18 +231,16 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
           const chatSessionId =
             typeof input.globals?.sessionId === "string" ? input.globals.sessionId : undefined;
           ctx.emit?.({ type: "handoff", status: "started", instructions, timeoutMs: timeoutMs || undefined, sessionId: chatSessionId });
-          out = await ctx.step(`browser:handoff`, () =>
-            ctx.adapter.handoff!({ url: url || undefined, instructions, timeoutMs: timeoutMs || undefined, signal: ctx.signal, sessionId: chatSessionId }),
-          );
+          out = await ctx.adapter.handoff!({ url: url || undefined, instructions, timeoutMs: timeoutMs || undefined, signal: ctx.signal, sessionId: chatSessionId });
           ctx.emit?.({ type: "handoff", status: "complete", success: out.success, reason: out.reason });
           break;
         case "goto":
-          out = await ctx.step(`browser:goto`, () => ctx.adapter.navigate({ url, selector, maxSeconds, signal: ctx.signal }));
+          out = await ctx.adapter.navigate({ url, selector, maxSeconds, signal: ctx.signal });
           await mintLive();
           break;
         case "extract":
         case "ai_extract":
-          out = await ctx.step(`browser:extract`, () => ctx.adapter.extract({ url, selector, prompt, maxSeconds, signal: ctx.signal }));
+          out = await ctx.adapter.extract({ url, selector, prompt, maxSeconds, signal: ctx.signal });
           await mintLive();
           break;
         default:

@@ -9,7 +9,7 @@ const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
  * objects.
  */
 export const httpExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-  return runExecutor(input, async (config, step) => {
+  return runExecutor(input, async (config) => {
     requireField(config, "url");
     const url = field<string>(config, "url", "");
     const method = (field<string>(config, "method", "GET").toUpperCase());
@@ -18,33 +18,31 @@ export const httpExecutor: Executor = async (input: ExecutorInput): Promise<Reco
     const body = normalizeBody(config.body, method);
     const maxSeconds = field<number>(config, "maxSeconds", 30);
 
-    return step(url, async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), maxSeconds * 1_000);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), maxSeconds * 1_000);
+    try {
+      const res = await fetch(url, {
+        method,
+        headers,
+        body,
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      let json: unknown;
       try {
-        const res = await fetch(url, {
-          method,
-          headers,
-          body,
-          signal: controller.signal,
-        });
-        const text = await res.text();
-        let json: unknown;
-        try {
-          json = text ? JSON.parse(text) : null;
-        } catch {
-          json = text;
-        }
-        return {
-          status: res.status,
-          ok: res.ok,
-          headers: Object.fromEntries(res.headers.entries()),
-          body: json,
-        };
-      } finally {
-        clearTimeout(timer);
+        json = text ? JSON.parse(text) : null;
+      } catch {
+        json = text;
       }
-    });
+      return {
+        status: res.status,
+        ok: res.ok,
+        headers: Object.fromEntries(res.headers.entries()),
+        body: json,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
   });
 };
 

@@ -116,15 +116,16 @@ internalRoute.post("/connectors/telegram/resolve", async (c) => {
     log.warn("internal.telegram.token.invalid", "x-flenq-internal-token missing or mismatched on telegram resolve");
     return c.json({ error: "Forbidden" } as never, 403);
   }
-  const body = (await c.req.json().catch(() => ({}))) as { connectionId?: unknown };
+  const body = (await c.req.json().catch(() => ({}))) as { connectionId?: unknown; sessionId?: unknown };
   const connectionId = body.connectionId;
   if (typeof connectionId !== "string" || !connectionId) return c.json({ error: "connectionId required" } as never, 400);
-  const resolved = await resolveTelegramConnectionService(createApiDb(c.env.DB), c.env as Env, connectionId);
+  const sessionId = typeof body.sessionId === "string" && body.sessionId ? body.sessionId : undefined;
+  const resolved = await resolveTelegramConnectionService(createApiDb(c.env.DB), c.env as Env, connectionId, sessionId);
   if (!resolved) {
     log.info("internal.telegram.miss", "no telegram connection for id", { connectionId });
     return c.json({ error: "Not found" } as never, 404);
   }
-  log.debug("internal.telegram.ok", undefined, { connectionId });
+  log.debug("internal.telegram.ok", undefined, { connectionId, sessionId });
   return c.json(resolved as never);
 });
 

@@ -26,6 +26,22 @@ describe("apiConnectionResolver", () => {
     expect((init.headers as Record<string, string>)["x-flenq-internal-token"]).toBe("dev-flenq-internal-token");
   });
 
+  it("passes the sessionId through and isolates the cache per chat", async () => {
+    const fetch = vi.fn(async () => apiResponse(RESOLVE));
+    const env = makeEnv({ API: { fetch } });
+    const resolver = apiConnectionResolver(env);
+    expect(await resolver.resolve("c1", "tg:42")).not.toBeNull();
+    expect(await resolver.resolve("c1", "tg:42")).not.toBeNull();
+    expect(await resolver.resolve("c1", "tg:43")).not.toBeNull();
+    // first chat cached (no second hit), different chat re-resolves
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [firstUrl, firstInit] = fetch.mock.calls[0] as [string, RequestInit];
+    expect(firstInit.body).toContain('"sessionId":"tg:42"');
+    const [secondUrl, secondInit] = fetch.mock.calls[1] as [string, RequestInit];
+    expect(secondInit.body).toContain('"connectionId":"c1"');
+    expect(secondInit.body).toContain('"sessionId":"tg:43"');
+  });
+
   it("returns null on 404 and caches so the API is not hammered", async () => {
     const fetch = vi.fn().mockResolvedValue(apiResponse({ error: "not found" }, 404));
     const env = makeEnv({ API: { fetch } });

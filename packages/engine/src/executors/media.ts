@@ -41,7 +41,7 @@ export interface MediaAdapter {
  */
 export const mediaExecutor = (adapter: MediaAdapter | undefined): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       const operation = field<string>(config, "operation", "put");
       const key = field<string | undefined>(config, "key", undefined);
       const contentType = field<string>(config, "contentType", "application/octet-stream");
@@ -52,30 +52,23 @@ export const mediaExecutor = (adapter: MediaAdapter | undefined): Executor => {
         throw new Error(`Media adapter not configured — bind R2 (ROOT_STORAGE) before using "${operation}"`);
       }
       if (operation === "put") {
-        return step<Record<string, unknown>>("media:put", async () => {
-          const data = resolveData(config);
-          const objectKey = buildPutKey(key, fileName);
-          const out = await adapter.put({ key: objectKey, data, contentType, instanceId, sessionId });
-          return { operation, key: out.key, url: out.url, contentType: out.contentType, size: out.size, ok: true };
-        });
+        const data = resolveData(config);
+        const objectKey = buildPutKey(key, fileName);
+        const out = await adapter.put({ key: objectKey, data, contentType, instanceId, sessionId });
+        return { operation, key: out.key, url: out.url, contentType: out.contentType, size: out.size, ok: true };
       }
       if (operation === "get") {
         requireField(config, "key");
         const getKey = key as string;
-        return step<Record<string, unknown>>("media:get", async () => {
-          const out = await adapter.get({ key: getKey });
-          if (!out) return { operation, ok: false, found: false };
-          const text = new TextDecoder().decode(out.data);
-          return { operation, key: out.key, contentType: out.contentType ?? null, ok: true, found: true, data: tryJson(text) ?? text };
-        });
+        const out = await adapter.get({ key: getKey });
+        if (!out) return { operation, ok: false, found: false };
+        const text = new TextDecoder().decode(out.data);
+        return { operation, key: out.key, contentType: out.contentType ?? null, ok: true, found: true, data: tryJson(text) ?? text };
       }
       // delete
       requireField(config, "key");
       const delKey = key as string;
-      await step(`media:delete`, async () => {
-        await adapter.delete({ key: delKey });
-        return {};
-      });
+      await adapter.delete({ key: delKey });
       return { operation, key, ok: true };
     });
   };

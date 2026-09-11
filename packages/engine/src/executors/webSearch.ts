@@ -152,7 +152,7 @@ function parseDuckDuckGo(html: string): SearchResult[] {
 
 export const webSearchExecutor = (fetchImpl: typeof fetch = fetch, options: WebSearchOptions = {}) => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       const provider = field<string>(config, "provider", "platform");
       const query = field<string>(config, "query", "");
       const key = field<string | undefined>(config, "apiKey", undefined);
@@ -172,18 +172,15 @@ export const webSearchExecutor = (fetchImpl: typeof fetch = fetch, options: WebS
       const platform = provider === "platform" ? platformBackend(query, endpoint, managedGoogle) : undefined;
       const req = platform ? platform.req : buildRequest(provider, query, key, count, cx);
 
-      const out = await step<{ results: SearchResult[] }>(`web:${provider}`, async () => {
-        const res = await fetchImpl(req.url, { headers: req.headers });
-        if (!res.ok) throw new Error(`search ${provider} ${res.status}`);
-        let results: SearchResult[];
-        if (platform) {
-          results = platform.shape === "ddg" ? parseDuckDuckGo(await res.text()) : normalize(platform.shape, await res.json());
-        } else {
-          results = normalize(provider, await res.json());
-        }
-        return { results: results.slice(0, count) };
-      });
-      return { provider, query, ...out };
+      const res = await fetchImpl(req.url, { headers: req.headers });
+      if (!res.ok) throw new Error(`search ${provider} ${res.status}`);
+      let results: SearchResult[];
+      if (platform) {
+        results = platform.shape === "ddg" ? parseDuckDuckGo(await res.text()) : normalize(platform.shape, await res.json());
+      } else {
+        results = normalize(provider, await res.json());
+      }
+      return { provider, query, results: results.slice(0, count) };
     });
   };
 };

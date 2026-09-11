@@ -1,4 +1,4 @@
-import { FlowGraph, createLogger } from "@flenq/shared";
+import { FlowGraph, createLogger, deployInstanceId } from "@flenq/shared";
 import type { ApiDb } from "../../db/client";
 import type { Env } from "../../env";
 import type { AuthUser } from "../../middleware/auth";
@@ -6,6 +6,7 @@ import { HttpError } from "../../lib/errors";
 import * as repo from "./telegram.repo";
 import { createSecretService, resolveConnectionSecretValue } from "../secrets/secrets.service";
 import { createInstanceService, controlInstanceService } from "../instances/instance.service";
+import { getInstance } from "../instances/instance.repo";
 import { getAgent } from "../agents/agent.repo";
 
 const log = createLogger({ service: "api" });
@@ -238,18 +239,67 @@ export async function deleteTelegramService(db: ApiDb, env: Env, user: AuthUser,
 }
 
 /** Platform-internal resolver — answers the connector's `POST /internal/connectors/telegram/resolve`. */
-export async function resolveTelegramConnectionService(db: ApiDb, env: Env, connectionId: string) {
+export async function resolveTelegramConnectionService(db: ApiDb, env: Env, connectionId: string, sessionId?: string) {
   const conn = await repo.getTelegramConnection(db, undefined, connectionId);
   if (!conn) return null;
-  const config = (conn.config ?? {}) as { instanceId?: unknown };
+  const config = (conn.config ?? {}) as { instanceId?: unknown; agentId?: unknown };
   const botToken = await resolveConnectionSecretValue(db, conn.ownerId, conn.id, "botToken", env.SECRETS_KEY);
   const webhookSecret = await resolveConnectionSecretValue(db, conn.ownerId, conn.id, "webhookSecret", env.SECRETS_KEY);
   if (!botToken || !webhookSecret) {
     log.warn("telegram.resolve.incomplete", "telegram connection missing secrets", { connectionId });
     return null;
   }
+
+  // Per-chat isolation (1b): with a `tg:<chatId>` session the connector gets a
+  // DEDICATED instance for that chat (deterministic `flow-<agentId>-<sessionId>`),
+  // provisioned on first contact and reused forever after. The connection-level
+  // (flow) instance stays as the no-session fallback.
+  let instanceId: string | undefined;
+  if (sessionId) {
+    const agentId = typeof config.agentId === "string" ? config.agentId : undefined;
+    if (!agentId) {
+      log.warn("telegram.resolve.unlinked", "session-scoped resolve on unlinked connection", { connectionId, sessionId });
+      return null;
+    }
+    const normSessionId = normalizeChatSessionId(sessionId);
+    instanceId = deployInstanceId(agentId, normSessionId);
+    const existing = await getInstance(db, instanceId);
+    if (!existing || !existing.active) {
+      // Provision (or reactivate) the per-chat instance with the telegram-stamped
+      // graph, mirroring connectTelegramService. Owner-scoped to the connection owner.
+      const agent = await getAgent(db, agentId);
+      if (!agent) {
+        log.warn("telegram.resolve.no-agent", "linked agent missing", { connectionId, agentId });
+        return null;
+      }
+      const owner: AuthUser = { id: conn.ownerId, role: "developer" };
+      const stamped = stampTelegramOutputs(agent.flowGraph, connectionId);
+      try {
+        await createInstanceService(db, env, owner, {
+          agentId,
+          channel: "telegram",
+          mode: "resume_or_create",
+          flowGraph: stamped,
+          sessionId: normSessionId,
+        });
+      } catch (e) {
+        log.warn("telegram.resolve.provision.failed", "per-chat instance provisioning failed; retrying next message", {
+          trace: "telegram.resolve",
+          connectionId,
+          sessionId: normSessionId,
+          instanceId,
+          agentId,
+          error: String(e),
+        });
+        return { instanceId, botToken, webhookSecret } as { instanceId: string; botToken: string; webhookSecret: string };
+      }
+    }
+  } else {
+    instanceId = typeof config.instanceId === "string" ? config.instanceId : undefined;
+  }
+
   return {
-    instanceId: typeof config.instanceId === "string" ? config.instanceId : undefined,
+    instanceId,
     botToken,
     webhookSecret,
   } as { instanceId?: string; botToken: string; webhookSecret: string };

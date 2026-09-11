@@ -616,7 +616,7 @@ export const agentExecutor = (
   memory?: MemoryStore,
 ): Executor => {
   return async (input: ExecutorInput): Promise<NodeOutput> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       const provider = field<string>(config, "provider", "workers-ai");
       const model = field<string>(config, "model", "");
       const systemPrompt = field<string>(config, "systemPrompt", "");
@@ -849,9 +849,10 @@ export const agentExecutor = (
 
         // Stream the completion as deltas when streaming is on and the adapter
         // supports it; otherwise fall back to a single generate and emit the whole
-        // text at once. The durable result is always the fully accumulated text
-        // inside the step so workflow retries stay deterministic.
-        const text = await step(`agent:${provider}`, async () => {
+        // text at once. The durable result is always the fully accumulated text,
+        // committed as this node's step result (runExecutor wraps the whole
+        // executor, so no nested `step(...)` here).
+        const text = await (async () => {
           if (streaming && adapter.generateStream) {
             let acc = "";
             let got = false;
@@ -942,7 +943,7 @@ export const agentExecutor = (
           console.log(`[agent] one-shot done step=${i} outChars=${(full ?? "").length} outTokens≈${estimateTokens(full ?? "")}`);
           if (streaming) flushStream(full);
           return full;
-        }).then((t) => t.trim());
+        })().then((t) => t.trim());
 
         // Reasoning-capable models sometimes leak their CoT template into the
         // reply (`thinking\n…\nresponse\n…` — see `stripReasoningPreamble`). Parse

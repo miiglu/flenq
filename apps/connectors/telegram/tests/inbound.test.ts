@@ -67,6 +67,35 @@ describe("handleTelegramIn (TG_IN consumer)", () => {
     expect((sent[0] as Record<string, unknown>).instance_id).toBe("inst-c1");
     expect((sent[1] as Record<string, unknown>).instance_id).toBe("inst-c2");
   });
+
+  it("passes the chat sessionId to the resolver and routes to the per-chat instance", async () => {
+    const { env, sent } = publishSpy();
+    const r = {
+      resolve: vi.fn(async (_id: string, sessionId?: string) => ({ connectionId: "c1", instanceId: `inst-${sessionId}` })),
+    };
+    const { batch } = makeBatch("flenq-connector-telegram-in", [enqueue(textUpdate())]);
+    await handleTelegramIn(batch, env, { resolver: r });
+    expect(r.resolve).toHaveBeenCalledWith("c1", "tg:42");
+    const ev = sent[0] as Record<string, unknown>;
+    expect(ev.instance_id).toBe("inst-tg:42");
+    expect(ev.event_id).toBe("tg:777");
+  });
+
+  it("is per-chat: two chats on one connection resolve to distinct instances", async () => {
+    const { env, sent } = publishSpy();
+    const chatA = textUpdate({ update_id: 1 });
+    const chatB = textUpdate({
+      update_id: 2,
+      message: { from: { id: 7, is_bot: false, first_name: "Bob" }, chat: { id: 99, type: "private" } },
+    });
+    const r = {
+      resolve: vi.fn(async (_id: string, sessionId?: string) => ({ connectionId: "c1", instanceId: `inst-${sessionId}` })),
+    };
+    const { batch } = makeBatch("flenq-connector-telegram-in", [enqueue(chatA), enqueue(chatB)]);
+    await handleTelegramIn(batch, env, { resolver: r });
+    expect((sent[0] as Record<string, unknown>).instance_id).toBe("inst-tg:42");
+    expect((sent[1] as Record<string, unknown>).instance_id).toBe("inst-tg:99");
+  });
 });
 
 describe("handleTelegramIn with media", () => {

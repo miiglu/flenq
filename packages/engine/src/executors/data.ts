@@ -32,7 +32,7 @@ export interface DataAdapter {
  */
 export const dataExecutor = (adapter: DataAdapter | undefined): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       const operation = field<string>(config, "operation", "select");
       const connection = field<string | undefined>(config, "connection", undefined);
       const sessionId = field<string | undefined>(config, "sessionId", undefined);
@@ -42,44 +42,38 @@ export const dataExecutor = (adapter: DataAdapter | undefined): Executor => {
       }
 
       if (operation === "query") {
-        const out = await step<{ rows: unknown[] }>("data:query", () =>
-          adapter.query({
-            connection,
-            sql: field<string | undefined>(config, "sql", undefined),
-            table: field<string | undefined>(config, "table", undefined),
-            columns: field<string | undefined>(config, "columns", undefined),
-            where: field<string | undefined>(config, "where", undefined),
-            limit: field<number | undefined>(config, "limit", undefined),
-            sessionId,
-          }),
-        );
-        return { operation, ...out };
+        const rows = await adapter.query({
+          connection,
+          sql: field<string | undefined>(config, "sql", undefined),
+          table: field<string | undefined>(config, "table", undefined),
+          columns: field<string | undefined>(config, "columns", undefined),
+          where: field<string | undefined>(config, "where", undefined),
+          limit: field<number | undefined>(config, "limit", undefined),
+          sessionId,
+        });
+        return { operation, ...rows };
       }
 
       if (operation === "select") {
-        const out = await step<{ rows: unknown[] }>("data:select", () =>
-          adapter.query({
-            connection,
-            table: field<string | undefined>(config, "table", undefined),
-            columns: field<string | undefined>(config, "columns", undefined),
-            where: field<string | undefined>(config, "where", undefined),
-            limit: field<number | undefined>(config, "limit", undefined),
-            sessionId,
-          }),
-        );
-        return { operation, ...out };
-      }
-
-      const out = await step<{ id?: string; affected?: number }>(`data:${operation}`, () =>
-        adapter.store({
+        const rows = await adapter.query({
           connection,
           table: field<string | undefined>(config, "table", undefined),
-          operation: operation as "insert" | "update" | "delete",
-          values: normalizeValues(config.values),
+          columns: field<string | undefined>(config, "columns", undefined),
           where: field<string | undefined>(config, "where", undefined),
+          limit: field<number | undefined>(config, "limit", undefined),
           sessionId,
-        }),
-      );
+        });
+        return { operation, ...rows };
+      }
+
+      const out = await adapter.store({
+        connection,
+        table: field<string | undefined>(config, "table", undefined),
+        operation: operation as "insert" | "update" | "delete",
+        values: normalizeValues(config.values),
+        where: field<string | undefined>(config, "where", undefined),
+        sessionId,
+      });
       return { operation, ...out };
     });
   };

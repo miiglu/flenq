@@ -10,7 +10,7 @@
  * `CHAT_QUEUE.send` failures propagate → the batch retries (max_batch_size=1).
  */
 import { createLogger, type MediaAttachment } from "@flenq/shared";
-import { TelegramClient, telegramInboundRelevance, telegramPendingMediaOf, telegramUpdateToInbound } from "@flenq/connectors";
+import { TelegramClient, telegramInboundRelevance, telegramPendingMediaOf, telegramSessionId, telegramUpdateToInbound } from "@flenq/connectors";
 import type { Env } from "./env";
 import { WebhookEnqueue } from "./schemas";
 import { apiConnectionResolver, type ConnectionResolver } from "./connection";
@@ -32,14 +32,20 @@ export async function handleTelegramIn(batch: MessageBatch<unknown>, env: Env, d
       continue;
     }
     const { connectionId, update, receivedAt } = parsed.data;
-    const conn = await resolver.resolve(connectionId);
-    if (!conn || !conn.instanceId) {
-      log.warn("tg.in.unwired", "no wired instance for connection — dropping", { connectionId });
-      continue;
-    }
     const rel = telegramInboundRelevance(update);
     if (!rel.relevant) {
       log.debug("tg.in.skipped", undefined, { connectionId, reason: rel.reason, updateId: update.update_id });
+      continue;
+    }
+
+    // Per-chat isolation (1b): route this chat to ITS OWN workflow instance so
+    // conversations never interleave on a shared flow instance. The API
+    // provisions/resumes `flow-<agentId>-tg:<chatId>` on first contact; the
+    // connection-level instance remains the no-session fallback (e.g. test).
+    const sessionId = telegramSessionId(rel.message.chat);
+    const conn = await resolver.resolve(connectionId, sessionId);
+    if (!conn || !conn.instanceId) {
+      log.warn("tg.in.unwired", "no wired instance for connection — dropping", { connectionId, sessionId });
       continue;
     }
 
@@ -62,8 +68,8 @@ export async function handleTelegramIn(batch: MessageBatch<unknown>, env: Env, d
     log.info("tg.in.published", undefined, {
       connectionId,
       instanceId: conn.instanceId,
-      eventId: event.event_id,
       sessionId: event.message?.session_id,
+      eventId: event.event_id,
       hasMedia: (media?.length ?? 0) > 0,
       receivedAt,
     });

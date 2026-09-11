@@ -28,6 +28,12 @@ const instances = vi.hoisted(() => ({
 
 vi.mock("../src/modules/instances/instance.service", () => instances);
 
+const instanceRepo = vi.hoisted(() => ({
+  getInstance: vi.fn(),
+}));
+
+vi.mock("../src/modules/instances/instance.repo", () => instanceRepo);
+
 const agents = vi.hoisted(() => ({
   getAgent: vi.fn(),
 }));
@@ -68,6 +74,7 @@ beforeEach(() => {
   for (const k of Object.keys(secrets)) (secrets as any)[k].mockReset();
   for (const k of Object.keys(instances)) (instances as any)[k].mockReset();
   for (const k of Object.keys(agents)) (agents as any)[k].mockReset();
+  for (const k of Object.keys(instanceRepo)) (instanceRepo as any)[k].mockReset();
 });
 
 afterEach(() => {
@@ -283,5 +290,51 @@ describe("resolveTelegramConnectionService", () => {
     repo.getTelegramConnection.mockResolvedValue(conn());
     secrets.resolveConnectionSecretValue.mockResolvedValue(null);
     expect(await service.resolveTelegramConnectionService(db, env(), "tg1")).toBeNull();
+  });
+
+  it("provisions a dedicated per-chat instance on first contact", async () => {
+    repo.getTelegramConnection.mockResolvedValue(conn({ config: { instanceId: "flow-a1", agentId: "a1" } }));
+    secrets.resolveConnectionSecretValue.mockImplementation(async (_db, _o, _c, name) => (name === "botToken" ? "tok" : "shh"));
+    instanceRepo.getInstance.mockResolvedValue(null);
+    agents.getAgent.mockResolvedValue({ id: "a1", ownerId: "u1", flowGraph: { nodes: [], edges: [] } });
+    const res = await service.resolveTelegramConnectionService(db, env(), "tg1", "tg:42");
+    // deployInstanceId("a1", "tg:42") → `flow-a1-tg_42` (colon sanitized)
+    expect(res?.instanceId).toBe("flow-a1-tg_42");
+    expect(instanceRepo.getInstance).toHaveBeenCalledWith(db, "flow-a1-tg_42");
+    expect(agents.getAgent).toHaveBeenCalledWith(db, "a1");
+    expect(instances.createInstanceService).toHaveBeenCalledWith(
+      db,
+      expect.anything(),
+      expect.objectContaining({ id: "u1", role: "developer" }),
+      expect.objectContaining({ agentId: "a1", channel: "telegram", mode: "resume_or_create", sessionId: "tg:42" }),
+    );
+  });
+
+  it("reuses an active per-chat instance without re-provisioning", async () => {
+    repo.getTelegramConnection.mockResolvedValue(conn({ config: { instanceId: "flow-a1", agentId: "a1" } }));
+    secrets.resolveConnectionSecretValue.mockImplementation(async (_db, _o, _c, name) => (name === "botToken" ? "tok" : "shh"));
+    instanceRepo.getInstance.mockResolvedValue({ id: "flow-a1-tg_42", active: true });
+    const res = await service.resolveTelegramConnectionService(db, env(), "tg1", "tg:42");
+    expect(res?.instanceId).toBe("flow-a1-tg_42");
+    expect(instances.createInstanceService).not.toHaveBeenCalled();
+    expect(agents.getAgent).not.toHaveBeenCalled();
+  });
+
+  it("normalizes a bare chat id to tg: scope", async () => {
+    repo.getTelegramConnection.mockResolvedValue(conn({ config: { instanceId: "flow-a1", agentId: "a1" } }));
+    secrets.resolveConnectionSecretValue.mockImplementation(async (_db, _o, _c, name) => (name === "botToken" ? "tok" : "shh"));
+    instanceRepo.getInstance.mockResolvedValue({ active: true });
+    const res = await service.resolveTelegramConnectionService(db, env(), "tg1", "42");
+    expect(res?.instanceId).toBe("flow-a1-tg_42");
+    expect(instanceRepo.getInstance).toHaveBeenCalledWith(db, "flow-a1-tg_42");
+  });
+
+  it("uses the connection-level instance when no sessionId is given", async () => {
+    repo.getTelegramConnection.mockResolvedValue(conn({ config: { instanceId: "flow-a1", agentId: "a1" } }));
+    secrets.resolveConnectionSecretValue.mockImplementation(async (_db, _o, _c, name) => (name === "botToken" ? "tok" : "shh"));
+    const res = await service.resolveTelegramConnectionService(db, env(), "tg1");
+    expect(res?.instanceId).toBe("flow-a1");
+    expect(instanceRepo.getInstance).not.toHaveBeenCalled();
+    expect(instances.createInstanceService).not.toHaveBeenCalled();
   });
 });

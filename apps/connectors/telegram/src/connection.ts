@@ -26,12 +26,18 @@ export interface TelegramConnection {
 }
 
 export interface ConnectionResolver {
-  resolve(connectionId: string): Promise<TelegramConnection | null>;
+  /**
+   * Resolve a connection (and its per-chat instance) over the API. With a
+   * `sessionId` (e.g. `tg:<chatId>`) the API provisions/resumes a dedicated
+   * workflow instance per chat so conversations stay isolated; without one it
+   * returns the connection-level (flow) instance.
+   */
+  resolve(connectionId: string, sessionId?: string): Promise<TelegramConnection | null>;
 }
 
 const CACHE_TTL_MS = 60_000;
 
-/** Per-isolate cache: connectionId → { value, expiresAt }. */
+/** Per-isolate cache: cacheKey → { value, expiresAt }. Key = `connId[:sessionId]`. */
 const cache = new Map<string, { value: TelegramConnection | null; expiresAt: number }>();
 
 /** Test/ops hook: clear the in-isolate resolution cache. */
@@ -39,18 +45,22 @@ export function clearConnectionCache(): void {
   cache.clear();
 }
 
-function readCache(id: string, now = Date.now()): TelegramConnection | null | undefined {
-  const entry = cache.get(id);
+function cacheKey(connectionId: string, sessionId?: string): string {
+  return sessionId ? `${connectionId}:${sessionId}` : connectionId;
+}
+
+function readCache(key: string, now = Date.now()): TelegramConnection | null | undefined {
+  const entry = cache.get(key);
   if (!entry) return undefined;
   if (entry.expiresAt < now) {
-    cache.delete(id);
+    cache.delete(key);
     return undefined;
   }
   return entry.value;
 }
 
-function writeCache(id: string, value: TelegramConnection | null): void {
-  cache.set(id, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+function writeCache(key: string, value: TelegramConnection | null): void {
+  cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
 }
 
 /**
@@ -61,12 +71,13 @@ function writeCache(id: string, value: TelegramConnection | null): void {
  */
 export function apiConnectionResolver(env: Env): ConnectionResolver {
   return {
-    async resolve(connectionId) {
-      const cached = readCache(connectionId);
+    async resolve(connectionId, sessionId) {
+      const key = cacheKey(connectionId, sessionId);
+      const cached = readCache(key);
       if (cached !== undefined) return cached;
       if (!env.API) {
         log.warn("connection.resolve.no-api", "connector has no API service binding", { connectionId });
-        writeCache(connectionId, null);
+        writeCache(key, null);
         return null;
       }
       try {
@@ -76,10 +87,10 @@ export function apiConnectionResolver(env: Env): ConnectionResolver {
             "content-type": "application/json",
             "x-flenq-internal-token": env.INTERNAL_TOKEN,
           },
-          body: JSON.stringify({ connectionId }),
+          body: JSON.stringify({ connectionId, sessionId }),
         });
         if (res.status === 404) {
-          writeCache(connectionId, null);
+          writeCache(key, null);
           return null;
         }
         if (!res.ok) {
@@ -92,14 +103,15 @@ export function apiConnectionResolver(env: Env): ConnectionResolver {
           botToken: typeof body.botToken === "string" ? body.botToken : undefined,
           webhookSecret: typeof body.webhookSecret === "string" ? body.webhookSecret : undefined,
         };
-        writeCache(connectionId, value);
+        writeCache(key, value);
         return value;
       } catch (err) {
         log.error("connection.resolve.failed", "error resolving telegram connection", {
           connectionId,
+          sessionId,
           error: err instanceof Error ? err.message : String(err),
         });
-        writeCache(connectionId, null);
+        writeCache(key, null);
         return null;
       }
     },
@@ -107,6 +119,6 @@ export function apiConnectionResolver(env: Env): ConnectionResolver {
 }
 
 /** Default resolver the worker paths use (testable via injected resolver). */
-export function resolveConnection(env: Env, connectionId: string): Promise<TelegramConnection | null> {
-  return apiConnectionResolver(env).resolve(connectionId);
+export function resolveConnection(env: Env, connectionId: string, sessionId?: string): Promise<TelegramConnection | null> {
+  return apiConnectionResolver(env).resolve(connectionId, sessionId);
 }

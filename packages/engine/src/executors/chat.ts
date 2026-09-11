@@ -61,7 +61,7 @@ export const chatInputExecutor: Executor = async (input: ExecutorInput): Promise
 
 export const chatOutputExecutor = (adapter: ChatAdapter | undefined, opts?: { channel?: string }): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       // Pinned channel (e.g. standalone `telegram_output`) wins over config, so
       // these blocks always egress on their fixed channel regardless of config.
       const channel = opts?.channel ?? field<string>(config, "channel", "web-chat");
@@ -99,9 +99,11 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined, opts?: { ch
       if (!adapter) {
         throw new Error(`Chat adapter not configured — no chat transport for channel "${channel}"`);
       }
-      const out = await step<{ messageId?: string; delivered?: boolean; noop?: string }>(`chat:${channel}`, () =>
-        adapter.send({ channel, sessionId, text, media, ...(connectionId ? { connectionId } : {}), ...(stoppedByUser ? { stoppedByUser: true } : {}) }),
-      );
+      // Delivery is inline inside this node's already-durable step (runExecutor
+      // wraps the whole executor, including this call). No nested `step(...)`
+      // here: Cloudflare Workflows drops nested durable steps on resume-replay,
+      // which silently killed telegram delivery on parked→resumed turns.
+      const out = await adapter.send({ channel, sessionId, text, media, ...(connectionId ? { connectionId } : {}), ...(stoppedByUser ? { stoppedByUser: true } : {}) });
       return { channel, ...out, media: media ?? [], ...(stoppedByUser ? { stoppedByUser: true } : {}) };
     });
   };

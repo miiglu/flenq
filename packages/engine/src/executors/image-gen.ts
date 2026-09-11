@@ -16,7 +16,7 @@ import type { AiAdapter, MediaRef } from "./ai";
  */
 export const imageGenExecutor = (ai: AiAdapter | undefined, media: MediaAdapter | undefined): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       const provider = field<string>(config, "provider", "workers-ai");
       const model = field<string>(config, "model", "@cf/black-forest-labs/flux-1-schnell");
       const prompt = field<string | undefined>(config, "prompt", undefined);
@@ -30,35 +30,33 @@ export const imageGenExecutor = (ai: AiAdapter | undefined, media: MediaAdapter 
       }
       requireField(config, "prompt");
 
-      return step<Record<string, unknown>>("image_gen", async () => {
-        // Optional reference image (spec §4): a `/media/{key}` ref or any https
-        // URL, passed to edit/img2img-capable models (FLUX.2, SDXL, gpt-image,
-        // Nano Banana). Text-only generators (FLUX.1) ignore it.
-        const images: MediaRef[] | undefined = imageUrl ? [{ url: imageUrl }] : undefined;
-        const { bytes, contentType } = await ai.generateImage!({
-          model,
-          prompt: prompt as string,
-          negativePrompt,
-          ...(images ? { images } : {}),
-          ...(apiKey ? { apiKey } : {}),
-          signal: input.signal,
-        });
-        if (!media) {
-          throw new Error("Media adapter not configured — bind R2 (ROOT_STORAGE) before using image_gen");
-        }
-        const out = await media.put({ key: "gen", data: bytes, contentType, instanceId, sessionId });
-        return {
-          provider,
-          model,
-          prompt,
-          url: out.url,
-          key: out.key,
-          contentType: out.contentType,
-          size: out.size,
-          kind: "image",
-          ok: true,
-        };
+      // Optional reference image (spec §4): a `/media/{key}` ref or any https
+      // URL, passed to edit/img2img-capable models (FLUX.2, SDXL, gpt-image,
+      // Nano Banana). Text-only generators (FLUX.1) ignore it.
+      const images: MediaRef[] | undefined = imageUrl ? [{ url: imageUrl }] : undefined;
+      const { bytes, contentType } = await ai.generateImage!({
+        model,
+        prompt: prompt as string,
+        negativePrompt,
+        ...(images ? { images } : {}),
+        ...(apiKey ? { apiKey } : {}),
+        signal: input.signal,
       });
+      if (!media) {
+        throw new Error("Media adapter not configured — bind R2 (ROOT_STORAGE) before using image_gen");
+      }
+      const out = await media.put({ key: "gen", data: bytes, contentType, instanceId, sessionId });
+      return {
+        provider,
+        model,
+        prompt,
+        url: out.url,
+        key: out.key,
+        contentType: out.contentType,
+        size: out.size,
+        kind: "image",
+        ok: true,
+      };
     });
   };
 };

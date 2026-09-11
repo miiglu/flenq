@@ -18,7 +18,7 @@ import { DEFAULT_VISION_MODEL } from "./ai";
  */
 export const visionExecutor = (adapter: AiAdapter | undefined): Executor => {
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
-    return runExecutor(input, async (config, step) => {
+    return runExecutor(input, async (config) => {
       const provider = field<string>(config, "provider", "workers-ai");
       const model = field<string>(config, "model", DEFAULT_VISION_MODEL);
       const question = field<string>(config, "question", "Describe this image in detail, including any text you can read.");
@@ -36,16 +36,14 @@ export const visionExecutor = (adapter: AiAdapter | undefined): Executor => {
       }
 
       const images: MediaRef[] = [{ url: imageUrl }];
-      const out = await step("vision", () =>
-        adapter.generate({
-          provider,
-          model,
-          prompt: question,
-          images,
-          maxOutputTokens: maxOutputTokens > 0 ? maxOutputTokens : undefined,
-          signal: input.signal,
-        }),
-      );
+      const out = await adapter.generate({
+        provider,
+        model,
+        prompt: question,
+        images,
+        maxOutputTokens: maxOutputTokens > 0 ? maxOutputTokens : undefined,
+        signal: input.signal,
+      });
       return {
         description: out.text,
         provider,
