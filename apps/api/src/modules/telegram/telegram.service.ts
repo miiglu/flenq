@@ -25,9 +25,12 @@ function normalizeChatSessionId(sessionId: string): string {
   return sessionId.startsWith("tg:") ? sessionId : `tg:${sessionId}`;
 }
 
-/** Strip anything that would break the `bot<token>` URL path segment. */
+/** Strip only characters that would break the `bot<token>` URL path segment.
+ *  Telegram tokens are base64url: the alphabet part may legitimately contain
+ *  `-` and `_`, so those are preserved — stripping them corrupted valid tokens
+ *  and produced false "invalid token" errors on getMe. */
 function botTokenSafe(token: string): string {
-  return token.replace(/[^A-Za-z0-9_:]/g, "");
+  return token.replace(/[^A-Za-z0-9_:\-.]/g, "");
 }
 
 async function getMe(botToken: string, apiBase: string) {
