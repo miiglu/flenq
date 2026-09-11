@@ -305,6 +305,12 @@ async function toBase64(ref: MediaRef, mediaResolver?: MediaResolver): Promise<{
       const resolved = await mediaResolver(ref.url);
       if (resolved) return resolved;
     }
+    // A relative engine proxy ref that the resolver couldn't back is a broken
+    // attachment — never hand a bare `/media/...` path to fetch (it throws
+    // `Invalid URL`); surface a diagnostic error instead.
+    if (ref.url.startsWith("/")) {
+      throw new Error(`Unable to load image for vision: relative media URL "${ref.url}" has no R2 object backing it`);
+    }
     const res = await fetch(ref.url, { redirect: "follow" });
     if (!res.ok) throw new Error(`Unable to load image for vision: ${ref.url} (${res.status})`);
     const buffer = await res.arrayBuffer();
@@ -328,7 +334,7 @@ export function r2MediaResolver(bucket: R2Bucket): MediaResolver {
     if (idx < 0) return null;
     try {
       const key = decodeURIComponent(url.slice(idx + mark.length));
-      if (!key.startsWith("media/")) return null;
+      if (!key) return null;
       const object = await bucket.get(key);
       if (!object) return null;
       const buffer = await object.arrayBuffer();

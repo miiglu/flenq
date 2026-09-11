@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { handleFetch } from "../src/handlers";
 import { ALLOWED_CONTENT_TYPES_SET, maxBytesForContentType, storageAdapter } from "../src/adapters/storage";
+import { r2MediaResolver } from "../src/adapters/ai";
 import type { Env } from "../src/env";
 
 /** Minimal R2-compatible bucket backed by an in-memory Map. */
@@ -38,6 +39,13 @@ class MapBucket {
 }
 
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
 
 function makeEnv(bucket: MapBucket) {
   return { ROOT_STORAGE: bucket } as unknown as Env;
@@ -147,6 +155,37 @@ describe("POST /media/upload (engine inbound media inlet)", () => {
   });
 });
 
+describe("connector media under the telegram/ namespace", () => {
+  it("resolves a telegram/ key through r2MediaResolver (the vision/model path that threw Invalid URL)", async () => {
+    const bucket = new MapBucket();
+    await bucket.put("telegram/conn-1/ABC123.jpg", PNG, { httpMetadata: { contentType: "image/jpeg" } });
+    const resolver = r2MediaResolver(bucket as never);
+    const out = await resolver("/media/telegram/conn-1/ABC123.jpg");
+    expect(out).not.toBeNull();
+    expect(out!.mime).toBe("image/jpeg");
+    expect(out!.b64).toBe(toBase64(PNG));
+  });
+
+  it("returns null for a telegram/ key with no backing object (toBase64 surfaces a clear error, not Invalid URL)", async () => {
+    const resolver = r2MediaResolver(new MapBucket() as never);
+    expect(await resolver("/media/telegram/conn-1/missing.jpg")).toBeNull();
+  });
+
+  it("serves a telegram/ object over the /media proxy read (chat UI fetch)", async () => {
+    const bucket = new MapBucket();
+    await bucket.put("telegram/conn-1/ABC123.jpg", PNG, { httpMetadata: { contentType: "image/jpeg" } });
+    const res = await handleFetch(new Request("http://engine/media/telegram/conn-1/ABC123.jpg"), makeEnv(bucket));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
+    expect(new Uint8Array(await res.arrayBuffer()).length).toBe(PNG.byteLength);
+  });
+
+  it("keeps path-traversal protection on the media proxy", async () => {
+    const res = await handleFetch(new Request("http://engine/media/..%2F..%2Fsecret"), makeEnv(new MapBucket()));
+    expect(res.status).toBe(400);
+  });
+});
+
 describe("storage adapter media caps", () => {
   it("allows audio/video/voice content types", () => {
     for (const ct of ["audio/webm", "audio/mpeg", "audio/ogg", "video/mp4", "video/webm", "video/quicktime"]) {
@@ -180,7 +219,7 @@ describe("storage adapter media caps", () => {
 });
 
 describe("POST /test-node → image_gen (media adapter is wired into the test registry)", () => {
-  const PNG_B64 = Buffer.from(PNG).toString("base64");
+  const PNG_B64 = toBase64(PNG);
 
   it("runs an image_gen test against the fake AI binding and stores bytes in R2", async () => {
     const bucket = new MapBucket();

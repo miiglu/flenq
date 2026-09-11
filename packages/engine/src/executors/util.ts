@@ -20,10 +20,12 @@ export function extractMedia(result: unknown): MediaAttachment[] {
     const o = m as Record<string, unknown>;
     if (typeof o.url !== "string" || !o.url) return;
     const contentType = typeof o.contentType === "string" ? o.contentType : undefined;
-    // Engine-owned R2 media keys are always namespaced `media/...`; any other
-    // `{url, key}` shape (data rows, achievement refs, misc records) is not
-    // media and is ignored so it never rides along on every agent reply.
-    const hasEngineKey = typeof o.key === "string" && o.key.startsWith("media/");
+    // Engine-owned R2 media keys are namespaced `media/...`; connector-inbound
+    // attachments use `telegram/...`. Any other `{url, key}` shape (data rows,
+    // achievement refs, misc records) is not media and is ignored so it never
+    // rides along on every agent reply.
+    const hasEngineKey =
+      typeof o.key === "string" && (o.key.startsWith("media/") || o.key.startsWith("telegram/"));
     const isMediaMime = typeof contentType === "string" && /^(image|audio|video)\//i.test(contentType);
     if (!hasEngineKey && !isMediaMime) return;
     out.push({

@@ -5,13 +5,13 @@
  *
  * Flat steps: every node executor wraps itself in a single `input.step` call
  * (`runExecutor` in executors/util.ts). Because `run()` never wraps a turn in
- * an enclosing step, each node step is a REAL top-level `step.do` — the shape
- * Cloudflare Workflows requires for durable checkpointing and replay. Any
- * second-layer `step` call made from *inside* a node's own executor (the
- * http/ai/browser executors issue an inner call for the actual external
- * request) would nest and violate that rule; the synchronous `inside` guard
- * runs those inline instead. The guard is correct because the interpreter
- * fully `await`s each node before the next.
+ * an enclosing step, and no executor issues an inner `step` call anymore, each
+ * node step is a REAL top-level `step.do` — the shape Cloudflare Workflows
+ * requires for durable checkpointing and replay. The synchronous `inside`
+ * guard remains a defensive backstop: if an inner `step` call is ever made
+ * from inside a node's own executor it runs inline rather than nesting and
+ * violating that rule. The guard is safe because the interpreter fully
+ * `await`s each node before the next.
  */
 import type { Step } from "@flenq/engine";
 import type { WorkflowStep } from "cloudflare:workers";

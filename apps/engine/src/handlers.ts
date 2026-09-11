@@ -340,14 +340,15 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
   }
 
   // Proxied media read: serves R2 objects written by the Media adapter
-  // (browser screenshots, bot-chat attachments). Returned as a relative
-  // `/media/{key}` URL on node output so end-user chat UIs can fetch without
-  // control-plane auth. Only serves the media/ prefix; instance-gated below.
+  // (browser screenshots, bot-chat attachments) and connector-inbound media
+  // (telegram uploads). Returned as a relative `/media/{key}` URL on node
+  // output so end-user chat UIs can fetch without control-plane auth. Serves
+  // any path-safe key — media/..., telegram/..., etc.
   if (request.method === "GET" && url.pathname.startsWith("/media/")) {
     const key = decodeURIComponent(url.pathname.slice("/media/".length));
     const segments = key.split("/");
     const safe = segments.every((s) => s && s !== "." && s !== "..");
-    if (!safe || !key.startsWith("media/")) {
+    if (!safe) {
       return new Response("Bad Request", { status: 400 });
     }
     const object = await env.ROOT_STORAGE.get(key);
