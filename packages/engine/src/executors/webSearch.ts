@@ -12,11 +12,16 @@ interface ProviderRequest {
  * Managed-search wiring for the `platform` provider. The engine holds its own
  * Google CSE credentials (SEARCH_API_KEY + SEARCH_CX), so flows and agents never
  * supply a key. When neither an endpoint nor those credentials are configured,
- * `platform` falls back to a DuckDuckGo HTML scrape — no key at all.
+ * `platform` falls back to a keyless DuckDuckGo HTML scrape — no key at all.
  */
 export interface WebSearchOptions {
   managedGoogle?: { key: string; cx: string };
 }
+
+/** DDG can answer a server IP with an anti-bot interstitial instead of results. */
+const ANTI_BOT_RE = /anomaly|captcha|verify\s+you\s+are\s+\w+|access\s+denied|our\s+systems\s+have\s+detected\s+unusual/i;
+const BLOCKED_MSG =
+  "the default search provider blocked automated requests — configure the engine's managed Google credentials (SEARCH_API_KEY/SEARCH_CX) or a SearXNG endpoint";
 
 function buildRequest(
   provider: string,
@@ -61,6 +66,7 @@ function platformBackend(
   query: string,
   endpoint: string | undefined,
   managedGoogle: { key: string; cx: string } | undefined,
+  language: string | undefined,
 ): { shape: "searxng" | "google" | "ddg"; req: ProviderRequest } {
   const q = encodeURIComponent(query);
   if (endpoint) {
@@ -73,18 +79,19 @@ function platformBackend(
     return {
       shape: "google",
       req: {
-        url: `https://www.googleapis.com/customsearch/v1?q=${q}&cx=${encodeURIComponent(managedGoogle.cx)}&key=${encodeURIComponent(managedGoogle.key)}&num=10`,
+        url: `https://www.googleapis.com/customsearch/v1?q=${q}&cx=${encodeURIComponent(managedGoogle.cx)}&key=${encodeURIComponent(managedGoogle.key)}&num=10${language ? `&lr=lang_${encodeURIComponent(language)}` : ""}`,
         headers: {},
       },
     };
   }
   // DuckDuckGo's HTML endpoint tolerates plain server requests (no key), which
-  // is exactly what a Worker's outbound fetch can do.
+  // is exactly what a Worker's outbound fetch can do. `kl` scopes the result
+  // language when one is requested (e.g. en, fr, us-en).
   return {
     shape: "ddg",
     req: {
-      url: `https://html.duckduckgo.com/html/?q=${q}`,
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; FLENQ-Search/1.0)" },
+      url: `https://html.duckduckgo.com/html/?q=${q}${language ? `&kl=${encodeURIComponent(language)}` : ""}`,
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; FLENQ-Search/1.0)", Accept: "text/html,application/xhtml+xml" },
     },
   };
 }
@@ -135,18 +142,41 @@ function ddgTarget(url: string): string {
   return url;
 }
 
-/** Parse DuckDuckGo's HTML search results page (result__a / result__snippet). */
+/**
+ * Parse DuckDuckGo's HTML results page. DuckDuckGo's markup has drifted between
+ * `result__a` and `result__title` anchor classes over time, so both are matched.
+ * Pagination (`result--more`), non-http targets and duplicates are dropped, and
+ * titles are whitespace-collapsed so nested `<b>` emphasis (`Title <b>One</b>`)
+ * doesn't leave stray spaces.
+ */
 function parseDuckDuckGo(html: string): SearchResult[] {
-  const anchors = [...html.matchAll(/<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)];
-  const snippets = [...html.matchAll(/<(?:div|a)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:div|a)>/g)];
   const results: SearchResult[] = [];
-  anchors.forEach((a, i) => {
-    const title = stripTags(decodeEntities(a[2]));
-    const url = ddgTarget(a[1]);
-    if (!title || !url) return;
-    const rawSnippet = snippets[i] ? snippets[i][1] : "";
-    results.push({ title, url, snippet: stripTags(decodeEntities(rawSnippet)) });
+  const seen = new Set<string>();
+  const snippetElements: string[] = [];
+
+  const snippets = [...html.matchAll(/<(?:div|span|a)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:div|span|a)>/g)];
+  snippets.forEach((m) => {
+    const s = stripTags(decodeEntities(m[1]));
+    if (s) snippetElements.push(s);
   });
+
+  const anchors = [...html.matchAll(/<a[^>]*class="([^"]*)"[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)];
+  let snippetIndex = 0;
+  for (const a of anchors) {
+    const cls = a[1];
+    if (!/(?:result__a|result__title)/.test(cls)) continue;
+    if (/\bresult--more\b|\bresult__check\b/.test(cls)) continue;
+    const title = stripTags(decodeEntities(a[3]));
+    if (!title) continue;
+    const url = ddgTarget(a[2].replace(/&amp;/g, "&"));
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    results.push({
+      title,
+      url,
+      snippet: snippetElements[snippetIndex++] ?? "",
+    });
+  }
   return results;
 }
 
@@ -159,6 +189,7 @@ export const webSearchExecutor = (fetchImpl: typeof fetch = fetch, options: WebS
       const cx = field<string | undefined>(config, "cx", undefined);
       const endpoint = field<string | undefined>(config, "endpoint", undefined);
       const count = field<number>(config, "count", 5);
+      const language = field<string | undefined>(config, "language", undefined);
 
       if (!query) return { provider, query, results: [], error: "missing query" };
 
@@ -169,14 +200,22 @@ export const webSearchExecutor = (fetchImpl: typeof fetch = fetch, options: WebS
       }
 
       const managedGoogle = options.managedGoogle?.key && options.managedGoogle?.cx ? options.managedGoogle : undefined;
-      const platform = provider === "platform" ? platformBackend(query, endpoint, managedGoogle) : undefined;
+      const platform = provider === "platform" ? platformBackend(query, endpoint, managedGoogle, language) : undefined;
       const req = platform ? platform.req : buildRequest(provider, query, key, count, cx);
 
       const res = await fetchImpl(req.url, { headers: req.headers });
       if (!res.ok) throw new Error(`search ${provider} ${res.status}`);
       let results: SearchResult[];
       if (platform) {
-        results = platform.shape === "ddg" ? parseDuckDuckGo(await res.text()) : normalize(platform.shape, await res.json());
+        if (platform.shape === "ddg") {
+          const html = await res.text();
+          results = parseDuckDuckGo(html);
+          if (!results.length && ANTI_BOT_RE.test(html)) {
+            return { provider, query, results: [], error: BLOCKED_MSG };
+          }
+        } else {
+          results = normalize(platform.shape, await res.json());
+        }
       } else {
         results = normalize(provider, await res.json());
       }

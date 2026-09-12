@@ -65,6 +65,7 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
     const provider = (cfg.provider as string) ?? "platform";
     if (provider === "platform" && propName === "apiKey") return false;
     if (provider !== "google" && propName === "cx") return false;
+    if (provider !== "platform" && propName === "endpoint") return false;
   }
   if (node.type === "ai" || node.type === "agent") {
     const provider = (cfg.provider as string) ?? "workers-ai";

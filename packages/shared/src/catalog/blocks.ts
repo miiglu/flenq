@@ -314,6 +314,8 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
         { name: "SerpAPI", value: "serpapi" },
         { name: "Google", value: "google" },
       ], defaultValue: "platform" },
+      { type: "notice", name: "noticeSearxng", displayName: "Platform + SearXNG", noticeText: "For the Platform provider you can optionally point to your own SearXNG instance (URL below) for reliable keyless search; otherwise Platform uses the managed default.", },
+      { type: "string", name: "endpoint", displayName: "SearXNG endpoint", placeholder: "https://your-searxng", description: "Optional self-hosted SearXNG JSON instance. When set, the Platform provider queries it directly instead of the managed default." },
       { type: "code", name: "query", displayName: "Query", language: "js", placeholder: "latest news on carbon pricing", description: "What to search for. You can use a value from an earlier block." },
       { type: "string", name: "apiKey", displayName: "API key", placeholder: "Your provider API key", description: "Required for the selected provider (except Platform). Add it once as a secret in Settings." },
       { type: "string", name: "cx", displayName: "Search engine ID", placeholder: "your-cx-id", description: "Google Programmable Search engine ID. Shown for Google." },

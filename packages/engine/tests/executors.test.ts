@@ -705,4 +705,64 @@ describe("webSearchExecutor", () => {
     );
     expect(out.error).toBe("missing api key for google");
   });
+
+  it("parses DuckDuckGo result__title markup and skips pagination", async () => {
+    const html = `<div class="results">
+<a class="result__title" href="/l/?uddg=${encodeURIComponent("https://x.com/one")}&rut=2">Title <b>A</b>  has  extra    spaces</a>
+<div class="result__snippet">First  &amp;  clear</div>
+<a class="result__a result--more" href="//duckduckgo.com/?q=next&s=10">Next</a>
+<a class="result__check" href="#">Ignore</a>
+</div>`;
+    const fakeFetch = (async () => ({ ok: true, text: async () => html })) as unknown as typeof fetch;
+    const called: string[] = [];
+    const wrapped = (async (url: string) => {
+      called.push(url);
+      return { ok: true, text: async () => html };
+    }) as unknown as typeof fetch;
+    const out = await webSearchExecutor(wrapped)(input({ config: { provider: "platform", query: "cats", count: 3 } }));
+    const results = out.results as Array<{ title: string; url: string; snippet: string }>;
+    expect(results.length).toBe(1);
+    expect(results[0].title).toBe("Title A has extra spaces");
+    expect(results[0].url).toBe("https://x.com/one");
+    expect(results[0].snippet).toBe("First & clear");
+    expect(called[0]).toContain("html.duckduckgo.com");
+  });
+
+  it("scopes DuckDuckGo results by the requested language", async () => {
+    const called: string[] = [];
+    const fakeFetch = (async (url: string) => {
+      called.push(url);
+      return {
+        ok: true,
+        text: async () => `<a class="result__a" href="/l/?uddg=${encodeURIComponent("https://x.com/a")}">T</a>`,
+      };
+    }) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch)(input({ config: { provider: "platform", query: "news", language: "fr" } }));
+    expect(called[0]).toContain("kl=fr");
+    expect((out.results as unknown[]).length).toBe(1);
+  });
+
+  it("reports when the default provider is blocking automated requests", async () => {
+    const html = `<html><title>anomaly</title><p>If this is not you, verify you are human to continue.</p></html>`;
+    const fakeFetch = (async () => ({ ok: true, text: async () => html })) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch)(input({ config: { provider: "platform", query: "cats" } }));
+    expect(out.error).toContain("blocked automated requests");
+    expect(out.results).toEqual([]);
+  });
+
+  it("platform provider queries a self-hosted SearXNG endpoint when set", async () => {
+    const fakeFetch = (async (url: string) => {
+      expect(url).toContain("https://sx.example.com/search");
+      expect(url).toContain("format=json");
+      return {
+        ok: true,
+        json: async () => ({ results: [{ title: "S", url: "https://s.com", content: "C" }] }),
+      };
+    }) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch)(input({
+      config: { provider: "platform", query: "cats", endpoint: "https://sx.example.com/search" },
+    }));
+    const results = out.results as Array<{ title: string; url: string }>;
+    expect(results[0]).toEqual({ title: "S", url: "https://s.com", snippet: "C" });
+  });
 });
