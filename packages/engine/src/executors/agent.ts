@@ -13,6 +13,8 @@ interface ToolDef {
   subFlow?: string;
   /** Original display name if the tool key (`name`) was slugified at attach. */
   label?: string;
+  /** Pre-bound block-tool config merged under the model's call-time args. */
+  config?: Record<string, unknown>;
   /** Declared parameters for a callable (name/type/description). */
   schema?: FunctionToolParam[];
 }
@@ -137,17 +139,19 @@ function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef
       const o = item as Record<string, unknown>;
       const subFlow = (o.subFlow ?? o.ref) as string | undefined;
       const label = typeof o.label === "string" && o.label ? o.label : undefined;
-      const claimed = (o.name ?? o.blockType ?? o.type ?? o.value) as string | undefined;
+      const claimed = (o.name ?? o.blockType ?? o.type ?? o.value ?? o.key) as string | undefined;
       if (!claimed) continue;
       let name: string | undefined =
         typeof claimed === "string" && SAFE_KEY_RE.test(claimed) ? claimed : undefined;
       if (!name && label && SAFE_KEY_RE.test(label)) name = label;
       if (!name && subFlow && SAFE_KEY_RE.test(subFlow)) name = subFlow;
       if (!name) continue;
+      const blockConfig = !subFlow && o.config && typeof o.config === "object" ? (o.config as Record<string, unknown>) : undefined;
       map[name] = {
         kind: subFlow ? "callable" : "block",
         ...(subFlow ? { subFlow } : {}),
         ...(label && label !== name ? { label } : {}),
+        ...(blockConfig ? { config: blockConfig } : {}),
         // Block tools derive their schema from the block catalog; a caller
         // that supplied an explicit schema (e.g. the voice builder's graph
         // tools, which are not catalog blocks) keeps its declared schema.
@@ -205,12 +209,16 @@ function imageGenProviderFor(model: string): string {
  * backend (keyless DuckDuckGo by default, engine Google CSE if configured) — so
  * "missing api key" loops simply can't happen.
  */
-function webSearchToolConfig(args: Record<string, unknown>): Record<string, unknown> {
+function webSearchToolConfig(args: Record<string, unknown>, defaults?: Record<string, unknown>): Record<string, unknown> {
   const cfg: Record<string, unknown> = { ...args };
-  cfg.provider = "platform";
-  delete cfg.apiKey;
-  delete cfg.cx;
-  delete cfg.endpoint;
+  // Per-tool config can pin a BYOK provider; otherwise the managed platform
+  // always wins — the model must never supply its own keyed provider.
+  cfg.provider = defaults?.provider ?? "platform";
+  if (cfg.provider === "platform") {
+    delete cfg.apiKey;
+    delete cfg.cx;
+    delete cfg.endpoint;
+  }
   return cfg;
 }
 
@@ -1027,14 +1035,15 @@ export const agentExecutor = (
                   const r = await input.callFlow({ id: def.subFlow, inputs: args });
                   result = r.all;
                 } else {
+                  const base = def.config ?? {};
                   result = input.toolRunner
                     ? await input.toolRunner(
                         name,
                         name === "image_gen"
-                          ? imageGenToolConfig(config, provider, args)
+                          ? { ...base, ...imageGenToolConfig(config, provider, args) }
                           : name === "web_search"
-                            ? webSearchToolConfig(args)
-                            : args,
+                            ? { ...base, ...webSearchToolConfig(args, { provider: base.provider }) }
+                            : { ...base, ...args },
                       )
                     : {};
                 }

@@ -165,6 +165,46 @@ describe("agentExecutor", () => {
     expect(toolRunner).toHaveBeenCalledWith("http_request", {});
   });
 
+  it("merges per-tool block config under the model's call-time args", async () => {
+    // A `{key, config}` entry pre-binds the tool; the model's own args win.
+    const adapter = scriptedAdapter([
+      'TOOL: web_search\n{"query":"flenq"}',
+      'TOOL: browser\n{"action":"goto","url":"https://x.test"}',
+      "ANSWER: done",
+    ]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    await exec(input({
+      config: {
+        prompt: "go",
+        tools: [
+          { key: "web_search", config: { provider: "brave", count: 3, apiKey: "k" } },
+          { key: "browser", config: { action: "agentic" } },
+        ],
+      },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { ok: true };
+      },
+    }));
+    expect(toolCalls[0]).toEqual({ type: "web_search", args: { provider: "brave", count: 3, apiKey: "k", query: "flenq" } });
+    expect(toolCalls[1]).toEqual({ type: "browser", args: { action: "goto", url: "https://x.test" } });
+  });
+
+  it("keeps the managed web_search platform default when no per-tool config is set", async () => {
+    const adapter = scriptedAdapter(['TOOL: web_search\n{"provider":"google","query":"cats"}', "ANSWER: done"]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    await exec(input({
+      config: { prompt: "search", tools: ["web_search"] },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { results: [] };
+      },
+    }));
+    expect(toolCalls[0]!.args).toEqual({ provider: "platform", query: "cats" });
+  });
+
   it("parses native args written as a JSON-like object with unquoted keys and trailing commas", async () => {
     // gemma emits arg objects like `{action: "agentic", url: "https://x.test",}` —
     // not valid JSON. The lenient parse must recover the real values so the tool

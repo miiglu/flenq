@@ -24,6 +24,29 @@ export interface FunctionToolParam {
   description?: string;
 }
 
+/**
+ * A built-in block attached to an AI Agent as a tool, with optional per-tool
+ * config (connection, provider, table…) that pre-fills the tool at call time.
+ * The model's call-time arguments always win over these defaults. A plain string
+ * entry (`"web_search"`) is the legacy equivalent of `{ key: "web_search" }`.
+ */
+export interface BlockToolSpec {
+  /** Catalog block type key (e.g. "web_search", "data_store"). */
+  key: string;
+  /** Original display name (optional). */
+  label?: string;
+  /** Pre-bound config merged under the model's call-time arguments. */
+  config?: Record<string, unknown>;
+}
+
+/** Normalize a block tool entry (string or spec object) to `{ key, config }`. */
+export function toBlockTool(
+  key: string,
+  config?: Record<string, unknown>,
+): BlockToolSpec {
+  return { key, ...(config && Object.keys(config).length ? { config } : {}) };
+}
+
 /** The stored agent-tool entry for a callable function. */
 export interface CallableToolSpec {
   /** Slug key the model addresses in `TOOL: <name>` (always `[a-zA-Z0-9_-]+`). */
