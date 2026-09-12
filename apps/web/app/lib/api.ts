@@ -141,6 +141,74 @@ export function listConnectionTables(id: string) {
   return apiFetch<{ tables: string[] }>(`/connections/${encodeURIComponent(id)}/tables`);
 }
 
+export type TableColumnType = "text" | "number" | "boolean" | "datetime" | "json";
+
+export interface TableColumn {
+  name: string;
+  type: TableColumnType;
+  required?: boolean;
+}
+
+export interface DatabaseTableInfo {
+  name: string;
+  defined: boolean;
+  columns: TableColumn[];
+  rowCount: number;
+}
+
+export interface TableRowRecord {
+  id: string;
+  data: Record<string, unknown>;
+  createdAt?: string;
+}
+
+export interface TableRowPage {
+  rows: TableRowRecord[];
+  total: number;
+}
+
+export function listDatabaseTables(connectionId: string) {
+  return apiFetch<{ tables: DatabaseTableInfo[] }>(`/database/${encodeURIComponent(connectionId)}/tables`);
+}
+
+export function getDatabaseTable(connectionId: string, table: string) {
+  return apiFetch<DatabaseTableInfo>(`/database/${encodeURIComponent(connectionId)}/tables/${encodeURIComponent(table)}`);
+}
+
+export function createDatabaseTable(connectionId: string, payload: { name: string; columns: TableColumn[] }) {
+  return apiFetch<DatabaseTableInfo>(`/database/${encodeURIComponent(connectionId)}/tables`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function dropDatabaseTable(connectionId: string, table: string) {
+  return apiFetch<{ ok: boolean; removed: number }>(
+    `/database/${encodeURIComponent(connectionId)}/tables/${encodeURIComponent(table)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function listTableRows(connectionId: string, table: string, limit = 20, offset = 0) {
+  return apiFetch<TableRowPage>(
+    `/database/${encodeURIComponent(connectionId)}/tables/${encodeURIComponent(table)}/rows?limit=${limit}&offset=${offset}`,
+  );
+}
+
+export function insertTableRow(connectionId: string, table: string, values: Record<string, unknown>) {
+  return apiFetch<{ id?: string; affected?: number }>(
+    `/database/${encodeURIComponent(connectionId)}/tables/${encodeURIComponent(table)}/rows`,
+    { method: "POST", body: JSON.stringify({ values }) },
+  );
+}
+
+export function deleteTableRow(connectionId: string, table: string, rowId: string) {
+  return apiFetch<{ affected: number }>(
+    `/database/${encodeURIComponent(connectionId)}/tables/${encodeURIComponent(table)}/rows/${encodeURIComponent(rowId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export interface CreateInstanceInput {
   agentId: string;
   config?: Record<string, unknown>;

@@ -534,6 +534,69 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
   }
 
+  // Database section (schema browser + table management). Same token gate as
+  // /internal/tables, but richer: table definitions (typed columns), row pages,
+  // create/drop table + insert/delete rows. Backs the API's /database module.
+  if (url.pathname.startsWith("/internal/database/")) {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const m = url.pathname.match(/^\/internal\/database\/tables(?:\/([^/]+))?(?:\/rows(?:\/([^/]+))?)?$/);
+    if (!m) {
+      return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { "content-type": "application/json" } });
+    }
+    const ownerId = url.searchParams.get("owner_id");
+    if (!ownerId) return new Response(JSON.stringify({ error: "owner_id required" }), { status: 400, headers: { "content-type": "application/json" } });
+    if (!env.DATA_STORE) return new Response(JSON.stringify({ error: "DATA_STORE not configured" }), { status: 501, headers: { "content-type": "application/json" } });
+
+    const table = m[1] ? decodeURIComponent(m[1]) : undefined;
+    const rowId = m[2] ? decodeURIComponent(m[2]) : undefined;
+    const isRowsList = url.pathname.endsWith("/rows");
+    const connection = url.searchParams.get("connection");
+    const scopeKey = connection && connection !== "platform" ? `${ownerId}:${connection}` : ownerId;
+    const stub = env.DATA_STORE.get(env.DATA_STORE.idFromName(scopeKey));
+    const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
+
+    try {
+      if (request.method === "GET" && !table) {
+        return json(await stub.listTableInfos({ ownerId }));
+      }
+      if (request.method === "POST" && !table) {
+        const body = (await request.json().catch(() => ({}))) as { name?: unknown; columns?: unknown };
+        return json(await stub.createTable({ ownerId, tableName: String(body.name ?? ""), columns: body.columns }), 201);
+      }
+      if (request.method === "GET" && table && !isRowsList) {
+        const info = await stub.getTableInfo({ ownerId, tableName: table });
+        if (!info) return json({ error: "Table not found" }, 404);
+        return json(info);
+      }
+      if (request.method === "DELETE" && table && !isRowsList) {
+        return json(await stub.dropTable({ ownerId, tableName: table }));
+      }
+      if (request.method === "GET" && table && isRowsList) {
+        const limit = Number(url.searchParams.get("limit")) || 20;
+        const offset = Number(url.searchParams.get("offset")) || 0;
+        return json(await stub.listRows({ ownerId, tableName: table, limit, offset }));
+      }
+      if (request.method === "POST" && table && isRowsList) {
+        const body = (await request.json().catch(() => ({}))) as { values?: unknown };
+        const res = await stub.store({ ownerId, tableName: table, operation: "insert", values: body.values ?? {} });
+        return json(res, 201);
+      }
+      if (request.method === "DELETE" && table && rowId) {
+        return json(await stub.deleteRow({ ownerId, tableName: table, rowId }));
+      }
+      return json({ error: "Not found" }, 404);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.warn("internal.database.failed", "platform database op failed", { ownerId, table, error: msg });
+      return json({ error: msg }, 400);
+    }
+  }
+
   if (request.method === "GET" && url.pathname === "/internal/journals") {
     const token = request.headers.get("x-flenq-internal-token");
     const expected = env.INTERNAL_TOKEN;

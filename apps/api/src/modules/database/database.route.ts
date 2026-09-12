@@ -1,0 +1,262 @@
+import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { createApiDb } from "../../db/client";
+import type { Env } from "../../env";
+import type { AuthUser } from "../../middleware/auth";
+import { hasPermission } from "../../rbac/roles";
+import { getConnectionService } from "../connections/connections.service";
+import { createTableSchema, insertRowSchema, listRowsQuerySchema } from "./database.validator";
+
+type Variables = { user?: AuthUser; rbac?: unknown; validated_json?: unknown };
+
+/**
+ * Platform (managed) database browser — the web "Database" section. Reads and
+ * writes the owner's per-owner DataStore DO through the engine's token-gated
+ * `/internal/database/*` bridge (the engine owns the store; this module is the
+ * authenticated facade). `connectionId = "platform"` is the built-in default
+ * store; any other id must be a platform-type connection owned by the caller.
+ */
+export const databaseRoute = new OpenAPIHono<{ Bindings: Env; Variables: Variables }>();
+
+const columnSchema = z.object({
+  name: z.string(),
+  type: z.enum(["text", "number", "boolean", "datetime", "json"]),
+  required: z.boolean().optional(),
+});
+
+const tableInfoSchema = z.object({
+  name: z.string(),
+  defined: z.boolean(),
+  columns: z.array(columnSchema),
+  rowCount: z.number(),
+});
+
+const rowSchema = z.object({
+  id: z.string(),
+  data: z.record(z.unknown()),
+  createdAt: z.string().optional(),
+});
+
+const rowPageSchema = z.object({
+  rows: z.array(rowSchema),
+  total: z.number(),
+});
+
+const paramConn = z.object({ connectionId: z.string() });
+const paramTable = z.object({ connectionId: z.string(), table: z.string() });
+const paramRow = z.object({ connectionId: z.string(), table: z.string(), rowId: z.string() });
+
+/** Verify the connection is the built-in "platform" store or a platform-type
+ *  connection owned by the caller; otherwise short-circuit with an error. */
+async function checkConnection(c: Parameters<Parameters<typeof databaseRoute.openapi>[1]>[0]): Promise<null | { status: number; body: unknown }> {
+  const user = c.get("user") as AuthUser;
+  const id = c.req.param("connectionId") ?? "";
+  if (id === "platform") return null;
+  const conn = await getConnectionService(createApiDb(c.env.DB), user, id);
+  if (!conn) return { status: 404, body: { error: "Connection not found" } };
+  if (conn.type !== "platform") {
+    return { status: 400, body: { error: "Not a platform connection — connect BYOD databases from Settings" } };
+  }
+  return null;
+}
+
+/** Proxy one operation through to the engine's internal database bridge. */
+async function engineProxy(
+  c: Parameters<Parameters<typeof databaseRoute.openapi>[1]>[0],
+  path: string,
+  method: string,
+  body?: unknown,
+  extraQuery?: Record<string, string>,
+): Promise<Response> {
+  const user = c.get("user") as AuthUser;
+  const connectionId = c.req.param("connectionId") ?? "";
+  const params = new URLSearchParams({ owner_id: user.id, connection: connectionId, ...(extraQuery ?? {}) });
+  const url = `https://api/internal/database/${path}?${params.toString()}`;
+  const res = await c.env.ENGINE.fetch(url, {
+    method,
+    headers: {
+      "x-flenq-internal-token": c.env.INTERNAL_TOKEN ?? "",
+      "content-type": "application/json",
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data: unknown;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { error: text || `Engine ${res.status}` };
+  }
+  return c.json(data as never, res.status as never);
+}
+
+const listTablesRoute = createRoute({
+  method: "get",
+  path: "/:connectionId/tables",
+  tags: ["database"],
+  summary: "List tables (definitions + inferred) in a platform database",
+  request: { params: paramConn },
+  responses: {
+    200: { description: "Tables", content: { "application/json": { schema: z.object({ tables: z.array(tableInfoSchema) }) } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+databaseRoute.openapi(listTablesRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  return engineProxy(c, "tables", "GET");
+});
+
+const createTableRoute = createRoute({
+  method: "post",
+  path: "/:connectionId/tables",
+  tags: ["database"],
+  summary: "Create / re-define a platform table",
+  request: { params: paramConn, body: { content: { "application/json": { schema: createTableSchema } } } },
+  responses: {
+    201: { description: "Created", content: { "application/json": { schema: tableInfoSchema } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+databaseRoute.openapi(createTableRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  const body = c.req.valid("json");
+  return engineProxy(c, "tables", "POST", { name: body.name, columns: body.columns });
+});
+
+const getTableRoute = createRoute({
+  method: "get",
+  path: "/:connectionId/tables/:table",
+  tags: ["database"],
+  summary: "Get a platform table's schema + row count",
+  request: { params: paramTable },
+  responses: {
+    200: { description: "Table", content: { "application/json": { schema: tableInfoSchema } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+databaseRoute.openapi(getTableRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  const { table } = c.req.valid("param");
+  return engineProxy(c, `tables/${encodeURIComponent(table)}`, "GET");
+});
+
+const dropTableRoute = createRoute({
+  method: "delete",
+  path: "/:connectionId/tables/:table",
+  tags: ["database"],
+  summary: "Drop a platform table (definition + all rows)",
+  request: { params: paramTable },
+  responses: {
+    200: { description: "Dropped", content: { "application/json": { schema: z.object({ ok: z.boolean(), removed: z.number() }) } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+databaseRoute.openapi(dropTableRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  const { table } = c.req.valid("param");
+  return engineProxy(c, `tables/${encodeURIComponent(table)}`, "DELETE");
+});
+
+const listRowsRoute = createRoute({
+  method: "get",
+  path: "/:connectionId/tables/:table/rows",
+  tags: ["database"],
+  summary: "Page rows from a platform table",
+  request: { params: paramTable, query: listRowsQuerySchema },
+  responses: {
+    200: { description: "Rows", content: { "application/json": { schema: rowPageSchema } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+databaseRoute.openapi(listRowsRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  const { table } = c.req.valid("param");
+  const { limit, offset } = c.req.valid("query");
+  return engineProxy(c, `tables/${encodeURIComponent(table)}/rows`, "GET", undefined, {
+    limit: String(limit),
+    offset: String(offset),
+  });
+});
+
+const insertRowRoute = createRoute({
+  method: "post",
+  path: "/:connectionId/tables/:table/rows",
+  tags: ["database"],
+  summary: "Insert a row into a platform table",
+  request: { params: paramTable, body: { content: { "application/json": { schema: insertRowSchema } } } },
+  responses: {
+    201: { description: "Created", content: { "application/json": { schema: z.object({ id: z.string().optional(), affected: z.number().optional() }) } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+databaseRoute.openapi(insertRowRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  const { table } = c.req.valid("param");
+  const body = c.req.valid("json");
+  return engineProxy(c, `tables/${encodeURIComponent(table)}/rows`, "POST", { values: body.values });
+});
+
+const deleteRowRoute = createRoute({
+  method: "delete",
+  path: "/:connectionId/tables/:table/rows/:rowId",
+  tags: ["database"],
+  summary: "Delete a single row",
+  request: { params: paramRow },
+  responses: {
+    200: { description: "Deleted", content: { "application/json": { schema: z.object({ affected: z.number() }) } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+    404: { description: "Not found" },
+  },
+});
+
+databaseRoute.openapi(deleteRowRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  const { table, rowId } = c.req.valid("param");
+  return engineProxy(c, `tables/${encodeURIComponent(table)}/rows/${encodeURIComponent(rowId)}`, "DELETE");
+});

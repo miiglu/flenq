@@ -92,9 +92,18 @@ export interface DataStoreStub {
   store(req: DataStoreStoreReq): Promise<{ id?: string; affected?: number }>;
   query(req: DataStoreQueryReq): Promise<{ rows: unknown[] }>;
   listTables(req: { ownerId: string }): Promise<{ tables: string[] }>;
+  listTableInfos(req: { ownerId: string }): Promise<{ tables: ImportTableInfo[] }>;
+  getTableInfo(req: { ownerId: string; tableName: string }): Promise<ImportTableInfo | null>;
+  createTable(req: { ownerId: string; tableName: string; columns: unknown }): Promise<ImportTableInfo>;
+  dropTable(req: { ownerId: string; tableName: string }): Promise<{ ok: true; removed: number }>;
+  listRows(req: { ownerId: string; tableName: string; limit?: number; offset?: number }): Promise<ImportTableRowPage>;
+  deleteRow(req: { ownerId: string; tableName: string; rowId: string | number }): Promise<{ affected: number }>;
   addWatch(watch: DataWatch): Promise<{ ok: true }>;
   removeInstanceWatches(instanceId: string): Promise<{ removed: number }>;
 }
+
+type ImportTableInfo = import("./adapters/platform-store").TableInfo;
+type ImportTableRowPage = import("./adapters/platform-store").TableRowPage;
 export interface DataStoreBinding {
   idFromName(name: string): DurableObjectId;
   get(id: DurableObjectId): DataStoreStub;

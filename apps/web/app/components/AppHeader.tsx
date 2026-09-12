@@ -100,7 +100,7 @@ export function AppHeader({
 }: {
   theme: AppTheme;
   onToggleTheme: () => void;
-  current: "flows" | "editor" | "settings";
+  current: "flows" | "editor" | "settings" | "database";
 }) {
   return (
     <Header aria-label="Flenq">
@@ -113,6 +113,9 @@ export function AppHeader({
         </HeaderMenuItem>
         <HeaderMenuItem href="/editor" isCurrentPage={current === "editor"}>
           Editor
+        </HeaderMenuItem>
+        <HeaderMenuItem href="/database" isCurrentPage={current === "database"}>
+          Database
         </HeaderMenuItem>
         <HeaderMenuItem href="/settings" isCurrentPage={current === "settings"}>
           Settings

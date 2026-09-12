@@ -5,10 +5,18 @@ import {
   platformStoreSql,
   platformQuerySql,
   planWatchEvents,
+  listTablesSql,
+  getTableSql,
+  createTableSql,
+  dropTableSql,
+  listRowsSql,
+  deleteRowSql,
   type DataWatch,
   type SqlLike,
   type StoreReq,
   type QueryReq,
+  type TableInfo,
+  type TableRowPage,
 } from "../adapters/platform-store";
 
 /**
@@ -78,6 +86,31 @@ export class DataStoreV2 extends DurableObject<Env> {
     ensureSchemaSql(this.sql);
     const rows = this.sql.exec("SELECT DISTINCT table_name FROM data_records WHERE owner_id = ? LIMIT 100", req.ownerId).toArray() as Array<{ table_name: string }>;
     return { tables: rows.map((r) => r.table_name) };
+  }
+
+  /** Rich table list for the Database section (definitions + inferred, with counts). */
+  async listTableInfos(req: { ownerId: string }): Promise<{ tables: TableInfo[] }> {
+    return listTablesSql(this.sql, req.ownerId);
+  }
+
+  async getTableInfo(req: { ownerId: string; tableName: string }): Promise<TableInfo | null> {
+    return getTableSql(this.sql, req.ownerId, req.tableName);
+  }
+
+  async createTable(req: { ownerId: string; tableName: string; columns: unknown }): Promise<TableInfo> {
+    return createTableSql(this.sql, req.ownerId, req.tableName, req.columns);
+  }
+
+  async dropTable(req: { ownerId: string; tableName: string }): Promise<{ ok: true; removed: number }> {
+    return dropTableSql(this.sql, req.ownerId, req.tableName);
+  }
+
+  async listRows(req: { ownerId: string; tableName: string; limit?: number; offset?: number }): Promise<TableRowPage> {
+    return listRowsSql(this.sql, req.ownerId, req.tableName, req.limit, req.offset);
+  }
+
+  async deleteRow(req: { ownerId: string; tableName: string; rowId: string | number }): Promise<{ affected: number }> {
+    return deleteRowSql(this.sql, req.ownerId, req.tableName, req.rowId);
   }
 
   private async fireChangeEvents(

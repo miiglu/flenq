@@ -165,6 +165,16 @@ export function ensureSchemaSql(sql: SqlLike): void {
       bytes_used INTEGER NOT NULL DEFAULT 0
     )`,
   );
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS data_tables (
+      owner_id TEXT NOT NULL,
+      table_name TEXT NOT NULL,
+      columns_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now')),
+      PRIMARY KEY (owner_id, table_name)
+    )`,
+  );
   sql.exec(`CREATE INDEX IF NOT EXISTS idx_records_owner_table ON data_records(owner_id, table_name)`);
 }
 
@@ -224,4 +234,208 @@ export async function platformQuerySql(sql: SqlLike, req: QueryReq): Promise<Que
     return { rows: parsed.map((row) => Object.fromEntries(cols.map((c) => [c, (row as Record<string, unknown>)[c]]))) };
   }
   return { rows: parsed };
+}
+
+// ── table definitions + schema browser (Database section) ───────────────────
+
+export const TABLE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+export const TABLE_COLUMN_TYPES = ["text", "number", "boolean", "datetime", "json"] as const;
+export type TableColumnType = (typeof TABLE_COLUMN_TYPES)[number];
+
+export interface TableColumn {
+  name: string;
+  type: TableColumnType;
+  required?: boolean;
+}
+export interface TableInfo {
+  name: string;
+  defined: boolean;
+  columns: TableColumn[];
+  rowCount: number;
+}
+export interface TableRowRecord {
+  id: string;
+  data: Record<string, unknown>;
+  createdAt?: string;
+}
+export interface TableRowPage {
+  rows: TableRowRecord[];
+  total: number;
+}
+
+/** Validate a table/column identifier. Always allow-listed — never interpolated raw. */
+export function validateTableName(name: unknown): string {
+  if (typeof name !== "string" || !TABLE_NAME_RE.test(name)) {
+    throw new Error("Invalid name: use letters, digits and underscore, starting with a letter or underscore (max 64 chars)");
+  }
+  return name;
+}
+
+/** Validate a column list (allow-listed names, known types, no duplicates). */
+export function validateColumns(input: unknown): TableColumn[] {
+  if (!Array.isArray(input) || input.length > 64) throw new Error("columns must be an array of at most 64 entries");
+  const seen = new Set<string>();
+  const columns: TableColumn[] = [];
+  for (const raw of input) {
+    const c = (raw ?? {}) as Record<string, unknown>;
+    const name = validateTableName(typeof c.name === "string" ? c.name.trim() : "");
+    if (seen.has(name)) throw new Error(`Duplicate column name: ${name}`);
+    seen.add(name);
+    const type = (typeof c.type === "string" ? c.type : "text") as TableColumnType;
+    if (!TABLE_COLUMN_TYPES.includes(type)) throw new Error(`Invalid column type: ${type}`);
+    columns.push({ name, type, required: c.required === true });
+  }
+  return columns;
+}
+
+/** Best-effort column inference from a sample of rows (for unstructured tables). */
+export function inferColumns(rows: readonly unknown[]): TableColumn[] {
+  const seen = new Map<string, TableColumnType>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+    for (const [k, v] of Object.entries(row as Record<string, unknown>)) {
+      if (!seen.has(k)) seen.set(k, typeOfValue(v));
+    }
+  }
+  return [...seen.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, type]) => ({ name, type }));
+}
+
+function typeOfValue(v: unknown): TableColumnType {
+  if (typeof v === "number") return "number";
+  if (typeof v === "boolean") return "boolean";
+  if (v === null || v === undefined) return "text";
+  if (Array.isArray(v) || typeof v === "object") return "json";
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}(T| )/.test(v)) return "datetime";
+  return "text";
+}
+
+/** Every distinct platform table for the owner: explicit definitions + tables
+ *  written by flows that were never defined (marked `defined: false`). */
+export function listTablesSql(sql: SqlLike, ownerId: string): { tables: TableInfo[] } {
+  ensureSchemaSql(sql);
+  const defs = sql
+    .exec("SELECT table_name, columns_json FROM data_tables WHERE owner_id = ?", ownerId)
+    .toArray() as Array<{ table_name: string; columns_json: string }>;
+  const counts = sql
+    .exec("SELECT table_name, COUNT(*) AS c FROM data_records WHERE owner_id = ? GROUP BY table_name", ownerId)
+    .toArray() as Array<{ table_name: string; c: number }>;
+  const byName = new Map(counts.map((r) => [r.table_name, Number(r.c)]));
+  const tables: TableInfo[] = defs.map((d) => ({
+    name: d.table_name,
+    defined: true,
+    columns: JSON.parse(d.columns_json) as TableColumn[],
+    rowCount: byName.get(d.table_name) ?? 0,
+  }));
+  for (const [name, rowCount] of byName) {
+    if (!tables.some((t) => t.name === name)) tables.push({ name, defined: false, columns: [], rowCount });
+  }
+  tables.sort((a, b) => a.name.localeCompare(b.name));
+  return { tables };
+}
+
+/** Table metadata + row count; null only when the table is neither defined nor used. */
+export function getTableSql(sql: SqlLike, ownerId: string, tableName: string): TableInfo | null {
+  ensureSchemaSql(sql);
+  const def = sql
+    .exec("SELECT table_name, columns_json FROM data_tables WHERE owner_id = ? AND table_name = ?", ownerId, tableName)
+    .toArray() as Array<{ table_name: string; columns_json: string }>;
+  const cnt = sql
+    .exec("SELECT COUNT(*) AS c FROM data_records WHERE owner_id = ? AND table_name = ?", ownerId, tableName)
+    .toArray() as unknown as Array<{ c: number }>;
+  const rowCount = Number((cnt[0] as { c?: number })?.c ?? 0);
+  if (!def.length && rowCount === 0) return null;
+  return {
+    name: tableName,
+    defined: def.length > 0,
+    columns: def.length ? (JSON.parse(def[0].columns_json) as TableColumn[]) : [],
+    rowCount,
+  };
+}
+
+/** Create (or re-define) a typed platform table. Idempotent — an existing
+ *  definition is overwritten; stored rows are left untouched. */
+export function createTableSql(sql: SqlLike, ownerId: string, tableName: string, columns: unknown): TableInfo {
+  ensureSchemaSql(sql);
+  const name = validateTableName(tableName);
+  const cols = validateColumns(columns);
+  sql.exec(
+    `INSERT INTO data_tables (owner_id, table_name, columns_json) VALUES (?, ?, ?)
+     ON CONFLICT(owner_id, table_name) DO UPDATE SET columns_json = excluded.columns_json, updated_at = datetime('now')`,
+    ownerId,
+    name,
+    JSON.stringify(cols),
+  );
+  const created = getTableSql(sql, ownerId, name);
+  if (!created) throw new Error("table create failed");
+  return created;
+}
+
+/** Drop a table — removes its definition and every stored row, restoring quota. */
+export function dropTableSql(sql: SqlLike, ownerId: string, tableName: string): { ok: true; removed: number } {
+  ensureSchemaSql(sql);
+  const name = validateTableName(tableName);
+  sql.exec("DELETE FROM data_tables WHERE owner_id = ? AND table_name = ?", ownerId, name);
+  const rows = sql
+    .exec("SELECT record_json FROM data_records WHERE owner_id = ? AND table_name = ?", ownerId, name)
+    .toArray() as Array<{ record_json: string }>;
+  sql.exec("DELETE FROM data_records WHERE owner_id = ? AND table_name = ?", ownerId, name);
+  const freed = rows.reduce((s, r) => s + byteLength(r.record_json), 0);
+  addQuota(sql, ownerId, -freed);
+  return { ok: true, removed: rows.length };
+}
+
+/** Page of rows for the schema browser, newest first. */
+export function listRowsSql(
+  sql: SqlLike,
+  ownerId: string,
+  tableName: string,
+  limit = 20,
+  offset = 0,
+): TableRowPage {
+  ensureSchemaSql(sql);
+  const total = Number(
+    (
+      sql
+        .exec("SELECT COUNT(*) AS c FROM data_records WHERE owner_id = ? AND table_name = ?", ownerId, tableName)
+        .toArray()[0] as { c?: number }
+    )?.c ?? 0,
+  );
+  const rows = sql
+    .exec(
+      "SELECT id, record_json, created_at FROM data_records WHERE owner_id = ? AND table_name = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+      ownerId,
+      tableName,
+      Math.min(Math.max(Math.trunc(limit), 1), 1000),
+      Math.max(Math.trunc(offset), 0),
+    )
+    .toArray() as Array<{ id: number; record_json: string; created_at: string | null }>;
+  return {
+    total,
+    rows: rows.map((r) => ({
+      id: String(r.id),
+      data: JSON.parse(r.record_json) as Record<string, unknown>,
+      createdAt: r.created_at ?? undefined,
+    })),
+  };
+}
+
+/** Delete one row by id; decrements quota by the exact freed byte size. */
+export function deleteRowSql(
+  sql: SqlLike,
+  ownerId: string,
+  tableName: string,
+  rowId: string | number,
+): { affected: number } {
+  ensureSchemaSql(sql);
+  const id = typeof rowId === "string" ? Number(rowId) : rowId;
+  if (!Number.isInteger(id) || id < 0) throw new Error(`Invalid row id: ${rowId}`);
+  const found = sql
+    .exec("SELECT record_json FROM data_records WHERE owner_id = ? AND table_name = ? AND id = ?", ownerId, tableName, id)
+    .toArray() as Array<{ record_json: string }>;
+  if (!found.length) return { affected: 0 };
+  sql.exec("DELETE FROM data_records WHERE owner_id = ? AND table_name = ? AND id = ?", ownerId, tableName, id);
+  addQuota(sql, ownerId, -byteLength(found[0].record_json));
+  return { affected: 1 };
 }
