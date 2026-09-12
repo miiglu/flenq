@@ -130,9 +130,18 @@ body {
   color: var(--cds-text-primary);
 }
 
-/* Carbon tooltips/popovers use z('floating') = 6000, which is BELOW the modal
-   (z('modal') = 9000) — so tooltips on controls under a modal get hidden.
-   Bump the floating layers above the modal. */
+/* Carbon icon-only buttons (hasIconOnly) render their icon inside a tooltip
+   wrapper, so the bump below would float those icons ABOVE a modal. The modal
+   must stay above the floating layers instead — anything a modal's content
+   needs to float (its dropdown menus, its own tooltips) is raised higher. */
+.cds--modal {
+  z-index: 10001 !important;
+}
+.cds--modal .cds--list-box__menu,
+.cds--modal .cds--combo-box__menu,
+.cds--modal .cds--menu {
+  z-index: 10002 !important;
+}
 .cds--popover,
 .cds--tooltip,
 .cds--toggletip {

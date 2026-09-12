@@ -27,7 +27,7 @@ import {
   StructuredListRow,
   StructuredListCell,
 } from "@carbon/react";
-import { Add, Download, TrashCan, Link, Edit } from "@carbon/icons-react";
+import { Add, Download, Link } from "@carbon/icons-react";
 import { listConnections, createConnection, deleteConnection, createSecret, listAgents } from "~/lib/api";
 import type { ConnectionRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
@@ -281,7 +281,7 @@ export default function Settings() {
                                         <TableCell>{c.type}</TableCell>
                                         <TableCell>{c.createdAt?.slice(0, 10)}</TableCell>
                                         <TableCell>
-                                          <Button kind="ghost" size="sm" renderIcon={TrashCan} hasIconOnly iconDescription="Delete connection" onClick={() => handleDeleteConn(c.id, c.name)} />
+                                          <Button kind="ghost" size="sm" onClick={() => handleDeleteConn(c.id, c.name)}>Delete</Button>
                                         </TableCell>
                                       </TableRow>
                                     );
@@ -378,8 +378,8 @@ export default function Settings() {
                                       </TableCell>
                                       <TableCell>
                                         <div style={{ display: "flex", gap: "0.25rem" }}>
-                                          <Button kind="ghost" size="sm" renderIcon={Edit} hasIconOnly iconDescription="Edit secret" onClick={() => { setEditingSecret(s as never); setShowSecretModal(true); }} />
-                                          <Button kind="ghost" size="sm" renderIcon={TrashCan} hasIconOnly iconDescription="Delete secret" onClick={() => handleDeleteSecret(s.id, s.name)} />
+<Button kind="ghost" size="sm" onClick={() => { setEditingSecret(s as never); setShowSecretModal(true); }}>Edit</Button>
+<Button kind="ghost" size="sm" onClick={() => handleDeleteSecret(s.id, s.name)}>Delete</Button>
                                         </div>
                                       </TableCell>
                                     </TableRow>

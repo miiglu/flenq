@@ -30,6 +30,8 @@ import {
   deleteTableRow,
 } from "~/lib/api";
 import type { ConnectionRecord, DatabaseTableInfo, TableColumn, TableColumnType, TableRowRecord } from "~/lib/api";
+import { buildExportContent, downloadFile, fetchAllRows } from "~/lib/export";
+import type { ExportFormat } from "~/lib/export";
 import { AppHeader } from "~/components/AppHeader";
 import { useAppTheme } from "~/lib/theme";
 import { isAuthenticated } from "~/lib/auth";
@@ -47,6 +49,13 @@ const TYPE_LABEL: Record<TableColumnType, string> = {
   datetime: "Datetime",
   json: "JSON",
 };
+
+const EXPORT_ITEMS: { id: ExportFormat; text: string }[] = [
+  { id: "csv", text: "CSV (.csv)" },
+  { id: "tsv", text: "TSV (.tsv)" },
+  { id: "json", text: "JSON (.json)" },
+  { id: "jsonl", text: "JSON Lines (.jsonl)" },
+];
 
 function sampleColumnType(rows: TableRowRecord[], key: string): TableColumnType {
   for (const r of rows) {
@@ -112,6 +121,10 @@ export default function Database() {
   const [rowOpen, setRowOpen] = useState(false);
   const [rowValues, setRowValues] = useState<Record<string, string>>({});
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+
+  const [confirm, setConfirm] = useState<{ kind: "table" } | { kind: "row"; row: TableRowRecord } | null>(null);
+  const [exportSel, setExportSel] = useState<{ id: ExportFormat; text: string } | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const refreshTables = useCallback(async () => {
     try {
@@ -203,6 +216,27 @@ export default function Database() {
     setCreateOpen(true);
   }, []);
 
+  const colNameErrs = useMemo<Record<number, string>>(() => {
+    const map: Record<number, string> = {};
+    const seen = new Set<string>();
+    cols.forEach((c, i) => {
+      const n = c.name.trim();
+      if (!n) return;
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(n)) {
+        map[i] = "Letters, digits, underscore";
+        return;
+      }
+      if (seen.has(n)) {
+        map[i] = "Duplicate name";
+        return;
+      }
+      seen.add(n);
+    });
+    return map;
+  }, [cols]);
+
+  const hasColumnError = Object.keys(colNameErrs).length > 0;
+
   const handleCreateTable = useCallback(async () => {
     const name = createName.trim();
     if (!name) {
@@ -216,6 +250,14 @@ export default function Database() {
     const columns = cols
       .filter((c) => c.name.trim())
       .map((c) => ({ name: c.name.trim(), type: c.type, required: c.required }));
+    if (columns.length === 0) {
+      setError("Add at least one column.");
+      return;
+    }
+    if (hasColumnError) {
+      setError("Fix the column issues before saving.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -229,25 +271,45 @@ export default function Database() {
     } finally {
       setBusy(false);
     }
-  }, [createName, cols, connId, refreshTables, selectTable]);
+  }, [createName, cols, connId, refreshTables, selectTable, hasColumnError]);
 
-  const handleDropTable = useCallback(async () => {
-    if (!selected) return;
-    if (!window.confirm(`Drop table "${selected.name}"? Its definition and all ${selected.rowCount} row(s) will be deleted.`)) return;
+  const runConfirmed = useCallback(async () => {
+    if (!confirm || !selected) return;
     setBusy(true);
     setError(null);
     try {
-      await dropDatabaseTable(connId, selected.name);
-      setSelected(null);
-      setRows([]);
-      setTotal(0);
-      await refreshTables();
+      if (confirm.kind === "table") {
+        await dropDatabaseTable(connId, selected.name);
+        setSelected(null);
+        setRows([]);
+        setTotal(0);
+        setOffset(0);
+        setConfirm(null);
+        await refreshTables();
+      } else {
+        const cleanOffset = offset;
+        await deleteTableRow(connId, selected.name, confirm.row.id);
+        setConfirm(null);
+        if (rows.length === 1 && cleanOffset > 0) {
+          await loadRows(selected, cleanOffset - PAGE_SIZE);
+        } else {
+          await loadRows(selected, cleanOffset);
+        }
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to drop table");
+      setError(e instanceof Error ? e.message : "Action failed");
     } finally {
       setBusy(false);
     }
-  }, [selected, connId, refreshTables]);
+  }, [confirm, selected, connId, refreshTables, loadRows, rows.length, offset]);
+
+  const handleDropTable = useCallback(() => {
+    if (selected) setConfirm({ kind: "table" });
+  }, [selected]);
+
+  const handleDeleteRow = useCallback((r: TableRowRecord) => {
+    setConfirm({ kind: "row", row: r });
+  }, []);
 
   const openRow = useCallback(() => {
     setRowValues(Object.fromEntries(displayColumns.map((c) => [c.name, ""])));
@@ -290,26 +352,26 @@ export default function Database() {
     }
   }, [selected, displayColumns, rowValues, connId, loadRows, offset]);
 
-  const handleDeleteRow = useCallback(
-    async (r: TableRowRecord) => {
-      if (!selected) return;
-      if (!window.confirm(`Delete row #${r.id}?`)) return;
-      setBusy(true);
+  const handleExport = useCallback(
+    async (fmt: ExportFormat) => {
+      if (!selected || !rows.length) return;
+      setExporting(true);
       setError(null);
       try {
-        await deleteTableRow(connId, selected.name, r.id);
-        if (rows.length === 1 && offset > 0) {
-          await loadRows(selected, offset - PAGE_SIZE);
-        } else {
-          await loadRows(selected, offset);
-        }
+        const all = await fetchAllRows(connId, selected.name);
+        const definedNames = selected.defined ? selected.columns.map((c) => c.name) : [];
+        const union = Array.from(new Set(all.flatMap((r) => Object.keys(r.data))));
+        const columns = definedNames.length ? Array.from(new Set([...definedNames, ...union])) : union;
+        const { content, mime, ext } = buildExportContent(fmt, columns, all);
+        downloadFile(`${selected.name}.${ext}`, content, mime, fmt === "csv" || fmt === "tsv");
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to delete row");
+        setError(e instanceof Error ? e.message : "Export failed");
       } finally {
-        setBusy(false);
+        setExporting(false);
+        setExportSel(null);
       }
     },
-    [selected, connId, rows.length, offset, loadRows],
+    [selected, connId, rows.length],
   );
 
   const setColAt = useCallback((idx: number, patch: Partial<TableColumn>) => {
@@ -405,14 +467,14 @@ export default function Database() {
 
                 {selected ? (
                   <div style={{ border: "1px solid var(--cds-border-subtle-00)", borderRadius: 8, overflow: "hidden" }}>
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0.75rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-00)" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0.75rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-00)", gap: "0.75rem", flexWrap: "wrap" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                         <DataBase size={16} />
                         <span style={{ fontFamily: "Geist", fontWeight: 700, color: "var(--cds-text-primary)" }}>{selected.name}</span>
                         <span style={{ color: "var(--cds-text-secondary)", fontSize: "0.8125rem" }}>{selected.rowCount} row{selected.rowCount === 1 ? "" : "s"}</span>
                         {!selected.defined && <Tag type="gray" size="sm">schema inferred</Tag>}
                       </div>
-                      <div style={{ display: "flex", gap: "0.25rem" }}>
+                      <div style={{ display: "flex", gap: "0.25rem", alignItems: "flex-end" }}>
                         {!selected.defined && (
                           <Button kind="ghost" size="sm" onClick={() => openCreate({ name: selected.name, table: selected })}>
                             Define schema
@@ -421,7 +483,23 @@ export default function Database() {
                         <Button kind="ghost" size="sm" renderIcon={RowInsert} onClick={openRow} disabled={!displayColumns.length}>
                           Add row
                         </Button>
-                        <Button kind="ghost" size="sm" renderIcon={TrashCan} iconDescription="Drop table" hasIconOnly disabled={busy} onClick={handleDropTable} />
+                        <Dropdown
+                          id="export-menu"
+                          size="sm"
+                          titleText=""
+                          label={exporting ? "Exporting…" : "Export"}
+                          items={EXPORT_ITEMS}
+                          itemToString={(i) => (i ? i.text : "")}
+                          selectedItem={exportSel}
+                          onChange={({ selectedItem }) => {
+                            if (!selectedItem?.id || exporting) return;
+                            setExportSel(selectedItem as { id: ExportFormat; text: string });
+                            void handleExport(selectedItem.id as ExportFormat);
+                          }}
+                          disabled={exporting || !rows.length}
+                          style={{ minWidth: 140 }}
+                        />
+                        <Button kind="ghost" size="sm" renderIcon={TrashCan} iconDescription="Drop table" tooltipPosition="bottom" tooltipAlignment="start" hasIconOnly disabled={busy} onClick={handleDropTable} />
                       </div>
                     </div>
 
@@ -455,15 +533,15 @@ export default function Database() {
                                 </TableRow>
                               </TableHead>
                               <TableBody>
-                                {rows.map((r) => (
+                                {rows.map((r, idx) => (
                                   <TableRow key={r.id}>
-                                    <TableCell>{r.id}</TableCell>
+                                    <TableCell style={{ color: "var(--cds-text-secondary)" }}>{offset + idx + 1}</TableCell>
                                     {displayColumns.map((c) => (
                                       <TableCell key={c.name}>{cellValue(r.data[c.name])}</TableCell>
                                     ))}
                                     <TableCell>{r.createdAt ? new Date(r.createdAt).toLocaleString() : "—"}</TableCell>
                                     <TableCell>
-                                      <Button kind="ghost" size="sm" renderIcon={TrashCan} iconDescription="Delete row" hasIconOnly disabled={busy} onClick={() => void handleDeleteRow(r)} />
+                                      <Button kind="ghost" size="sm" disabled={busy} onClick={() => handleDeleteRow(r)}>Delete</Button>
                                     </TableCell>
                                   </TableRow>
                                 ))}
@@ -479,7 +557,7 @@ export default function Database() {
                             <span style={{ fontSize: "0.8125rem", color: "var(--cds-text-secondary)" }}>
                               Page {pageCount ? Math.floor(offset / PAGE_SIZE) + 1 : 0} of {pageCount} · {total} rows
                             </span>
-                            <Button kind="ghost" size="sm" renderIcon={ArrowRight} iconLayout="trailing" disabled={offset + PAGE_SIZE >= total} onClick={() => void loadRows(selected, offset + PAGE_SIZE)}>
+                            <Button kind="ghost" size="sm" renderIcon={ArrowRight} disabled={offset + PAGE_SIZE >= total} onClick={() => void loadRows(selected, offset + PAGE_SIZE)}>
                               Next
                             </Button>
                           </div>
@@ -508,7 +586,7 @@ export default function Database() {
         modalHeading={createPreset ? `Define schema — ${createPreset.name}` : "New table"}
         primaryButtonText={busy ? "Working…" : createPreset ? "Save schema" : "Create table"}
         secondaryButtonText="Cancel"
-        primaryButtonDisabled={busy}
+        primaryButtonDisabled={busy || hasColumnError}
         onRequestSubmit={() => void handleCreateTable()}
       >
         <Stack gap={4}>
@@ -517,12 +595,14 @@ export default function Database() {
             <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: "0 0 0.5rem" }}>Columns</p>
             <Stack gap={3}>
               {cols.map((c, idx) => (
-                <div key={idx} style={{ display: "flex", gap: "0.5rem", alignItems: "flex-end" }}>
+                <div key={idx} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 150px 120px 40px", gap: "0.5rem", alignItems: "flex-end" }}>
                   <TextInput
                     id={`col-name-${idx}`}
-                    labelText={idx === 0 ? "Name" : ""}
+                    labelText={idx === 0 ? "Column name" : ""}
                     value={c.name}
                     placeholder="column"
+                    invalid={!!colNameErrs[idx]}
+                    invalidText={colNameErrs[idx]}
                     onChange={(e) => setColAt(idx, { name: e.target.value })}
                   />
                   <Dropdown
@@ -538,7 +618,7 @@ export default function Database() {
                     size="sm"
                   />
                   <Checkbox id={`col-required-${idx}`} labelText="Required" checked={c.required ?? false} onChange={(e) => setColAt(idx, { required: e.target.checked })} />
-                  <Button kind="ghost" size="sm" renderIcon={TrashCan} iconDescription="Remove column" hasIconOnly onClick={() => setCols((prev) => prev.filter((_, i) => i !== idx))} />
+                  <Button kind="ghost" size="sm" renderIcon={TrashCan} iconDescription="Remove column" hasIconOnly disabled={cols.length <= 1} onClick={() => setCols((prev) => prev.filter((_, i) => i !== idx))} />
                 </div>
               ))}
             </Stack>
@@ -570,7 +650,7 @@ export default function Database() {
                 items={[{ id: "true", text: "true" }, { id: "false", text: "false" }]}
                 itemToString={(i) => (i ? i.text : "")}
                 selectedItem={{ id: rowValues[c.name] === "true" ? "true" : "false", text: rowValues[c.name] === "true" ? "true" : "false" }}
-                onChange={({ selectedItem }) => setRowValues((prev) => ({ ...prev, [c.name]: selectedItem?.id }))}
+                onChange={({ selectedItem }) => setRowValues((prev) => ({ ...prev, [c.name]: selectedItem?.id ?? "" }))}
                 size="sm"
               />
             ) : (
@@ -585,6 +665,28 @@ export default function Database() {
             ),
           )}
         </Stack>
+      </Modal>
+
+      <Modal
+        danger
+        size="sm"
+        open={confirm !== null}
+        onRequestClose={() => setConfirm(null)}
+        modalHeading={confirm?.kind === "row" ? "Delete row" : "Drop table"}
+        primaryButtonText={busy ? "Working…" : "Delete"}
+        secondaryButtonText="Cancel"
+        primaryButtonDisabled={busy}
+        onRequestSubmit={() => void runConfirmed()}
+      >
+        {confirm?.kind === "table" ? (
+          <p style={{ margin: 0, lineHeight: 1.5 }}>
+            Drop table <strong>{selected?.name}</strong>? Its schema definition and all {selected?.rowCount} row(s) will be permanently deleted.
+          </p>
+        ) : (
+          <p style={{ margin: 0, lineHeight: 1.5 }}>
+            Delete row <strong>#{confirm?.kind === "row" ? confirm.row.id : ""}</strong>? This cannot be undone.
+          </p>
+        )}
       </Modal>
     </Theme>
   );

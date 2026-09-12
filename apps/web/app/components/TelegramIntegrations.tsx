@@ -10,8 +10,15 @@ import {
   SelectItem,
   Tag,
   TextInput,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
 } from "@carbon/react";
-import { Add, Chat, Link as LinkIcon, Mobile, TrashCan, Edit, SendAlt, EmailNew } from "@carbon/icons-react";
+import { Add, Link as LinkIcon, Mobile, EmailNew } from "@carbon/icons-react";
 import { TelegramBrand } from "~/components/TelegramBrand";
 import { WhatsAppBrand } from "~/components/WhatsAppBrand";
 import { GmailBrand } from "~/components/GmailBrand";
@@ -46,8 +53,6 @@ const catLabel: CSSProperties = {
   letterSpacing: "0.06em",
   margin: "1rem 0 0.35rem",
 };
-
-const tblCols = "minmax(200px,1.6fr) minmax(180px,1.2fr) minmax(140px,1fr) minmax(150px,1.2fr) auto";
 
 function pill(kind: "success" | "warning", text: string) {
   const s = kind === "success" ? "success" : "warning";
@@ -465,116 +470,110 @@ export default function TelegramIntegrations() {
 
             {conns.length > 0 && (
               <div style={{ marginTop: "0.4rem", overflowX: "auto" }}>
-                <div style={{ minWidth: 780 }}>
-                  <div style={{ display: "grid", gridTemplateColumns: tblCols, gap: "0.75rem", padding: "0 0.75rem 0.4rem", ...label, alignItems: "center" }}>
-                    <span>Bot</span>
-                    <span>Status</span>
-                    <span>Webhook</span>
-                    <span>Linked flow</span>
-                    <span />
-                  </div>
-
-                  {conns.map((b) => {
-                    const connected = b.status === "connected";
-                    const wh = webhooks[b.id];
-                    const installed = wh?.installed ?? false;
-                    const pending = wh?.pending ?? 0;
-                    return (
-                      <div
-                        key={b.id}
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: tblCols,
-                          gap: "0.75rem",
-                          alignItems: "center",
-                          padding: "0.6rem 0.75rem",
-                          borderRadius: 8,
-                          background: "var(--cds-layer-01)",
-                          border: "1px solid var(--cds-border-subtle-01)",
-                          marginBottom: "0.35rem",
-                        }}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", minWidth: 0 }}>
-                          <div
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: "50%",
-                              background: "var(--cds-layer-02)",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              border: "1px solid var(--cds-border-subtle-01)",
-                              flexShrink: 0,
-                            }}
-                          >
-                            <TelegramBrand size={18} />
-                          </div>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: "0.875rem", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {b.bot.name ?? b.name}
-                            </div>
-                            <div style={{ color: "var(--cds-text-secondary)", fontSize: "0.72rem" }}>
-                              {b.bot.username ? `@${b.bot.username}` : "\u00A0"}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem" }}>
-                          {pill(connected ? "success" : "warning", connected ? "Connected" : "Configured")}
-                          {wh && pill(installed ? "success" : "warning", installed ? "Webhook installed" : "Webhook missing")}
-                        </div>
-
-                        <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", flexWrap: "wrap" }}>
-                          {wh && installed ? (
-                            <>
-                              <Button kind="ghost" size="sm" renderIcon={Edit} hasIconOnly iconDescription="Reinstall webhook" onClick={() => handleInstall(b.id)} />
-                              {pending > 0 && <Tag type="warm-gray" size="sm">{pending} pending</Tag>}
-                              {wh.lastError && <Tag type="red" size="sm" title={wh.lastError}>last error</Tag>}
-                            </>
-                          ) : (
-                            <Button size="sm" kind="ghost" renderIcon={LinkIcon} onClick={() => handleInstall(b.id)}>
-                              {wh ? "Install" : "Checking…"}
-                            </Button>
-                          )}
-                        </div>
-
-                        <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", minWidth: 0 }}>
-                          <span style={{ fontSize: "0.85rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                            {agentName(b.linked?.agentId) ?? b.linked?.agentId ?? "—"}
-                          </span>
-                          <Button
-                            kind="ghost"
-                            size="sm"
-                            renderIcon={Edit}
-                            hasIconOnly
-                            iconDescription="Change linked flow"
-                            onClick={() => {
-                              setConnectId(b.id);
-                              setConnectAgentId(b.linked?.agentId ?? "");
-                            }}
-                          />
-                        </div>
-
-                        <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", justifyContent: "flex-end" }}>
-                          <Button
-                            kind="ghost"
-                            size="sm"
-                            renderIcon={SendAlt}
-                            hasIconOnly
-                            iconDescription="Send test message"
-                            onClick={() => {
-                              setTestId(b.id);
-                              setTestChat("");
-                              setTestText("");
-                            }}
-                          />
-                          <Button kind="ghost" size="sm" renderIcon={TrashCan} hasIconOnly iconDescription="Remove bot" onClick={() => setDeleteId(b.id)} />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <TableContainer title="" style={{ minWidth: 880 }}>
+                  <Table size="sm">
+                    <TableHead>
+                      <TableRow>
+                        <TableHeader>Bot</TableHeader>
+                        <TableHeader>Status</TableHeader>
+                        <TableHeader>Webhook</TableHeader>
+                        <TableHeader>Linked flow</TableHeader>
+                        <TableHeader style={{ textAlign: "right" }}>Actions</TableHeader>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {conns.map((b) => {
+                        const connected = b.status === "connected";
+                        const wh = webhooks[b.id];
+                        const installed = wh?.installed ?? false;
+                        const pending = wh?.pending ?? 0;
+                        return (
+                          <TableRow key={b.id}>
+                            <TableCell style={{ whiteSpace: "nowrap" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+                                <div
+                                  style={{
+                                    width: 30,
+                                    height: 30,
+                                    borderRadius: "50%",
+                                    background: "var(--cds-layer-02)",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    border: "1px solid var(--cds-border-subtle-01)",
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  <TelegramBrand size={18} />
+                                </div>
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontSize: "0.875rem", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                    {b.bot.name ?? b.name}
+                                  </div>
+                                  <div style={{ color: "var(--cds-text-secondary)", fontSize: "0.72rem" }}>
+                                    {b.bot.username ? `@${b.bot.username}` : "\u00A0"}
+                                  </div>
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell style={{ whiteSpace: "nowrap" }}>
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem" }}>
+                                {pill(connected ? "success" : "warning", connected ? "Connected" : "Configured")}
+                                {wh && pill(installed ? "success" : "warning", installed ? "Webhook installed" : "Webhook missing")}
+                              </div>
+                            </TableCell>
+                            <TableCell style={{ whiteSpace: "nowrap" }}>
+                              {wh && installed ? (
+                                <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", flexWrap: "wrap" }}>
+                                  <Button kind="ghost" size="sm" onClick={() => handleInstall(b.id)}>Reinstall</Button>
+                                  {pending > 0 && <Tag type="warm-gray" size="sm">{pending} pending</Tag>}
+                                  {wh.lastError && <Tag type="red" size="sm" title={wh.lastError}>last error</Tag>}
+                                </div>
+                              ) : (
+                                <Button size="sm" kind="ghost" renderIcon={LinkIcon} onClick={() => handleInstall(b.id)}>
+                                  {wh ? "Install" : "Checking…"}
+                                </Button>
+                              )}
+                            </TableCell>
+                            <TableCell style={{ whiteSpace: "nowrap" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+                                <span style={{ fontSize: "0.85rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                  {agentName(b.linked?.agentId) ?? b.linked?.agentId ?? "—"}
+                                </span>
+                                <Button
+                                  kind="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setConnectId(b.id);
+                                    setConnectAgentId(b.linked?.agentId ?? "");
+                                  }}
+                                >
+                                  Change flow
+                                </Button>
+                              </div>
+                            </TableCell>
+                            <TableCell style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "0.25rem" }}>
+                                <Button
+                                  kind="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setTestId(b.id);
+                                    setTestChat("");
+                                    setTestText("");
+                                  }}
+                                >
+                                  Send test
+                                </Button>
+                                <Button kind="ghost" size="sm" onClick={() => setDeleteId(b.id)}>Remove</Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
 
                 {lastTest && (
                   <p style={{ fontSize: "0.75rem", color: "var(--cds-support-success-01)", margin: "0.5rem 0 0" }}>
