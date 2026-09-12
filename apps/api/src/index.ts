@@ -5,6 +5,7 @@ import type { Env } from "./env";
 import { auth } from "./middleware/auth";
 import { errorHandler } from "./middleware/error";
 import { agentsRoute } from "./modules/agents/agent.route";
+import { versionsRoute } from "./modules/versions/version.route";
 import { instancesRoute } from "./modules/instances/instance.route";
 import { templatesRoute } from "./modules/templates/template.route";
 import { usersRoute } from "./modules/users/user.route";
@@ -49,6 +50,7 @@ app.get("/health", (c) => c.json({ ok: true }));
 
 // ── Domain modules (plain Hono sub-routers — kept for now; OpenAPI routes are defined inside each module via app.openapi) ──
 app.route("/agents", agentsRoute);
+app.route("/agents/:id/versions", versionsRoute);
 app.route("/instances", instancesRoute);
 app.route("/templates", templatesRoute);
 app.route("/users", usersRoute);

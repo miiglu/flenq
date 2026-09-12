@@ -48,3 +48,97 @@
   color: var(--cds-text-primary) !important;
   border-right: 1px solid var(--cds-border-subtle-01) !important;
 }
+
+.versionPanel {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  right: 0;
+  z-index: 40;
+  width: 22rem;
+  max-width: calc(100vw - 2rem);
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle-01);
+  border-radius: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  display: flex;
+  flex-direction: column;
+  color: var(--cds-text-primary);
+}
+
+.versionPanelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: $spacing-03 $spacing-03 $spacing-02 $spacing-04;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border-bottom: 1px solid var(--cds-border-subtle-01);
+}
+
+.versionList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 20rem;
+  overflow-y: auto;
+}
+
+.versionItem {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--cds-border-subtle-01);
+  &:last-child {
+    border-bottom: none;
+  }
+}
+
+.versionItemMain {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: $spacing-03 $spacing-04;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  color: var(--cds-text-primary);
+  &:hover {
+    background: var(--cds-hover);
+  }
+}
+
+.versionSummary {
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.versionMeta {
+  font-size: 0.6875rem;
+  color: var(--cds-text-secondary);
+  white-space: nowrap;
+}
+
+.versionActions {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding-right: $spacing-02;
+}
+
+.versionEmpty {
+  padding: $spacing-05 $spacing-04;
+  font-size: 0.8125rem;
+  color: var(--cds-text-secondary);
+}
+
+.versionPanelFoot {
+  padding: $spacing-02 $spacing-04;
+  font-size: 0.6875rem;
+  color: var(--cds-text-secondary);
+  border-top: 1px solid var(--cds-border-subtle-01);
+}

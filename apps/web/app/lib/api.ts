@@ -74,6 +74,47 @@ export function deleteAgent(id: string) {
   return apiFetch<void>(`/agents/${id}`, { method: "DELETE" });
 }
 
+export interface FlowVersionMeta {
+  id: string;
+  agentId: string;
+  summary: string | null;
+  pinned: boolean;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface FlowVersion extends FlowVersionMeta {
+  snapshot: unknown;
+}
+
+export function listVersions(agentId: string) {
+  return apiFetch<FlowVersionMeta[]>(`/agents/${encodeURIComponent(agentId)}/versions`);
+}
+
+export function getVersion(agentId: string, versionId: string) {
+  return apiFetch<FlowVersion>(`/agents/${encodeURIComponent(agentId)}/versions/${encodeURIComponent(versionId)}`);
+}
+
+export function createVersion(agentId: string, body: { snapshot?: unknown; summary?: string } = {}) {
+  return apiFetch<{ version: FlowVersionMeta; pruned: number; duplicate: boolean }>(
+    `/agents/${encodeURIComponent(agentId)}/versions`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+export function updateVersion(agentId: string, versionId: string, payload: { summary?: string | null; pinned?: boolean }) {
+  return apiFetch<FlowVersionMeta>(`/agents/${encodeURIComponent(agentId)}/versions/${encodeURIComponent(versionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteVersion(agentId: string, versionId: string) {
+  return apiFetch<{ ok: boolean }>(`/agents/${encodeURIComponent(agentId)}/versions/${encodeURIComponent(versionId)}`, {
+    method: "DELETE",
+  });
+}
+
 export interface ConnectionRecord {
   id: string;
   ownerId: string;

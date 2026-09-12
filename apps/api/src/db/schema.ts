@@ -78,6 +78,20 @@ export const instances = sqliteTable(
   (t) => [index("idx_instances_agent").on(t.agentId), index("idx_instances_owner").on(t.ownerId)],
 );
 
+export const flowVersions = sqliteTable(
+  "flow_versions",
+  {
+    id: text("id").primaryKey(),
+    agentId: text("agent_id").notNull().references(() => agents.id),
+    snapshot: text("snapshot", { mode: "json" }).$type<unknown>().notNull(),
+    summary: text("summary"),
+    pinned: integer("pinned", { mode: "boolean" }).notNull().default(false),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_flow_versions_agent").on(t.agentId, t.createdAt)],
+);
+
 export const templates = sqliteTable(
   "templates",
   {
@@ -282,6 +296,8 @@ export type NewUser = typeof users.$inferInsert;
 export type Agent = typeof agents.$inferSelect;
 export type Instance = typeof instances.$inferSelect;
 export type Template = typeof templates.$inferSelect;
+export type FlowVersion = typeof flowVersions.$inferSelect;
+export type NewFlowVersion = typeof flowVersions.$inferInsert;
 export type Journal = typeof journals.$inferSelect;
 export type UserFlow = typeof userFlows.$inferSelect;
 export type Connection = typeof connections.$inferSelect;

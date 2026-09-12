@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderGlobalBar, HeaderGlobalAction, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet, Tag } from "@carbon/react";
-import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close, Rocket, StopOutline } from "@carbon/icons-react";
+import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close, Rocket, StopOutline, History, Pin, Reset } from "@carbon/icons-react";
 import { InspectorShell } from "~/components/editor/InspectorShell";
 import { FlowTemplates } from "~/components/editor/FlowTemplates";
 import type { Template } from "~/components/editor/templates";
@@ -13,11 +13,11 @@ import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { LiveViewOverlay } from "~/components/editor/LiveViewOverlay";
 import VoiceBuilder from "~/components/editor/VoiceBuilder";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
-import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listInstances, controlInstance, streamJournals, testNode } from "~/lib/api";
+import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listInstances, controlInstance, streamJournals, testNode, listVersions, getVersion, createVersion, updateVersion, deleteVersion } from "~/lib/api";
 import type { JournalRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
 import { useAppTheme } from "~/lib/theme";
-import type { AgentRecord } from "~/lib/api";
+import type { AgentRecord, FlowVersionMeta } from "~/lib/api";
 import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, toCallableTool, AGENT_TOOL_BLOCK_KEYS, type FunctionInputsSchema, type FlowNode, type FlowEdge } from "@flenq/shared";
 import { FunctionSchemaEditor } from "~/components/editor/FunctionSchemaEditor";
 import { useFunctionsList } from "~/components/editor/hooks/useFunctions";
@@ -66,6 +66,9 @@ export default function Editor() {
   const [runInstanceId, setRunInstanceId] = useState<string | null>(null);
   const [deployState, setDeployState] = useState<{ running: boolean; ok: boolean; msg: string; instanceId?: string } | null>(null);
   const [deployedInstance, setDeployedInstance] = useState<{ id: string; active: boolean } | null>(null);
+  const [versions, setVersions] = useState<FlowVersionMeta[]>([]);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const versionsRef = useRef<HTMLDivElement | null>(null);
   const [execConsole, setExecConsole] = useState<JournalRecord[]>([]);
   const [lastOutputs, setLastOutputs] = useState<Record<string, unknown>>({});
   const [edgeExec, setEdgeExec] = useState<Record<string, "active" | "done">>({});
@@ -876,6 +879,136 @@ export default function Editor() {
     };
   }, [agentId]);
 
+  // Load this flow's saved versions when the agent changes (best-effort; the
+  // history dropdown degrades gracefully if the API/tables aren't up yet).
+  useEffect(() => {
+    if (!agentId) {
+      setVersions([]);
+      return;
+    }
+    let cancelled = false;
+    listVersions(agentId)
+      .then((v) => {
+        if (!cancelled) setVersions(v);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId]);
+
+  const refreshVersions = useCallback(async () => {
+    if (!agentId) return;
+    try {
+      setVersions(await listVersions(agentId));
+    } catch {
+      // best-effort
+    }
+  }, [agentId]);
+
+  // Close the history dropdown on outside click.
+  useEffect(() => {
+    if (!versionsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (versionsRef.current && e.target instanceof HTMLElement && !versionsRef.current.contains(e.target)) setVersionsOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [versionsOpen]);
+
+  const handleSaveCurrentVersion = useCallback(async () => {
+    if (!agentId) return;
+    const g = validateGraph(fromReactFlow(rfNodes as never, rfEdges as never));
+    if (!g.ok) {
+      setSaveState({ ok: false, msg: `Snapshot failed: ${g.error}` });
+      setTimeout(() => setSaveState(null), 3000);
+      return;
+    }
+    try {
+      await createVersion(agentId, { snapshot: g.graph });
+      await refreshVersions();
+      setSaveState({ ok: true, msg: "Snapshot saved" });
+      setTimeout(() => setSaveState(null), 3000);
+    } catch (e) {
+      setSaveState({ ok: false, msg: `Snapshot failed: ${e instanceof Error ? e.message : String(e)}` });
+      setTimeout(() => setSaveState(null), 3000);
+    }
+  }, [agentId, rfNodes, rfEdges, refreshVersions]);
+
+  // Non-destructive restore: if there are unsaved canvas edits, snapshot them
+  // first, then swap the canvas to the chosen version. The live bot is untouched
+  // until the user Save/Deploys again.
+  const handleRestoreVersion = useCallback(
+    async (versionId: string) => {
+      if (!agentId) return;
+      try {
+        if (isFlowDirty) {
+          const g = validateGraph(fromReactFlow(rfNodes as never, rfEdges as never));
+          if (g.ok) await createVersion(agentId, { snapshot: g.graph }).catch(() => {});
+        }
+        const version = await getVersion(agentId, versionId);
+        const fg = version.snapshot as { nodes?: unknown[]; edges?: unknown[] };
+        if (fg?.nodes) setRfNodes(toReactFlowNodes(fg.nodes as never));
+        if (fg?.edges) setRfEdges(toReactFlowEdges(fg.edges as never));
+        setSaveState({ ok: true, msg: `Restored version ${new Date(version.createdAt).toLocaleString()}` });
+        setTimeout(() => setSaveState(null), 3000);
+        setVersionsOpen(false);
+        await refreshVersions();
+      } catch (e) {
+        setSaveState({ ok: false, msg: `Restore failed: ${e instanceof Error ? e.message : String(e)}` });
+        setTimeout(() => setSaveState(null), 3000);
+      }
+    },
+    [agentId, isFlowDirty, rfNodes, rfEdges, refreshVersions],
+  );
+
+  const handleTogglePinVersion = useCallback(
+    async (versionId: string, pinned: boolean) => {
+      if (!agentId) return;
+      try {
+        await updateVersion(agentId, versionId, { pinned: !pinned });
+        await refreshVersions();
+      } catch {
+        // best-effort
+      }
+    },
+    [agentId, refreshVersions],
+  );
+
+  const handleDeleteVersion = useCallback(
+    async (versionId: string) => {
+      if (!agentId) return;
+      try {
+        await deleteVersion(agentId, versionId);
+        await refreshVersions();
+      } catch {
+        // best-effort
+      }
+    },
+    [agentId, refreshVersions],
+  );
+
+  const handleDownloadVersion = useCallback(
+    async (versionId: string) => {
+      if (!agentId) return;
+      try {
+        const version = await getVersion(agentId, versionId);
+        const blob = new Blob([JSON.stringify({ flowGraph: version.snapshot, savedAt: version.createdAt, savedBy: version.createdBy }, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `flenq-flow-${new Date(version.createdAt).toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch {
+        // best-effort
+      }
+    },
+    [agentId],
+  );
+
   const handleAddBlock = useCallback((type: string, initialConfig?: Record<string, unknown>) => {
     const def = BLOCK_TYPES[type];
     const id = createNodeId();
@@ -986,11 +1119,15 @@ export default function Editor() {
         localStorage.setItem("flenq-agent-id", id);
       }
       setSaveState({ ok: true, msg: "Saved" });
+      // Persist a version snapshot of the saved graph (best-effort — history is
+      // non-critical; the agent row is the source of truth).
+      await createVersion(id || agentId, { snapshot: res.graph }).catch(() => {});
+      await refreshVersions();
     } catch (e) {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
     }
     setTimeout(() => setSaveState(null), 3000);
-  }, [agentId, rfNodes, rfEdges, agentList]);
+  }, [agentId, rfNodes, rfEdges, agentList, refreshVersions]);
 
   const handleSaveNewFlow = useCallback(async () => {
     if (!flowName.trim()) return;
@@ -1077,11 +1214,15 @@ export default function Editor() {
       const instance = await createInstance({ agentId, mode: "resume_or_create" });
       setDeployState({ running: false, ok: true, msg: "Deployed", instanceId: instance.id });
       setDeployedInstance({ id: instance.id, active: true });
+      // Deploy is a meaningful checkpoint — snapshot it (no-op dedupe guards
+      // against the immediately-preceding Save creating a duplicate).
+      await createVersion(agentId, { snapshot: res.graph }).catch(() => {});
+      await refreshVersions();
     } catch (e) {
       setDeployState({ running: false, ok: false, msg: `Deploy failed: ${e instanceof Error ? e.message : String(e)}` });
     }
     setTimeout(() => setDeployState(null), 6000);
-  }, [agentId, rfNodes, rfEdges, agentList, deployedInstance]);
+  }, [agentId, rfNodes, rfEdges, agentList, deployedInstance, refreshVersions]);
 
   const handleExport = useCallback(() => {
     const graph = fromReactFlow(rfNodes as never, rfEdges as never);
@@ -1430,6 +1571,66 @@ export default function Editor() {
               <Tag type="gray" size="sm">
                 Offline
               </Tag>
+            )}
+            {agentId && !editing && (
+              <div style={{ position: "relative", display: "inline-flex" }} ref={versionsRef}>
+                <Button
+                  kind="ghost"
+                  size="sm"
+                  renderIcon={History}
+                  iconDescription="Flow history"
+                  tooltipPosition="bottom"
+                  hasIconOnly
+                  onClick={() => setVersionsOpen((o) => !o)}
+                />
+                {versionsOpen && (
+                  <div className={styles.versionPanel}>
+                    <div className={styles.versionPanelHeader}>
+                      <span>Flow history</span>
+                      <Button kind="ghost" size="sm" renderIcon={Add} hasIconOnly iconDescription="Save snapshot now" tooltipPosition="left" onClick={handleSaveCurrentVersion} />
+                    </div>
+                    {versions.length === 0 ? (
+                      <div className={styles.versionEmpty}>
+                        No saved versions yet. Snapshots are created automatically when you Save or Deploy.
+                      </div>
+                    ) : (
+                      <ul className={styles.versionList}>
+                        {versions.map((v) => (
+                          <li key={v.id} className={styles.versionItem}>
+                            <button type="button" className={styles.versionItemMain} onClick={() => handleRestoreVersion(v.id)} title="Restore this version">
+                              <span className={styles.versionSummary}>{v.summary || "Version"}</span>
+                              <span className={styles.versionMeta}>
+                                {new Date(v.createdAt).toLocaleString()}
+                                {v.pinned ? " · pinned" : ""}
+                              </span>
+                            </button>
+                            <div className={styles.versionActions}>
+                              <IconButton label="Restore" size="sm" kind="ghost" onClick={() => handleRestoreVersion(v.id)}>
+                                <Reset />
+                              </IconButton>
+                              <IconButton
+                                label={v.pinned ? "Unpin (allows auto-prune)" : "Pin (keep forever)"}
+                                size="sm"
+                                kind="ghost"
+                                onClick={() => handleTogglePinVersion(v.id, v.pinned)}
+                              >
+                                <Pin />
+                              </IconButton>
+                              <IconButton label="Download JSON" size="sm" kind="ghost" onClick={() => handleDownloadVersion(v.id)}>
+                                <Download />
+                              </IconButton>
+                              <IconButton label="Delete" size="sm" kind="ghost" onClick={() => handleDeleteVersion(v.id)}>
+                                <TrashCan />
+                              </IconButton>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className={styles.versionPanelFoot}>Keep last 30 versions · pinned versions are kept forever</div>
+                  </div>
+                )}
+              </div>
             )}
             {execConsole.length > 0 && (
               <Button kind="ghost" size="sm" renderIcon={Restart} iconDescription="Reset execution trace" tooltipPosition="bottom" hasIconOnly onClick={resetExecution} />
