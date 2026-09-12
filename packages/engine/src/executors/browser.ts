@@ -13,6 +13,73 @@ export type QuickActionKind =
   | "scrape"
   | "accessibilityTree";
 
+/** Kinds of bot-verification / CAPTCHA walls the browser can run into. */
+export type ChallengeKind = "cloudflare" | "turnstile" | "recaptcha" | "hcaptcha" | "bot";
+
+/** How the runtime reacts when a challenge is detected after a navigation. */
+export type ChallengePolicy = "handoff" | "report" | "abort";
+
+/** Cheap page snapshot the adapter's in-page probe returns for classification. */
+export interface ChallengeSnapshot {
+  href: string;
+  iframeSrcs: string[];
+  matchedSelectors: string[];
+  text: string;
+}
+
+// -- Challenge classification (pure, unit-testable) --------------------------
+const CF_CHL_SELECTORS = ["#cf-challenge-running", "#cf-chl-widget-signal", "#challenge-form", "#challenge-body-text", ".cf_chl_opt"];
+const TURNSTILE_SELECTORS = ["#turnstile-wrapper"];
+const RECAPTCHA_SELECTORS = [".g-recaptcha", "#recaptcha"];
+const HCAPTCHA_SELECTORS = [".h-captcha", "#h-captcha"];
+const ALL_CHALLENGE_SELECTORS = [...CF_CHL_SELECTORS, ...TURNSTILE_SELECTORS, ...RECAPTCHA_SELECTORS, ...HCAPTCHA_SELECTORS];
+/** Invoked inside the page (IIFE string, so `page.evaluate` can run it) to
+ *  gather everything `classifyChallenge` needs. */
+export const CHALLENGE_PROBE_JS = `(() => {
+  const href = location.href || '';
+  const iframeSrcs = Array.from(document.querySelectorAll('iframe[src]')).map((f) => (f && f.src) || '').filter(Boolean);
+  const matchedSelectors = [];
+  for (const s of ${JSON.stringify(ALL_CHALLENGE_SELECTORS)}) {
+    if (document.querySelector(s)) matchedSelectors.push(s);
+  }
+  const text = (document.body ? document.body.innerText || '' : '').slice(0, 4000);
+  return { href, iframeSrcs, matchedSelectors, text };
+})()`;
+
+const CHALLENGE_TEXT = /verify you are human|attention required|enable javascript and cookies|enable js and cookies|just a moment|checking your browser|captcha|cf_chl|challenges\.cloudflare\.com/i;
+
+/** Classify a page snapshot into a challenge kind (null = no challenge). */
+export function classifyChallenge(s: ChallengeSnapshot | null | undefined): ChallengeKind | null {
+  if (!s) return null;
+  if (/cf_chl|challenge-platform|__cf_chl|cdn-cgi\/challenge/i.test(s.href)) return "cloudflare";
+  for (const src of s.iframeSrcs ?? []) {
+    if (/challenges\.cloudflare\.com/i.test(src)) return "turnstile";
+    if (/recaptcha/i.test(src)) return "recaptcha";
+    if (/hcaptcha|captcha/i.test(src)) return "hcaptcha";
+  }
+  for (const sel of s.matchedSelectors ?? []) {
+    if (CF_CHL_SELECTORS.includes(sel)) return "cloudflare";
+    if (TURNSTILE_SELECTORS.includes(sel)) return "turnstile";
+    if (RECAPTCHA_SELECTORS.includes(sel)) return "recaptcha";
+    if (HCAPTCHA_SELECTORS.includes(sel)) return "hcaptcha";
+  }
+  if ((s.matchedSelectors?.length ?? 0) > 0) return "bot";
+  if (typeof s.text === "string" && CHALLENGE_TEXT.test(s.text)) return "bot";
+  return null;
+}
+
+/** Loose text heuristic for stateless results (Quick Actions) where no DOM
+ *  probe is possible — used to notice a challenge wall inside fetched content. */
+export function challengeInText(text: string | undefined | null): ChallengeKind | null {
+  if (!text) return null;
+  if (/verify you are human|just a moment|checking your browser|enable javascript and cookies|enable js and cookies/i.test(text)) return "bot";
+  if (/cf_chl|challenge-platform|cdn-cgi\/challenge/i.test(text)) return "cloudflare";
+  if (/(challenges\.cloudflare\.com|turnstile)/i.test(text)) return "turnstile";
+  if (/recaptcha/i.test(text)) return "recaptcha";
+  if (/hcaptcha|captcha/i.test(text)) return "hcaptcha";
+  return null;
+}
+
 /** Normalizes sloppy/aliased model output onto the real action names. */
 const ACTION_ALIASES: Record<string, string> = {
   open: "goto",
@@ -92,6 +159,21 @@ export interface BrowserAdapter {
     saveToStorage?: boolean;
     fileName?: string;
   }): Promise<{ ok: boolean; data?: unknown; error?: string }>;
+  /**
+   * Bind per-turn context (chat session for handoff decisions, live event
+   * sink, challenge policy) before the first action of the turn. Keeps method
+   * signatures lean — cross-cutting concerns ride on the session, not params.
+   */
+  attachTurn?(ctx: BrowserTurnContext): void;
+}
+
+/** Cross-cutting context the executor hands the adapter once per node run. */
+export interface BrowserTurnContext {
+  sessionId?: string;
+  onChallenge?: ChallengePolicy;
+  /** Auto-challenge-handoff budget (0 = adapter default). */
+  timeoutMs?: number;
+  emit?: (evt: { type: string; [k: string]: unknown }) => void;
 }
 
 interface ToolInput {
@@ -176,10 +258,20 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
         timeoutMs,
       };
 
-      // Auto-mint a Live View URL after page-loading actions (goto, click, fill,
-      // agentic, extract, screenshot) and before handoff, so the editor shows
-      // the live browser card while the node runs. Best-effort: a missing
-      // add-on/local simulator must never break the browser action itself.
+      // Default is headless: the node runs in a real remote browser but nothing
+      // is minted or streamed unless the flow (or agent) explicitly asks. The
+      // model routes to `live_view` to give the user a link on request, and
+      // `handoff` mints one best-effort so a human can watch an intervention.
+      adapter.attachTurn?.({
+        sessionId: typeof input.globals?.sessionId === "string" ? input.globals.sessionId : undefined,
+        onChallenge: field<ChallengePolicy>(config, "onChallenge", "handoff"),
+        timeoutMs: timeoutMs || undefined,
+        emit: input.emit as (evt: { type: string; [k: string]: unknown }) => void,
+      });
+
+      // Mint a Live View URL before a human handoff so the operator has a live
+      // browser to act in. Best-effort: a missing add-on/local simulator must
+      // never break the browser action itself.
       const mintLive = async (): Promise<void> => {
         if (!ctx.adapter.liveView) return;
         try {
@@ -196,22 +288,18 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
         case "screenshot":
           if (!ctx.adapter.screenshot) throw new Error("Browser adapter has no screenshot support");
           out = await ctx.adapter.screenshot!({ url, selector, maxSeconds, signal: ctx.signal, saveToStorage, fileName });
-          await mintLive();
           break;
         case "click":
           if (!ctx.adapter.click) throw new Error("Browser adapter has no click support");
           out = await ctx.adapter.click!({ url, selector, maxSeconds, signal: ctx.signal });
-          await mintLive();
           break;
         case "fill":
           if (!ctx.adapter.fill) throw new Error("Browser adapter has no fill support");
           out = await ctx.adapter.fill!({ url, selector, value: text, maxSeconds, signal: ctx.signal });
-          await mintLive();
           break;
         case "agentic":
           if (!ctx.adapter.act) throw new Error("Browser adapter has no agentic (act) support");
           out = await ctx.adapter.act!({ url, prompt, maxSeconds, signal: ctx.signal });
-          await mintLive();
           break;
         case "live_view": {
           if (!ctx.adapter.liveView) throw new Error("Browser adapter has no live view support");
@@ -236,12 +324,10 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
           break;
         case "goto":
           out = await ctx.adapter.navigate({ url, selector, maxSeconds, signal: ctx.signal });
-          await mintLive();
           break;
         case "extract":
         case "ai_extract":
           out = await ctx.adapter.extract({ url, selector, prompt, maxSeconds, signal: ctx.signal });
-          await mintLive();
           break;
         default:
           // Surface the mistake to the model instead of silently running

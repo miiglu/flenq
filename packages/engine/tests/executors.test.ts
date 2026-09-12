@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { conditionExecutor, delayExecutor, switchExecutor, waitForInboundExecutor } from "../src/executors/logic";
 import { httpExecutor } from "../src/executors/http";
 import { aiExecutor, budgetMaxTokens, parseContextOverflow, resolveMaxOutputTokens, visionModelFor } from "../src/executors/ai";
-import { browserExecutor } from "../src/executors/browser";
+import { browserExecutor, classifyChallenge, challengeInText, type ChallengeSnapshot } from "../src/executors/browser";
 import { dataExecutor } from "../src/executors/data";
 import { chatInputExecutor, chatOutputExecutor } from "../src/executors/chat";
 import { mediaExecutor } from "../src/executors/media";
@@ -345,6 +345,30 @@ describe("browserExecutor", () => {
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "handoff", status: "started", sessionId: "sess-42" }));
   });
 
+  it("calls attachTurn with the chat sessionId, default onChallenge, and emit when the adapter exposes it", async () => {
+    const emit = vi.fn();
+    const attachTurn = vi.fn();
+    const nav = vi.fn().mockResolvedValue({ ok: true });
+    await browserExecutor({ navigate: nav, extract: async () => ({ data: {} }), attachTurn })(input({
+      config: { url: "https://x", action: "goto" },
+      globals: { sessionId: "sess-99" },
+      emit,
+    }));
+    expect(attachTurn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "sess-99", onChallenge: "handoff", emit }));
+  });
+
+  it("reads onChallenge from config and forwards it to attachTurn", async () => {
+    const emit = vi.fn();
+    const attachTurn = vi.fn();
+    const nav = vi.fn().mockResolvedValue({ ok: true });
+    await browserExecutor({ navigate: nav, extract: async () => ({ data: {} }), attachTurn })(input({
+      config: { url: "https://x", action: "goto", onChallenge: "report" },
+      globals: { sessionId: "s1" },
+      emit,
+    }));
+    expect(attachTurn).toHaveBeenCalledWith(expect.objectContaining({ onChallenge: "report" }));
+  });
+
   it("throws when click is not implemented", async () => {
     await expect(
       browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }) })(input({
@@ -353,7 +377,7 @@ describe("browserExecutor", () => {
     ).rejects.toThrow(/no click support/i);
   });
 
-  it("auto-mints a live view and emits after a page-loading action when adapter.liveView exists", async () => {
+  it("does not auto-mint a live view after a page-loading action (headless default)", async () => {
     const emit = vi.fn();
     const liveView = vi.fn().mockResolvedValue({ url: "https://live.browser.run/goto", targetId: "t1", mode: "tab" });
     const nav = vi.fn().mockResolvedValue({ ok: true });
@@ -363,8 +387,8 @@ describe("browserExecutor", () => {
     }));
     expect(out.ok).toBe(true);
     expect(nav).toHaveBeenCalled();
-    expect(liveView).toHaveBeenCalled();
-    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "browser", url: "https://live.browser.run/goto", targetId: "t1" }));
+    expect(liveView).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it("emits a live view alongside a handoff so the human can watch", async () => {
@@ -436,6 +460,53 @@ describe("browserExecutor", () => {
         config: { url: "https://x", action: "content" },
       })),
     ).rejects.toThrow(/no Quick Action/i);
+  });
+});
+
+describe("challenge classification", () => {
+  const snap = (partial: Partial<ChallengeSnapshot> = {}): ChallengeSnapshot => ({
+    href: "https://example.com",
+    iframeSrcs: [],
+    matchedSelectors: [],
+    text: "",
+    ...partial,
+  });
+
+  it("returns null for a clean page", () => {
+    expect(classifyChallenge(snap())).toBeNull();
+    expect(classifyChallenge(null)).toBeNull();
+  });
+
+  it("detects a Cloudflare challenge page by URL", () => {
+    expect(classifyChallenge(snap({ href: "https://example.com/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1" }))).toBe("cloudflare");
+    expect(classifyChallenge(snap({ href: "https://example.com/__cf_chl_rt_tk=abc" }))).toBe("cloudflare");
+  });
+
+  it("classifies Turnstile by iframe source", () => {
+    expect(classifyChallenge(snap({ iframeSrcs: ["https://challenges.cloudflare.com/turnstile/f/g/v1/gfw/abc"] }))).toBe("turnstile");
+  });
+
+  it("classifies reCAPTCHA / hCaptcha by selector and iframe", () => {
+    expect(classifyChallenge(snap({ matchedSelectors: [".g-recaptcha"] }))).toBe("recaptcha");
+    expect(classifyChallenge(snap({ matchedSelectors: [".h-captcha"] }))).toBe("hcaptcha");
+    expect(classifyChallenge(snap({ iframeSrcs: ["https://www.google.com/recaptcha/api2/anchor"] }))).toBe("recaptcha");
+  });
+
+  it("recognizes a generic bot wall from body text", () => {
+    expect(classifyChallenge(snap({ text: "Verify you are human. This process is automatic." }))).toBe("bot");
+    expect(classifyChallenge(snap({ text: "Just a moment... Enable JavaScript and cookies to continue" }))).toBe("bot");
+    expect(classifyChallenge(snap({ matchedSelectors: ["#unknown-wall"] }))).toBe("bot");
+  });
+
+  it("classifies a single clean DOM selector (#cf-challenge-running) as cloudflare", () => {
+    expect(classifyChallenge(snap({ matchedSelectors: ["#cf-challenge-running"] }))).toBe("cloudflare");
+  });
+
+  it("challengeInText flags walls inside stateless text results", () => {
+    expect(challengeInText("Verify you are human to continue")).toBe("bot");
+    expect(challengeInText("aptcha token")).toBeNull();
+    expect(challengeInText("cf_chl_rt_tk")).toBe("cloudflare");
+    expect(challengeInText(undefined)).toBeNull();
   });
 });
 

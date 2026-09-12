@@ -441,6 +441,7 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     inputs: ["main"],
     outputs: ["main"],
     properties: [
+      { type: "notice", name: "notice", displayName: "Browser", noticeText: "Headless automation: the block runs a real remote browser by default, without minting Live View. Use Live view when the user asks to see it, and Human assist (handoff) to have a person resolve CAPTCHAs / bot verification." },
       { type: "string", name: "url", displayName: "URL", placeholder: "https://example.com" },
       { type: "options", name: "action", displayName: "Action", options: [
         { name: "Open page", value: "goto" },
@@ -468,6 +469,11 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
       { type: "number", name: "timeoutMs", displayName: "Handoff timeout (ms)", defaultValue: 0, min: 0, step: 1000, description: "0 = default (3 min). Max 30 min." },
       { type: "number", name: "expiresInMs", displayName: "Live view validity (ms)", defaultValue: 0, min: 0, step: 1000, description: "0 = default (5 min). Max 1 h. Live view URLs auto-re-mint before expiry." },
       { type: "number", name: "maxSeconds", displayName: "Wait (seconds)", defaultValue: 10 },
+      { type: "options", name: "onChallenge", displayName: "When a bot/CAPTCHA check appears", options: [
+        { name: "Pause for a human to verify (recommended)", value: "handoff" },
+        { name: "Report to the agent without blocking", value: "report" },
+        { name: "Abort the action", value: "abort" },
+      ], defaultValue: "handoff", description: "All browser traffic is detected as automated. On Cloudflare-protected sites, WAF skip rules (Enterprise) are the proper allowlist path; otherwise human-in-the-loop completes the challenge." },
     ],
     executor: "browser",
   },

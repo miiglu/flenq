@@ -18,7 +18,7 @@ export { httpExecutor } from "./executors/http";
 export { aiExecutor, type AiAdapter, type MediaRef, type NativeToolDef, type AiToolCall, MODEL_CONTEXT_WINDOWS, MODEL_MAX_OUTPUTS, MODEL_METRICS, type ModelMetrics, MODEL_VISION, DEFAULT_VISION_MODEL, visionModelFor, visionDisabled, toMediaRefs, contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, maxOutputTokensFor, resolveMaxOutputTokens, modelMetricsFor, budgetMaxTokens, parseContextOverflow, type MaxTokensBudget, DEFAULT_MAX_OUTPUT_TOKENS } from "./executors/ai";
 export { visionExecutor } from "./executors/vision";
 export { imageGenExecutor } from "./executors/image-gen";
-export { browserExecutor, type BrowserAdapter, type QuickActionKind } from "./executors/browser";
+export { browserExecutor, type BrowserAdapter, type BrowserTurnContext, type ChallengeKind, type ChallengePolicy, type ChallengeSnapshot, classifyChallenge, challengeInText, CHALLENGE_PROBE_JS, type QuickActionKind } from "./executors/browser";
 export { dataExecutor, type DataAdapter } from "./executors/data";
 export { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
 export { mediaExecutor, type MediaAdapter } from "./executors/media";
