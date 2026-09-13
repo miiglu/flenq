@@ -93,7 +93,20 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     inputs: [],
     outputs: ["main"],
     properties: [
-      { type: "notice", name: "notice", displayName: "Data change", noticeText: "Fires whenever selected data changes — a row added, edited, or removed in a connected table. The changed data arrives as this block's output, so the blocks after it can use it." },
+      {
+        type: "code",
+        name: "rowFilter",
+        displayName: "Only when row matches (JSON)",
+        language: "json",
+        placeholder: '{ "status": "open", "amount": 100 }',
+        description: "Optional: only fire when the changed row matches every field here (equality). Works on the row payload — the added/edited row, or the removed row for deletes. Leave empty to fire on every change that matches the kind.",
+      },
+      {
+        type: "notice",
+        name: "notice",
+        displayName: "Data change",
+        noticeText: "Fires whenever selected data changes — a row added, edited, or removed in a connected table. The changed data arrives as this block's output, so the blocks after it can use it.",
+      },
       {
         type: "options",
         name: "connection",
@@ -125,9 +138,9 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
           { name: "Removed rows (delete)", value: "delete" },
         ],
         defaultValue: "any",
-        description: "Which kind of change to watch. Any = all of them; Added = new rows; Changed = existing rows edited; Removed = rows deleted (needs Webhook or Platform watching — polling can't see deleted rows).",
+        description: "Which kind of change to watch. Any = all of them; Added = new rows; Changed = existing rows edited; Removed = rows deleted. Poll mode can only detect Added rows — picking Changed/Removed with Poll fails the install. Webhook pushes must declare kind (insert/update/delete) to pass a specific filter.",
       },
-      { type: "number", name: "pollInterval", displayName: "Check every (seconds)", min: 10, defaultValue: 60, description: "How often to check the table for changes. (Poll mode only)" },
+      { type: "number", name: "pollInterval", displayName: "Check every (seconds)", min: 10, defaultValue: 60, description: "How often to check the table for changes (Poll mode only; watches for added rows)." },
     ],
     executor: "trigger_data_change",
   },

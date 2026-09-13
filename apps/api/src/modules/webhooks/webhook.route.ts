@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { createLogger } from "@flenq/shared";
+import { CHANGE_TYPES, createLogger } from "@flenq/shared";
 import type { Env } from "../../env";
 import { createApiDb } from "../../db/client";
 import { getRouteByPath } from "./webhook.repo";
@@ -20,6 +20,9 @@ const log = createLogger({ service: "api" });
 export const webhookRoute = new Hono<{ Bindings: Env }>();
 
 const SAFE_HEADERS = ["host", "content-type", "user-agent", "x-flenq-signature"];
+
+/** Event kinds a webhook push may declare (not "any" — that's a filter value). */
+const WATCH_KINDS: string[] = CHANGE_TYPES.filter((k) => k !== "any");
 
 function pickHeaders(headers: Headers): Record<string, string> {
   const out: Record<string, string> = {};
@@ -70,18 +73,25 @@ webhookRoute.post("/:path", async (c) => {
   }
 
   // data_change routes normalize the posted payload into the data_change shape
-  // ({table, connection, kind, row, rows}) the trigger block outputs.
+  // ({table, connection, kind, count, row, rows}) the trigger block outputs —
+  // same shape Platform and Poll emit. A specific "Row change" filter on the
+  // trigger block is enforced at the engine park gate, so pushes missing/odd
+  // kinds simply won't wake that flow.
   if (route.eventType === "data_change") {
     const body = payload.body as Record<string, unknown> | undefined;
+    const kind = typeof body?.kind === "string" && WATCH_KINDS.includes(body.kind) ? body.kind : "any";
+    const rows = Array.isArray(body?.rows)
+      ? (body.rows as unknown[])
+      : body?.row && typeof body?.row === "object"
+        ? [body.row]
+        : [];
+    const row = rows[0] ?? null;
     payload.table = route.tableName ?? payload.table ?? undefined;
     payload.connection = "webhook";
-    payload.kind = (body?.kind as string) ?? "any";
-    if (body?.row) {
-      payload.row = body.row;
-      payload.rows = body.rows ?? [body.row];
-    } else if (Array.isArray(body?.rows)) {
-      payload.rows = body.rows;
-    }
+    payload.kind = kind;
+    payload.count = rows.length;
+    payload.row = row;
+    payload.rows = rows;
   }
 
   const event = {

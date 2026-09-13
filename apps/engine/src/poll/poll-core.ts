@@ -36,6 +36,17 @@ export interface PollConfig {
 
 export const DELTA_LIMIT = 1000;
 
+/** Poll can only ever deliver NEW rows (watermark detects inserts, not edits or
+ *  removals). A changeType of update/delete is a misconfiguration: fail fast at
+ *  provision instead of silently labeling new rows as updates/deletes. */
+export function validatePollChangeType(changeType: PollConfig["changeType"] | undefined): void {
+  if (changeType === "update" || changeType === "delete") {
+    throw new Error(
+      `"poll" watching only detects added rows — there is no watermark signal for edits or removals. Use watch mode "Platform (managed)" or "Webhook (push)" to watch for ${changeType}.`,
+    );
+  }
+}
+
 export function nextAlarmAt(nowMs: number, intervalSeconds: number): number {
   return nowMs + Math.max(10, Math.floor(intervalSeconds)) * 1000;
 }

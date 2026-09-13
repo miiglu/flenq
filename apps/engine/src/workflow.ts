@@ -22,7 +22,7 @@ import { fetchSecrets } from "./adapters/secrets";
 import { memoryStore } from "./adapters/memory";
 import { chatAdapter } from "./adapters/chat";
 import { codeRunnerAdapter } from "./adapters/codeRunner";
-import { collectSecretNames, eventPassesListenGate, waitListenHold } from "@flenq/shared";
+import { collectSecretNames, eventPassesDataChangeGate, eventPassesListenGate, waitListenHold } from "@flenq/shared";
 import { createEngineDb, type EngineDb } from "./db/client";
 import { journals } from "./db/schema";
 import type { AgentParams } from "./params";
@@ -149,12 +149,16 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           // block's filter (Listen for / Channel / When). Non-matching events
           // are dropped here — the flow re-parks and keeps waiting.
           const gate = eventPassesListenGate(graph, input);
-          if (gate.passes) {
+          // Data-change kind gate: Webhook pushes can't be changeType-filtered
+          // at ingest, so a trigger_data_change block's "Row change" selector
+          // is enforced here too (Platform/Poll already filter upstream).
+          const changeGate = eventPassesDataChangeGate(graph, input);
+          if (gate.passes && changeGate.passes) {
             await this.runTurn(graph, input, durableStep, registry, db, instanceId, event.payload.ownerId, event.payload.agentId, turn);
             turn += 1;
           } else {
             console.log(
-              `[workflow] listen gate idle instance=${instanceId} listeners=${gate.listeners} type=${String(input.type)} channel=${String(input.channel)}`,
+              `[workflow] listen gate idle instance=${instanceId} listeners=${gate.listeners} type=${String(input.type)} channel=${String(input.channel)} changeTriggers=${changeGate.triggers}`,
             );
           }
         }

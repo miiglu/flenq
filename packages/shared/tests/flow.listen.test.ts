@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  eventPassesDataChangeGate,
   eventPassesListenGate,
   inboundEventMatches,
+  rowMatchesFilter,
   waitListenHold,
   waitListenNodes,
   type InboundEventView,
@@ -112,6 +114,125 @@ describe("eventPassesListenGate", () => {
       ],
     };
     expect(eventPassesListenGate(graph, webhookEvent)).toEqual({ passes: true, listeners: 2 });
+  });
+});
+
+describe("eventPassesDataChangeGate (changeType filter, esp. webhook pushes)", () => {
+  const dataChangeEvent = (kind?: string): InboundEventView => ({
+    event_id: "ev-dc",
+    type: "data_change",
+    channel: "webhook",
+    payload: kind ? { table: "t", kind } : { table: "t" },
+  });
+
+  it("ignores non-data-change events entirely", () => {
+    const graph = { nodes: [{ id: "dc1", type: "trigger_data_change", config: { changeType: "delete" } }] };
+    expect(eventPassesDataChangeGate(graph, chatEvent)).toEqual({ passes: true, triggers: 0 });
+  });
+
+  it("passes when the graph has no data_change triggers", () => {
+    expect(eventPassesDataChangeGate({ nodes: [{ id: "a", type: "agent" }] }, dataChangeEvent("insert"))).toEqual({
+      passes: true,
+      triggers: 0,
+    });
+  });
+
+  it("passes when any trigger watches 'any' change", () => {
+    const graph = { nodes: [{ id: "dc1", type: "trigger_data_change", config: { changeType: "delete" } }, { id: "dc2", type: "trigger_data_change", config: { changeType: "any" } }] };
+    expect(eventPassesDataChangeGate(graph, dataChangeEvent("insert"))).toEqual({ passes: true, triggers: 2 });
+  });
+
+  it("wakes a specific-filter flow only when the declared kind matches", () => {
+    const graph = { nodes: [{ id: "dc1", type: "trigger_data_change", config: { changeType: "delete" } }] };
+    expect(eventPassesDataChangeGate(graph, dataChangeEvent("insert"))).toEqual({ passes: false, triggers: 1 });
+    expect(eventPassesDataChangeGate(graph, dataChangeEvent("delete"))).toEqual({ passes: true, triggers: 1 });
+  });
+
+  it("drops pushes that declare no kind when the filter is specific", () => {
+    const graph = { nodes: [{ id: "dc1", type: "trigger_data_change", config: { changeType: "insert" } }] };
+    expect(eventPassesDataChangeGate(graph, dataChangeEvent(undefined))).toEqual({ passes: false, triggers: 1 });
+  });
+
+  it("defaults a missing changeType to 'any' (open gate)", () => {
+    const graph = { nodes: [{ id: "dc1", type: "trigger_data_change", config: {} }] };
+    expect(eventPassesDataChangeGate(graph, dataChangeEvent(undefined))).toEqual({ passes: true, triggers: 1 });
+  });
+});
+
+describe("rowMatchesFilter (Only when row matches)", () => {
+  it("passes when there is no filter", () => {
+    expect(rowMatchesFilter(undefined, { status: "open" })).toBe(true);
+    expect(rowMatchesFilter("", { status: "open" })).toBe(true);
+    expect(rowMatchesFilter("{}", { status: "open" })).toBe(true);
+  });
+
+  it("matches equality on strings", () => {
+    expect(rowMatchesFilter({ status: "open" }, { status: "open" })).toBe(true);
+    expect(rowMatchesFilter({ status: "open" }, { status: "closed" })).toBe(false);
+  });
+
+  it("matches numeric values regardless of JSON string form", () => {
+    expect(rowMatchesFilter('{ "amount": 100 }', { amount: 100 })).toBe(true);
+    expect(rowMatchesFilter('{ "amount": 100 }', { amount: "100" })).toBe(true);
+    expect(rowMatchesFilter({ amount: "100" }, { amount: 100 })).toBe(true);
+    expect(rowMatchesFilter('{ "amount": 100 }', { amount: 101 })).toBe(false);
+  });
+
+  it("matches booleans", () => {
+    expect(rowMatchesFilter({ active: true }, { active: true })).toBe(true);
+    expect(rowMatchesFilter({ active: true }, { active: false })).toBe(false);
+    expect(rowMatchesFilter({ active: "true" }, { active: true })).toBe(true);
+  });
+
+  it("requires every field to match", () => {
+    const row = { status: "open", amount: 100 };
+    expect(rowMatchesFilter({ status: "open", amount: 100 }, row)).toBe(true);
+    expect(rowMatchesFilter({ status: "open", amount: 200 }, row)).toBe(false);
+  });
+
+  it("supports dot-paths into nested rows", () => {
+    expect(rowMatchesFilter({ "customer.region": "EU" }, { customer: { region: "EU" }, id: 1 })).toBe(true);
+    expect(rowMatchesFilter({ "customer.region": "US" }, { customer: { region: "EU" }, id: 1 })).toBe(false);
+  });
+
+  it("fails when a filtered field is missing from the row", () => {
+    expect(rowMatchesFilter({ status: "open" }, { tier: "gold" })).toBe(false);
+  });
+
+  it("does not match when a filter is declared but the event has no row", () => {
+    expect(rowMatchesFilter({ status: "open" }, null)).toBe(false);
+    expect(rowMatchesFilter({ status: "open" }, undefined)).toBe(false);
+  });
+});
+
+describe("eventPassesDataChangeGate (row-level filter)", () => {
+  const row = (kind: string) => ({
+    event_id: "ev-dc",
+    type: "data_change",
+    channel: "webhook",
+    payload: { table: "t", kind, row: { status: "open", amount: 100 }, rows: [{ status: "open", amount: 100 }] },
+  });
+
+  it("wakes only when the changed row matches the declared filter", () => {
+    const graph = { nodes: [{ id: "dc1", type: "trigger_data_change", config: { changeType: "any", rowFilter: { status: "open" } } }] };
+    expect(eventPassesDataChangeGate(graph, row("insert"))).toEqual({ passes: true, triggers: 1 });
+    const closed = { event_id: "ev", type: "data_change", channel: "webhook", payload: { table: "t", kind: "insert", row: { status: "closed", amount: 100 } } };
+    expect(eventPassesDataChangeGate(graph, closed)).toEqual({ passes: false, triggers: 1 });
+  });
+
+  it("rejects a push with no row when a row filter is declared", () => {
+    const graph = { nodes: [{ id: "dc1", type: "trigger_data_change", config: { changeType: "any", rowFilter: { status: "open" } } }] };
+    expect(eventPassesDataChangeGate(graph, { event_id: "ev", type: "data_change", payload: { table: "t", kind: "insert" } })).toEqual({ passes: false, triggers: 1 });
+  });
+
+  it("still wakes when any one trigger matches (OR semantics across filters)", () => {
+    const graph = {
+      nodes: [
+        { id: "dc1", type: "trigger_data_change", config: { changeType: "any", rowFilter: { status: "closed" } } },
+        { id: "dc2", type: "trigger_data_change", config: { changeType: "any", rowFilter: { amount: 100 } } },
+      ],
+    };
+    expect(eventPassesDataChangeGate(graph, row("insert"))).toEqual({ passes: true, triggers: 2 });
   });
 });
 

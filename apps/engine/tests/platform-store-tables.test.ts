@@ -108,6 +108,25 @@ describe("platform table definitions + schema browser (node:sqlite in-memory)", 
     expect(() => deleteRowSql(sql, "o1", "t", "abc")).toThrow(/Invalid row id/);
   });
 
+  it("platformStoreSql returns the stored row for data_change events (insert/update full merge + delete)", async () => {
+    const sql = memStore();
+    const ins = await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { id: 1, note: "hi" } });
+    expect(ins.storedRow).toEqual({ id: 1, note: "hi" });
+
+    // update returns the FULL merged row, not just the delta
+    const upd = await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "update", where: JSON.stringify({ id: 1 }), values: { status: "done" } });
+    expect(upd).toMatchObject({ affected: 1 });
+    expect(upd.storedRow).toEqual({ id: 1, note: "hi", status: "done" });
+
+    // delete returns the removed row so fireChangeEvents can carry it in the event
+    const del = await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "delete", where: JSON.stringify({ id: 1 }) });
+    expect(del).toMatchObject({ affected: 1 });
+    expect(del.storedRow).toEqual({ id: 1, note: "hi", status: "done" });
+
+    // no-match operations carry no row
+    expect(await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "delete", where: JSON.stringify({ id: 999 }) })).toEqual({ affected: 0 });
+  });
+
   it("dropTableSql removes the definition and rows, leaving other owners untouched", async () => {
     const sql = memStore();
     createTableSql(sql, "o1", "t", [{ name: "a", type: "text" }]);

@@ -6,10 +6,12 @@ export function DeclaredOutputsRenderer({
   value,
   onChange,
   lastOutput,
+  readOnly,
 }: {
   value: unknown;
   onChange: (v: unknown) => void;
   lastOutput?: unknown;
+  readOnly?: boolean;
 }) {
   const list: string[] = Array.isArray(value)
     ? (value as Array<string | { path: string; label?: string }>).map((v) => (typeof v === "string" ? v : v.path)).filter((s) => typeof s === "string")
@@ -62,13 +64,15 @@ export function DeclaredOutputsRenderer({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-      <div>
-        <p style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--cds-text-primary)", margin: "0 0 0.15rem" }}>Declared outputs</p>
-        <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>
-          Declare fields before any run, or <strong>Test this block</strong> to auto-fill from live output. Pickable downstream immediately.
-        </p>
-      </div>
-      {list.length === 0 && <p style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>No declared outputs — add one or Test to auto-populate.</p>}
+      {!readOnly && (
+        <div>
+          <p style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--cds-text-primary)", margin: "0 0 0.15rem" }}>Declared outputs</p>
+          <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: 0 }}>
+            Declare fields before any run, or <strong>Test this block</strong> to auto-fill from live output. Pickable downstream immediately.
+          </p>
+        </div>
+      )}
+      {!readOnly && list.length === 0 && <p style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>No declared outputs — add one or Test to auto-populate.</p>}
       {list.map((path, i) => {
         const live = getLive(path);
         const isExpanded = !!expanded[i];
@@ -76,18 +80,26 @@ export function DeclaredOutputsRenderer({
         return (
           <Tile key={i} light style={{ padding: "0.5rem", border: "1px solid var(--cds-border-subtle-01)" }}>
             <div style={{ display: "flex", gap: "0.4rem", alignItems: "flex-start" }}>
-              <TextInput
-                id={`decl-path-${i}`}
-                labelText=""
-                placeholder="path e.g. status or body.title"
-                value={path}
-                onChange={(e) => update(i, (e.target as HTMLInputElement).value)}
-                size="sm"
-                style={{ flex: 1 }}
-              />
-              <IconButton kind="ghost" size="sm" label="Remove" onClick={() => remove(i)} style={{ marginTop: "0.15rem" }}>
-                <TrashCan />
-              </IconButton>
+              {readOnly ? (
+                <p style={{ flex: 1, margin: 0, paddingTop: "0.15rem", fontFamily: "IBM Plex Mono, monospace", fontSize: "0.72rem", color: "var(--cds-text-primary)" }}>
+                  {path || "(value)"}
+                </p>
+              ) : (
+                <>
+                  <TextInput
+                    id={`decl-path-${i}`}
+                    labelText=""
+                    placeholder="path e.g. status or body.title"
+                    value={path}
+                    onChange={(e) => update(i, (e.target as HTMLInputElement).value)}
+                    size="sm"
+                    style={{ flex: 1 }}
+                  />
+                  <IconButton kind="ghost" size="sm" label="Remove" onClick={() => remove(i)} style={{ marginTop: "0.15rem" }}>
+                    <TrashCan />
+                  </IconButton>
+                </>
+              )}
             </div>
             {live ? (
               <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem", marginTop: "0.35rem" }}>
@@ -136,9 +148,11 @@ export function DeclaredOutputsRenderer({
           </Tile>
         );
       })}
-      <Button kind="ghost" size="sm" renderIcon={Add} onClick={add}>
-        Add output
-      </Button>
+      {!readOnly && (
+        <Button kind="ghost" size="sm" renderIcon={Add} onClick={add}>
+          Add output
+        </Button>
+      )}
     </div>
   );
 }

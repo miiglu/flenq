@@ -67,7 +67,12 @@ describe("planWatchEvents (platform data_change firing)", () => {
     expect(planWatchEvents(watches, "ghost", "insert", {})).toEqual([]);
   });
 
-  it("delete events carry a null row", () => {
+  it("delete events carry the removed row when the caller captured it", () => {
+    const events = planWatchEvents([{ tableName: "users", instanceId: "i", changeType: "any" }], "users", "delete", { id: 7, email: "gone@x.c" });
+    expect(events[0].payload).toMatchObject({ kind: "delete", row: { id: 7, email: "gone@x.c" }, rows: [{ id: 7, email: "gone@x.c" }] });
+  });
+
+  it("delete events with no captured row still fire (null row, empty rows)", () => {
     const events = planWatchEvents([{ tableName: "users", instanceId: "i", changeType: "any" }], "users", "delete", null);
     expect(events[0].payload).toMatchObject({ kind: "delete", row: null, rows: [] });
   });

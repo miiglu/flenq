@@ -34,24 +34,34 @@ function toObject(rows: Row[]): Record<string, string> {
   return out;
 }
 
-const codeProp = { type: "code", name: "values", displayName: "Values (JSON)", language: "json" } as const;
+const defaultCodeProp = { type: "code", name: "values", displayName: "Values (JSON)", language: "json" } as const;
+
+type CodeProp = { type: "code"; name: string; displayName: string; language: "json" };
 
 /**
- * Production-grade editor for the Data Store `values` field. Presents a
- * field-name / value row list (no hand-written JSON) where each value is
- * bindable. A toggle exposes the raw JSON for power users; both modes serialize
- * to the same object the engine consumes.
+ * Production-grade field/value editor (Data Store `values` + Data change
+ * `rowFilter`). Presents a field-name / value row list (no hand-written JSON)
+ * where each value is bindable; a toggle exposes the raw JSON for power users;
+ * both modes serialize to the same object the engine consumes.
  */
 export function KeyValueEditor({
   value,
   onChange,
   nodeId,
   bindSources,
+  title = "Values",
+  description = "Each value can use a value from an earlier block in the flow.",
+  bindable = true,
+  codeProp = defaultCodeProp,
 }: {
   value: unknown;
   onChange: (v: unknown) => void;
   nodeId: string;
   bindSources?: BindSource[];
+  title?: string;
+  description?: string;
+  bindable?: boolean;
+  codeProp?: CodeProp;
 }) {
   const [raw, setRaw] = useState(false);
   const [rows, setRows] = useState<Row[]>(() => toRows(value));
@@ -81,37 +91,31 @@ export function KeyValueEditor({
     update(n);
   };
 
-  if (raw) {
-    return (
-      <div>
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+        <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: "0 0 0.25rem" }}>{title}</p>
         <Toggle
           id={`${nodeId}-values-raw`}
-          labelText="Edit as form"
+          labelText="Raw JSON"
           toggled={raw}
           onToggle={(c) => {
             setRaw(c);
             if (!c) setRows(toRows(value));
           }}
           size="sm"
-          style={{ marginBottom: "0.4rem" }}
         />
+      </div>
+      {raw ? (
         <CodeRenderer
           prop={codeProp}
           value={typeof value === "string" ? value : JSON.stringify(value ?? {}, null, 2)}
           onChange={onChange}
           nodeId={nodeId}
         />
-      </div>
-    );
-  }
-
-  return (
-    <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-        <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: "0 0 0.25rem" }}>Values</p>
-        <Toggle id={`${nodeId}-values-raw-toggle`} labelText="Raw JSON" toggled={raw} onToggle={(c) => setRaw(c)} size="sm" />
-      </div>
-      <Stack gap={3}>
+      ) : (
+        <>
+          <Stack gap={3}>
         {rows.length === 0 && (
           <p style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>No fields yet — add one below.</p>
         )}
@@ -145,7 +149,7 @@ export function KeyValueEditor({
               }}
               size="sm"
             />
-            {bindSources && bindSources.length > 0 && (
+            {bindable && bindSources && bindSources.length > 0 && (
               <BindingPicker sources={bindSources} onInsert={(snippet) => insertValue(i, snippet)} />
             )}
             <IconButton kind="ghost" label="Remove field" onClick={() => update(rows.filter((_, j) => j !== i))}>
@@ -164,8 +168,10 @@ export function KeyValueEditor({
         Add field
       </Button>
       <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: "0.3rem 0 0" }}>
-        Each value can use a value from an earlier block in the flow.
+        {description}
       </p>
+        </>
+      )}
     </div>
   );
 }

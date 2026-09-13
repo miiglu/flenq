@@ -9,6 +9,7 @@ import {
   buildDeltaSql,
   greatestCursor,
   nextAlarmAt,
+  validatePollChangeType,
   watermarkColumn,
   type PollConfig,
 } from "../poll/poll-core";
@@ -30,6 +31,10 @@ export class PollTrigger extends DurableObject<Env> {
   private log = createLogger({ service: "engine" });
 
   async provision(cfg: PollConfig): Promise<{ ok: true }> {
+    // Poll only detects added rows (watermark). Reject update/delete configs at
+    // install time so the builder hears about it instead of getting mislabeled
+    // "update"/"delete" events carrying brand-new rows.
+    validatePollChangeType(cfg.changeType);
     this.log.info("poll.provisioned", undefined, {
       trace: cfg.id,
       instanceId: cfg.instanceId,
@@ -116,7 +121,10 @@ export class PollTrigger extends DurableObject<Env> {
   }
 
   private async emit(cfg: PollConfig, rows: Array<Record<string, unknown>>, watermark: string, cursor: unknown): Promise<void> {
-    const kind = cfg.changeType && cfg.changeType !== "any" ? cfg.changeType : "insert";
+    // New rows past the watermark are always inserts — the poll has no signal for
+    // edits or removals, so label them honestly regardless of the configured
+    // changeType (update/delete configs never get this far; validated at provision).
+    const kind = "insert";
     const payload = {
       table: cfg.table,
       connection: cfg.connection,

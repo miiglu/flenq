@@ -5,6 +5,7 @@ import type { FlowNode } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
 import { flowIdFromContext } from "./property-renderers/SecretPicker";
 import { DataStoreRenderer } from "./property-renderers/DataStoreRenderer";
+import { DataChangeRenderer } from "./property-renderers/DataChangeRenderer";
 import { FunctionBlockRenderer } from "./property-renderers/FunctionBlockRenderer";
 import { ScriptRenderer } from "./property-renderers/ScriptRenderer";
 import { DeclaredOutputsRenderer } from "./property-renderers/DeclaredOutputsRenderer";
@@ -226,6 +227,25 @@ export function PropertyInspector({
   }
   const previewSrc = imagePreviewFromOutput(lastOutput);
 
+  const outValue = (() => {
+    if (typeof lastOutput === "string") {
+      try {
+        return JSON.parse(lastOutput as string);
+      } catch {
+        return lastOutput;
+      }
+    }
+    return lastOutput;
+  })();
+
+  // Reuse the same output renderer the Function/Script blocks use: each top-level
+  // field shows a typed live preview with expand-to-JSON. Non-object outputs fall
+  // back to the raw snippet.
+  const outputPaths =
+    outValue && typeof outValue === "object" && !Array.isArray(outValue)
+      ? Object.keys(outValue as Record<string, unknown>).slice(0, 40)
+      : [];
+
   return (
     <div style={{ width: "100%", display: "flex", flexDirection: "column", background: "var(--cds-layer-01)", flex: 1, minHeight: 0, overflow: "hidden" }}>
       <div style={{ padding: "0.75rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-01)", display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
@@ -247,25 +267,6 @@ export function PropertyInspector({
       </div>
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "0.75rem" }}>
         <Stack gap={4}>
-          {lastOutput !== undefined && (
-            <div style={{ background: "var(--cds-layer-02)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, padding: "0.5rem" }}>
-              <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.25rem" }}>Last test output</div>
-              {previewSrc && (
-                <a href={previewSrc} target="_blank" rel="noreferrer" title="Open image" style={{ display: "block", borderRadius: 6, overflow: "hidden", border: "1px solid var(--cds-border-subtle-01)", marginBottom: "0.5rem" }}>
-                  <img src={previewSrc} alt="Generated image" loading="lazy" style={{ display: "block", width: "100%", maxHeight: 220, objectFit: "cover" }} />
-                </a>
-              )}
-              <CodeSnippet type="multi" feedback="Copied to clipboard" wrapText>
-                {(() => {
-                  try {
-                    return JSON.stringify(typeof lastOutput === "string" ? JSON.parse(lastOutput as string) : lastOutput, null, 2);
-                  } catch {
-                    return String(lastOutput);
-                  }
-                })()}
-              </CodeSnippet>
-            </div>
-          )}
           <TextInput
             id={`${node.id}-block-name`}
             labelText="Block name"
@@ -289,6 +290,8 @@ export function PropertyInspector({
           )}
           {node.type === "data_store" ? (
             <DataStoreRenderer node={node} onChange={onChange} bindSources={bindSources} functionsRefreshKey={functionsRefreshKey} />
+          ) : node.type === "trigger_data_change" ? (
+            <DataChangeRenderer node={node} onChange={onChange} bindSources={bindSources} functionsRefreshKey={functionsRefreshKey} lastOutput={lastOutput} />
           ) : node.type === "custom" ? (
             <FunctionBlockRenderer
               node={node}
@@ -333,6 +336,23 @@ export function PropertyInspector({
                 <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)" }}>No configurable properties.</p>
               )}
             </>
+          )}
+          {lastOutput !== undefined && (
+            <div style={{ background: "var(--cds-layer-02)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, padding: "0.5rem" }}>
+              <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.35rem" }}>Last test output</div>
+              {previewSrc && (
+                <a href={previewSrc} target="_blank" rel="noreferrer" title="Open image" style={{ display: "block", borderRadius: 6, overflow: "hidden", border: "1px solid var(--cds-border-subtle-01)", marginBottom: "0.5rem" }}>
+                  <img src={previewSrc} alt="Generated image" loading="lazy" style={{ display: "block", width: "100%", maxHeight: 220, objectFit: "cover" }} />
+                </a>
+              )}
+              {outputPaths.length > 0 ? (
+                <DeclaredOutputsRenderer value={outputPaths} onChange={() => {}} lastOutput={outValue} readOnly />
+              ) : (
+                <CodeSnippet type="multi" feedback="Copied to clipboard" wrapText>
+                  {JSON.stringify(outValue, null, 2)}
+                </CodeSnippet>
+              )}
+            </div>
           )}
         </Stack>
       </div>

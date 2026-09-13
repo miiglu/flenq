@@ -115,16 +115,15 @@ export class DataStoreV2 extends DurableObject<Env> {
 
   private async fireChangeEvents(
     req: StoreReq,
-    result: { id?: string; affected?: number },
+    result: { id?: string; affected?: number; storedRow?: Record<string, unknown> },
   ): Promise<void> {
     const operation = req.operation;
     const succeeded = operation === "insert" ? result.id !== undefined : result.affected === 1;
     if (!succeeded) return;
     const watches = (await this.ctx.storage.get<DataWatch[]>(`watch:${req.tableName}`)) ?? [];
-    const row =
-      operation === "delete"
-        ? null
-        : ((req.values ?? null) as Record<string, unknown> | null);
+    // The changed row: insert/update carry the stored full row; deletes carry the
+    // row that was removed (platformStoreSql read it before deleting).
+    const row = result.storedRow ?? null;
     const events = planWatchEvents(watches, req.tableName, operation, row);
     for (const event of events) {
       try {

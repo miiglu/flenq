@@ -5,6 +5,7 @@ import {
   greatestCursor,
   ident,
   nextAlarmAt,
+  validatePollChangeType,
   watermarkColumn,
 } from "../src/poll/poll-core";
 
@@ -53,5 +54,18 @@ describe("poll-core cursor math", () => {
   it("alarm delay clamps to a 10s floor", () => {
     expect(nextAlarmAt(1_000, 5)).toBe(11_000);
     expect(nextAlarmAt(1_000, 60)).toBe(61_000);
+  });
+});
+
+describe("poll-core changeType guard", () => {
+  it("accepts any/insert (poll only detects added rows)", () => {
+    expect(() => validatePollChangeType("any")).not.toThrow();
+    expect(() => validatePollChangeType("insert")).not.toThrow();
+    expect(() => validatePollChangeType(undefined)).not.toThrow();
+  });
+
+  it("rejects update/delete — there is no watermark signal for edits or removals", () => {
+    expect(() => validatePollChangeType("update")).toThrow(/added rows/);
+    expect(() => validatePollChangeType("delete")).toThrow(/added rows/);
   });
 });

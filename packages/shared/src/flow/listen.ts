@@ -14,7 +14,7 @@
  */
 import { evaluateConditions } from "../conditions/evaluator";
 import type { ConditionSchema } from "../conditions/schema";
-import { resolveNodeConfig } from "./bindings";
+import { resolveNodeConfig, deepGet } from "./bindings";
 
 /** The subset of an inbound event the gate can see (the resume payload). */
 export interface InboundEventView {
@@ -107,4 +107,108 @@ export function waitListenHold(graph: Record<string, unknown>): string | undefin
     if (typeof config.hold === "string" && config.hold.trim()) return config.hold.trim();
   }
   return undefined;
+}
+
+/**
+ * Row-value equality filter for `trigger_data_change` ("Only when row matches").
+ * `filter` is a JSON object of field → expected value; the changed row must match
+ * every entry. Values are compared loosely after attempting JSON parse so a
+ * `"amount": 100` filter matches a numeric 100 in the stored row. Field names may
+ * be dot-paths (`a.b`) into nested objects. `undefined`/empty → no row gate.
+ */
+export function rowMatchesFilter(
+  filter: unknown,
+  row: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!filter || !row) return !filter;
+  let obj: Record<string, unknown>;
+  if (typeof filter === "string") {
+    try {
+      const parsed = JSON.parse(filter);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return true;
+      obj = parsed as Record<string, unknown>;
+    } catch {
+      return true;
+    }
+  } else if (typeof filter === "object" && !Array.isArray(filter)) {
+    obj = filter as Record<string, unknown>;
+  } else {
+    return true;
+  }
+  const keys = Object.keys(obj);
+  if (keys.length === 0) return true;
+  for (const key of keys) {
+    const expected = obj[key];
+    if (expected === undefined || expected === null) continue;
+    const actual = deepGet(row, key);
+    if (actual === undefined) return false;
+    if (typeof expected === "string") {
+      const parsed = parseLoose(expected);
+      if (!looseEqual(actual, parsed)) return false;
+    } else if (!looseEqual(actual, expected)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseLoose(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (trimmed !== "" && trimmed === Number(trimmed).toString()) return Number(trimmed);
+  return raw;
+}
+
+function looseEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === "number" && typeof b === "string") return a === Number(b);
+  if (typeof b === "number" && typeof a === "string") return Number(a) === b;
+  if (typeof a === "boolean" && typeof b === "string") return String(a) === b;
+  if (typeof b === "boolean" && typeof a === "string") return a === String(b);
+  if (typeof a === "object" && a !== null) {
+    try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+  }
+  return false;
+}
+
+/** Data-change kind gate — enforces the `trigger_data_change` block's "Row
+ *  change" filter at the park gate, not just at the watchers that already filter
+ *  (Platform watches + Poll only emit inserts). It exists so WEBHOOK pushes — which
+ *  the block cannot filter at ingest time — respect `changeType` too: a flow with
+ *  a specific filter (e.g. "delete") is not woken by a push that declares a
+ *  different kind (or doesn't declare one at all).
+ *
+ *  Semantics:
+ *  - non-`data_change` events always pass (this gate is not about them);
+ *  - no `trigger_data_change` nodes → pass (nothing to filter);
+ *  - a node with `changeType "any"` → kind passes;
+ *  - otherwise kind passes iff at least one node's changeType equals the event kind.
+ *  - a node with a `rowFilter` only passes when the row payload matches it
+ *    (row missing + a filter declared → that node does not pass).
+ *  The flow wakes iff at least one trigger node passes BOTH gates.
+ *
+ *  The event kind lives at `payload.kind` on the resume payload (what the trigger
+ *  block outputs as `{{step.<id>.payload.kind}}`).
+ */
+export function eventPassesDataChangeGate(
+  graph: Record<string, unknown>,
+  event: InboundEventView,
+): { passes: boolean; triggers: number } {
+  if (event.type !== "data_change") return { passes: true, triggers: 0 };
+  const nodes = (graph as { nodes?: Array<{ type?: string; config?: Record<string, unknown> }> })?.nodes ?? [];
+  const trigs = nodes.filter((n) => n?.type === "trigger_data_change");
+  if (trigs.length === 0) return { passes: true, triggers: 0 };
+  const kind = event.payload?.kind as string | undefined;
+  const row = event.payload?.row as Record<string, unknown> | null | undefined;
+  let matchedAnyKind = false;
+  for (const n of trigs) {
+    const cfg = n.config ?? {};
+    const ct = cfg.changeType as string | undefined;
+    if (ct && ct !== "any" && ct !== kind) continue;
+    if (!rowMatchesFilter(cfg.rowFilter, row)) continue;
+    matchedAnyKind = true;
+    break;
+  }
+  return { passes: matchedAnyKind, triggers: trigs.length };
 }

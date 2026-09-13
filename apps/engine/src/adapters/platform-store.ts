@@ -36,7 +36,7 @@ export interface QueryReq {
   limit?: number;
   columns?: string;
 }
-export type StoreResult = { id?: string; affected?: number };
+export type StoreResult = { id?: string; affected?: number; storedRow?: Record<string, unknown> };
 export type QueryResult = { rows: unknown[] };
 
 /** A platform data watch: when `tableName` changes for the owner, wake `instanceId`
@@ -194,7 +194,7 @@ export async function platformStoreSql(sql: SqlLike, req: StoreReq): Promise<Sto
     ).toArray();
     const id = res[0]?.id;
     addQuota(sql, req.ownerId, size);
-    return { id: id != null ? String(id) : undefined, affected: 1 };
+    return { id: id != null ? String(id) : undefined, affected: 1, storedRow: (req.values ?? {}) as Record<string, unknown> };
   }
 
   const existing = sql
@@ -205,7 +205,7 @@ export async function platformStoreSql(sql: SqlLike, req: StoreReq): Promise<Sto
   if (req.operation === "delete") {
     sql.exec("DELETE FROM data_records WHERE id = ?", existing[0].id);
     addQuota(sql, req.ownerId, -byteLength(existing[0].record_json));
-    return { affected: 1 };
+    return { affected: 1, storedRow: JSON.parse(existing[0].record_json) as Record<string, unknown> };
   }
 
   // update: merge values into the stored JSON, re-check quota on the delta.
@@ -219,7 +219,7 @@ export async function platformStoreSql(sql: SqlLike, req: StoreReq): Promise<Sto
     existing[0].id,
   );
   addQuota(sql, req.ownerId, newSize - byteLength(existing[0].record_json));
-  return { affected: 1 };
+  return { affected: 1, storedRow: JSON.parse(merged) as Record<string, unknown> };
 }
 
 export async function platformQuerySql(sql: SqlLike, req: QueryReq): Promise<QueryResult> {

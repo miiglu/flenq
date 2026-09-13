@@ -81,9 +81,36 @@ describe("POST /webhooks/:path (public ingestion)", () => {
       table: "payments",
       connection: "webhook",
       kind: "insert",
+      count: 1,
       row: { amount: 5 },
     });
     expect((payload.rows as unknown[])[0]).toEqual({ amount: 5 });
+  });
+
+  it("normalizes a 'rows' batch into count + row: rows[0]", async () => {
+    repo.getRouteByPath.mockResolvedValue({ ...route, eventType: "data_change", tableName: "payments" });
+    let sent: unknown;
+    const { call } = makeApp(async (req) => {
+      sent = await req.json();
+      return new Response("{}", { status: 202 });
+    });
+    await call({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "delete", rows: [{ id: 1 }, { id: 2 }] }) });
+    const payload = (sent as { payload: Record<string, unknown> }).payload;
+    expect(payload).toMatchObject({ kind: "delete", count: 2, row: { id: 1 } });
+    expect((payload.rows as unknown[])).toHaveLength(2);
+  });
+
+  it("clamps an unknown kind to 'any' and emits an empty-count payload with no row", async () => {
+    repo.getRouteByPath.mockResolvedValue({ ...route, eventType: "data_change", tableName: "payments" });
+    let sent: unknown;
+    const { call } = makeApp(async (req) => {
+      sent = await req.json();
+      return new Response("{}", { status: 202 });
+    });
+    await call({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "upsert" }) });
+    const payload = (sent as { payload: Record<string, unknown> }).payload;
+    expect(payload).toMatchObject({ kind: "any", count: 0, row: null });
+    expect(payload.rows).toEqual([]);
   });
 
   it("returns 502 when the engine inlet fails", async () => {
