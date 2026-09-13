@@ -252,7 +252,69 @@ Drawer on the Connections screen:
 
 ---
 
-## 9. Known limitations (v1)
+## 9. Flow-level bot attach & go-live (design — attach ≠ deploy)
+
+> User requirement (2026-09-13): connecting a bot to a flow must be possible **from the
+> flow itself**, and **attaching must NOT make the bot go live immediately**. Today the
+> only path is Settings → Integrations, and `connectTelegramService` instantly creates a
+> live instance + installs the webhook. This section splits "attach" from "deploy".
+
+### 9.1 Problem summary
+- Current attach = `connectTelegramService` (Settings-only): stamps outputs, **creates a
+  live `resume_or_create` instance**, installs the webhook — the bot answers real Telegram
+  traffic the moment a token is saved. There is no "draft/attached, not live" state.
+- Users want: pick/attach a bot on the canvas, stay offline until an explicit **Deploy**.
+
+### 9.2 Connection states (extend `toView`)
+| State | Meaning | Instance | Webhook |
+|---|---|---|---|
+| `created` | token saved, `getMe` ok, no flow | none | not installed |
+| `attached` | linked to `agentId`, outputs stamped | none (draft) | **not installed** |
+| `live` | attached + deployed | `flow-<agentId>` (deploy mode) | installed |
+| `paused` | live but stopped | deactivated | installed (or optionally uninstalled) |
+
+Derived from existing fields: `attached` = `config.agentId` set but no `config.instanceId`
+(or instance existed but never deployed); `live` = instance active. `webhookUrl`'s presence
+is NOT the live signal — install happens at deploy.
+
+### 9.3 In-canvas attach surface
+- A **"Connect bot"→ drop-down** on the flow header (next to Deploy) plus an equivalent
+  affordance inside the `telegram_input`/`telegram_output` inspector: lists existing
+  Telegram connections (Settings-created or created inline via a token paste → `getMe`),
+  plus "New bot…" (token input in a popover).
+- Attach = **link only**:
+  1. persist `config.agentId = <flowId>` on the connection row (mirrors
+     `connectTelegramService`'s config update),
+  2. stamp `connectionId`/`channel:"telegram"` onto this flow's `telegram_output`/
+     `chat_output` nodes via the existing `stampTelegramOutputs`,
+  3. save the stamped graph to the agent row (draft),
+  4. return `{ status: "attached" }`. **No instance, no webhook.** The inspector shows
+     "Attached to this flow — **Deploy to go live**".
+- `Deploy` (existing editor button) is a **verb change**: when the flow has an attached
+  (`attached`) telegram connection, deploy additionally does what
+  `connectTelegramService` does today — `createInstanceService(mode:"resume_or_create")`
+  with the stamped graph + `installWebhookBestEffort`. The connection flips to `live`.
+- `Stop`/deactivate (existing `controlInstance deactivate`) pauses the live bot
+  (`paused`); the attachment + webhook stay, so one **Deploy** resumes it.
+
+### 9.4 API surface for attach
+- `POST /telegram/:id/attach { agentId }` — link + stamp only (no instance/webhook).
+  This is `connectTelegramService` minus `createInstanceService`/`installWebhook`.
+- `connectTelegramService` (or `POST /telegram/:id/connect`) keeps the old behavior for
+  callers that want instant-go-live; the UI no longer calls it implicitly.
+- `resolveTelegramConnectionService` (connector `/internal/.../resolve`) unchanged: still
+  lazily provisions the per-chat instance `flow-<agentId>-<tg:chatId>` on first inbound —
+  which can only arrive after the webhook is installed, i.e. after deploy. No change.
+
+### 9.5 Out of scope (kept for later)
+- Broadcast/fan-out to all chats (see this doc's known limitations, §10) — unrelated to
+  attach semantics.
+- Multi-flow-per-bot and re-attach to a second flow (v1: one flow per bot connection,
+  matching today's 1:1 instance model).
+
+---
+
+## 10. Known limitations (v1)
 
 - Custom domain required (platform-hosted `telegram.flenq.com` — set the route at deploy).
 - No `getUpdates` fallback; webhook-only.
