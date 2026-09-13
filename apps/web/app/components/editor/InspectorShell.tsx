@@ -30,6 +30,7 @@ export function InspectorShell({
   chatSessionId,
   chatInstanceId,
   chatRunError,
+  livePageUrl,
   onRefreshScripts,
 }: {
   collapsed: boolean;
@@ -52,6 +53,7 @@ export function InspectorShell({
   chatSessionId?: string | null;
   chatInstanceId?: string | null;
   chatRunError?: string | null;
+  livePageUrl?: string | null;
   onRefreshScripts?: () => void;
 }) {
   if (collapsed) {
@@ -120,7 +122,7 @@ export function InspectorShell({
       </div>
       <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
         {tab === "chat" ? (
-          <ChatPanel sessionId={chatSessionId ?? null} hasWebChat={!!hasWebChat} instanceId={chatInstanceId ?? null} runError={chatRunError ?? null} />
+          <ChatPanel sessionId={chatSessionId ?? null} hasWebChat={!!hasWebChat} instanceId={chatInstanceId ?? null} runError={chatRunError ?? null} livePageUrl={livePageUrl ?? null} />
         ) : tab === "scripts" ? (
           <ScriptsPanel refreshKey={functionsRefreshKey} onRefresh={onRefreshScripts} />
         ) : tab === "functions" ? (

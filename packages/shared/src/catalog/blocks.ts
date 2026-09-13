@@ -462,7 +462,7 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
         { name: "Fill form", value: "fill" },
         { name: "Click", value: "click" },
         { name: "AI extraction", value: "ai_extract" },
-        { name: "Agentic task", value: "agentic" },
+        { name: "Agentic · perform one action", value: "agentic" },
         { name: "Screenshot", value: "screenshot" },
         { name: "Live view", value: "live_view" },
         { name: "Human assist (handoff)", value: "handoff" },

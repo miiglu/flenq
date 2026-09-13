@@ -1,6 +1,6 @@
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
-import { cors } from "hono/cors";
+
 import type { Env } from "./env";
 import { auth } from "./middleware/auth";
 import { errorHandler } from "./middleware/error";
@@ -25,13 +25,37 @@ import { internalRoute } from "./modules/internal/internal.route";
 import { webhookRoute } from "./modules/webhooks/webhook.route";
 import { testRoute } from "./modules/test/test.route";
 import { chatRoute } from "./modules/chat/chat.route";
+import { chatPagesRoute } from "./modules/chat/page.route";
 import { mediaRoute } from "./modules/chat/media.route";
+
+import { corsOptionsResponse, withCorsHeaders } from "./middleware/cors";
 
 type Variables = { user?: import("./middleware/auth").AuthUser; rbac?: unknown; validated_json?: unknown };
 
 const app = new OpenAPIHono<{ Bindings: Env; Variables: Variables }>();
 
-app.use("*", cors());
+app.use(
+  "*",
+  async (c, next) => {
+    // CORS: echo the request origin + credentials instead of `*`. The public chat
+    // page calls the API cross-origin with `credentials: "include"` (flenq_visitor
+    // cookie), and a wildcard `Access-Control-Allow-Origin` is rejected by browsers
+    // for credentialed requests.
+    if (c.req.method === "OPTIONS") {
+      return corsOptionsResponse(c.req.header("Origin") ?? "*");
+    }
+    // Stamp headers on the FINAL response (success or error) via the clone-safe
+    // path — never mutate a proxy response's immutable headers directly.
+    let err: unknown;
+    try {
+      await next();
+    } catch (e) {
+      err = e;
+    }
+    if (c.res) c.res = withCorsHeaders(c.res, c.req.header("Origin"));
+    if (err) throw err;
+  },
+);
 app.use("*", auth);
 app.onError(errorHandler);
 
@@ -72,6 +96,9 @@ app.route("/scripts", scriptsRoute);
 // fall through to the catch-all. Auth middleware is stateless, so no user header
 // is required — the route itself validates the path.
 app.route("/webhooks", webhookRoute);
+// Chat page routes first: `/chat/pages/...` must win over the `/chat/:sessionId`
+// catch-all proxy (Hono matches in registration order).
+app.route("/chat", chatPagesRoute);
 app.route("/chat", chatRoute);
 app.route("/media", mediaRoute);
 app.route("/", testRoute);

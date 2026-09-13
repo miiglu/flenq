@@ -7,4 +7,5 @@ export default [
   route("login", "routes/login.tsx"),
   route("editor", "routes/editor.tsx"),
   route("settings", "routes/settings.tsx"),
+  route("chat/:pageId", "routes/chat.tsx"),
 ] satisfies RouteConfig;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, InlineLoading, InlineNotification, Tile } from "@carbon/react";
-import { Send, Stop, Chat, Renew, Warning, Copy, Checkmark, Share, Document, Download, Attachment, Close, ErrorOutline } from "@carbon/icons-react";
+import { Button, InlineLoading, InlineNotification, Tile, Tag } from "@carbon/react";
+import { Send, Stop, Chat, Renew, Warning, Copy, Checkmark, Share, Document, Download, Attachment, Close, ErrorOutline, Launch } from "@carbon/icons-react";
 import { currentUser } from "~/lib/auth";
 import { FormattedText } from "./FormattedText";
 import { startHeartbeat } from "./heartbeat";
@@ -61,7 +61,58 @@ type Props = {
   hasWebChat: boolean;
   instanceId: string | null;
   runError: string | null;
+  livePageUrl?: string | null;
 };
+
+// Deployed chat page strip: once the header Deploy has published the page, the
+// panel links straight to yourapp/chat/<pageId> so the builder can open it.
+function LivePageBar({ livePageUrl, compact }: { livePageUrl: string; compact?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const fullUrl = `${window.location.origin}${livePageUrl}`;
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "0.5rem",
+        padding: compact ? "0 0.25rem 0.5rem" : "0.5rem 0.75rem",
+        background: "var(--cds-layer-01)",
+        borderBottom: compact ? "none" : "1px solid var(--cds-border-subtle-01)",
+        flexWrap: "wrap",
+        fontSize: "0.75rem",
+      }}
+    >
+      <Tag type="green" size="sm">
+        Live
+      </Tag>
+      <span style={{ color: "var(--cds-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, fontFamily: "monospace" }}>{fullUrl}</span>
+      <div style={{ display: "flex", gap: "0.25rem", alignItems: "center", flexShrink: 0 }}>
+        <Button kind="primary" size="sm" renderIcon={Launch} onClick={() => window.open(fullUrl, "_blank", "noopener")}>
+          Open chat page
+        </Button>
+        {copied ? (
+          <Button kind="ghost" size="sm" renderIcon={Checkmark} disabled>
+            Copied
+          </Button>
+        ) : (
+          <Button
+            kind="ghost"
+            size="sm"
+            renderIcon={Copy}
+            onClick={() => {
+              void navigator.clipboard?.writeText(fullUrl).then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              });
+            }}
+          >
+            Copy
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 // HTTP fallback goes through the API worker (VITE_API_URL). The live WebSocket
 // must connect DIRECTLY to the engine worker (VITE_ENGINE_URL) that hosts the
@@ -296,7 +347,7 @@ function roleOf(m: { role?: string; sender?: string }): "user" | "assistant" {
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 15000;
 
-export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props) {
+export function ChatPanel({ sessionId, hasWebChat, instanceId, runError, livePageUrl }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -811,7 +862,8 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
 
   if (!sessionId) {
     return (
-      <div style={{ flex: 1, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: "1rem" }}>
+      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: "0.5rem", padding: "0.75rem", overflow: "auto" }}>
+        {livePageUrl && <LivePageBar livePageUrl={livePageUrl} />}
         <Tile style={{ padding: "0.75rem", width: "100%" }}>
           <p style={{ fontSize: "0.875rem", color: "var(--cds-text-secondary)" }}>
             Run the flow to start a preview session. The chat will attach to the new instance automatically.
@@ -826,6 +878,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError }: Props
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "var(--cds-layer-01)", overflow: "hidden" }}>
+      {livePageUrl && <LivePageBar livePageUrl={livePageUrl} compact />}
       {/* Header */}
       <div
         style={{

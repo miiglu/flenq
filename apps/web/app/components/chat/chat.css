@@ -1,0 +1,55 @@
+/* Public chat (FlenqChat) — white-label. Neutral CSS only; the editor's Carbon
+   classes must NOT leak in here. Theming rides on `--chat-*` vars set by
+   `chatThemeFromConfig`/`chatVars`. */
+
+@keyframes chatSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes chatCaretBlink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.chat-spinner {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--chat-primary) 25%, transparent);
+  border-top-color: var(--chat-primary);
+  animation: chatSpin 0.7s linear infinite;
+}
+
+.chat-caret {
+  display: inline-block;
+  width: 0.45em;
+  height: 1em;
+  background: currentColor;
+  animation: chatCaretBlink 0.9s step-end infinite;
+  opacity: 0.7;
+  vertical-align: text-bottom;
+  margin-left: 1px;
+}
+
+.chat-reveal {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.chat-msg:hover .chat-reveal {
+  opacity: 1 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-spinner,
+  .chat-caret {
+    animation: none;
+  }
+}

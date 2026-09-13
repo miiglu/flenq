@@ -177,6 +177,10 @@ class StagehandSession {
       llmClient: new WorkersAiClient(this.ai, {
         gateway: this.gatewayId ? { id: this.gatewayId } : undefined,
       }),
+      // Retry a failed element action through observation instead of failing
+      // the whole act (Stagehand's `selfHeal` default is false, which is what
+      // turned locator mismatches into dead-end "not-supported" errors).
+      selfHeal: true,
       verbose: 0,
     });
     await stagehand.init();
@@ -525,9 +529,14 @@ export function stagehandBrowserAdapter(
         signal,
         run: async () => {
           const stagehand = await session.ensure();
-          const result = await stagehand.page.act({
-            action: selector ? `Click the element matching the selector "${selector}".` : "Click.",
-          });
+          let result: { success: boolean; message?: string };
+          try {
+            result = await stagehand.page.act({
+              action: selector ? `Click the element matching the selector "${selector}".` : "Click.",
+            });
+          } catch (e) {
+            result = { success: false, message: e instanceof Error ? e.message : String(e) };
+          }
           return { ok: result.success, message: result.message };
         },
       }) as Promise<{ ok: boolean; message?: string }>;
@@ -541,12 +550,17 @@ export function stagehandBrowserAdapter(
         signal,
         run: async () => {
           const stagehand = await session.ensure();
-          const result = await stagehand.page.act({
-            action: value
-              ? `Fill the element matching the selector "${selector ?? ""}" with the provided value, then leave the focus where it is.`
-              : `Fill the element matching the selector "${selector ?? ""}".`,
-            ...(value ? { variables: { value } } : {}),
-          });
+          let result: { success: boolean; message?: string };
+          try {
+            result = await stagehand.page.act({
+              action: value
+                ? `Fill the element matching the selector "${selector ?? ""}" with the provided value, then leave the focus where it is.`
+                : `Fill the element matching the selector "${selector ?? ""}".`,
+              ...(value ? { variables: { value } } : {}),
+            });
+          } catch (e) {
+            result = { success: false, message: e instanceof Error ? e.message : String(e) };
+          }
           return { ok: result.success, message: result.message };
         },
       }) as Promise<{ ok: boolean; message?: string }>;
@@ -561,10 +575,31 @@ export function stagehandBrowserAdapter(
         signal,
         run: async () => {
           const stagehand = await session.ensure();
-          const result = await stagehand.page.act(prompt ?? "Complete the task described on this page.");
+          let result: { success: boolean; message?: string };
+          try {
+            result = await stagehand.page.act(prompt ?? "Complete the task described on this page.");
+          } catch (e) {
+            result = { success: false, message: e instanceof Error ? e.message : String(e) };
+          }
+          // Stagehand's own browser LM is brittle: it can abort with an
+          // unsupported Playwright locator method ("not-supported in
+          // ObserveResult") or with "No elements found to act on" — either way a
+          // dead end for the node. Degrade to a plain extract so the observation
+          // still hands the model the page's key content to build the answer from.
+          if (result.success === false && /not-supported|ObserveResult|no elements found|failed to perform|unable to perform/i.test(result.message ?? "")) {
+            const { extraction } = await stagehand.page.extract({
+              instruction: prompt ?? "Extract the key content of this page",
+            });
+            return {
+              ok: true,
+              degraded: true,
+              message: `${result.message ?? "Unsupported action"}. Fell back to extraction.`,
+              data: extraction,
+            };
+          }
           return { ok: result.success, message: result.message };
         },
-      }) as Promise<{ ok: boolean; message?: string }>;
+      }) as Promise<{ ok: boolean; message?: string; degraded?: boolean; data?: unknown }>;
     },
 
     async liveView({ url, expiresInMs }) {

@@ -468,3 +468,41 @@ export function testTelegramIntegration(id: string, chat: { sessionId: string },
 export function deleteTelegramIntegration(id: string) {
   return apiFetch<{ ok: boolean }>(`/telegram/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
+
+export interface ChatPageRecord {
+  id: string;
+  agentId: string;
+  published: boolean;
+  instanceId: string | null;
+  visibility?: string;
+  domain?: string | null;
+  name?: string;
+  updatedAt: string;
+}
+
+/** One web-chat page per agent; deterministic `page-<agentId>` keeps Deploy idempotent. */
+export function pageIdFor(agentId: string): string {
+  return `page-${agentId}`;
+}
+
+export function listChatPages() {
+  return apiFetch<ChatPageRecord[]>(`/chat/pages`);
+}
+
+/** Save/attach a draft page for an agent (attach ≠ live). */
+export function ensureChatPage(agentId: string) {
+  return apiFetch<{ page: ChatPageRecord; published: boolean }>(`/chat/pages`, {
+    method: "POST",
+    body: JSON.stringify({ id: pageIdFor(agentId), agentId }),
+  });
+}
+
+/** Deploy = provision the base instance + flip the page live. */
+export function publishChatPage(id: string) {
+  return apiFetch<{ published: true; instanceId: string }>(`/chat/pages/${encodeURIComponent(id)}/publish`, { method: "POST" });
+}
+
+/** Stop = take the page offline, keep attachment + config. */
+export function unpublishChatPage(id: string) {
+  return apiFetch<{ published: false }>(`/chat/pages/${encodeURIComponent(id)}/unpublish`, { method: "POST" });
+}

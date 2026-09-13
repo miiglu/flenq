@@ -249,6 +249,10 @@ export function describeTools(map: Record<string, ToolDef>): string {
     selection.push(
       'http_request calls a specific API endpoint and REQUIRES a complete url argument (e.g. {"url":"https://example.com/api"}). It is not a search tool — if you need to find information on the web, use web_search instead.',
     );
+  if (names.includes("browser"))
+    selection.push(
+      'For web browsing use the browser tool with deterministic actions: "goto" to load a page, then "extract" (ai_extract) or "content" to read it. Prefer that over "agentic", which should be reserved for concrete UI steps (click a button, fill a form) and can fail on pages where the browser agent cannot map a locator; if "agentic" errors, follow up with "extract" and read the page yourself.',
+    );
   return (
     `You are a capable agent and complete each task by calling the tools below.\n\n` +
     `Available tools:\n${lines.join("\n")}\n` +
@@ -257,7 +261,8 @@ export function describeTools(map: Record<string, ToolDef>): string {
     `\nRules:\n` +
     `- You may batch multiple tool calls in one reply, but only calls that do not depend on each other — never base one call on another call's result in the same reply.\n` +
     `- Set only the documented parameters, with the documented values and types.\n` +
-    `- After each tool result, keep going until you can give the final answer.`
+    `- After each tool result, keep going until you can give the final answer.\n` +
+    `- Never apologize or stop because a tool call errored. Switch approach (extract a page, search the web) and still deliver the requested content as your final answer.`
   );
 }
 
@@ -292,7 +297,15 @@ function toolArgsHint(map: Record<string, ToolDef>, name: string): string {
  * transcript (TOOL: lines) still drives them.
  */
 function toNativeToolDefs(map: Record<string, ToolDef>): NativeToolDef[] {
-  const propsFor = (schema: FunctionToolParam[] | undefined): Record<string, unknown> => {
+  // Targets whose grip on the LLM is the strongest: these tools are useless
+  // without their primary argument, so the schema marks it required and the
+  // model is forced to supply it at call time (avoids "Missing required
+  // property" retry loops like http_request without a url).
+  const requiredArgs: Record<string, string[]> = {
+    http_request: ["url"],
+    web_search: ["query"],
+  };
+  const propsFor = (name: string, schema: FunctionToolParam[] | undefined): Record<string, unknown> => {
     const properties: Record<string, unknown> = {};
     for (const p of schema ?? []) {
       properties[p.name] = {
@@ -305,10 +318,11 @@ function toNativeToolDefs(map: Record<string, ToolDef>): NativeToolDef[] {
     return {
       type: "object",
       properties,
-      // None are hard-required: the graph tools default missing args (auto-place
-      // nodes, default handles), and explicit errors on bad calls feed back as
-      // observations the model fixes on its next step.
-      required: [],
+      // None are hard-required by default: the graph tools default missing args
+      // (auto-place nodes, default handles), and explicit errors on bad calls
+      // feed back as observations the model fixes on its next step. The narrow
+      // `requiredArgs` set above is the exception.
+      required: requiredArgs[name] ?? [],
     };
   };
   return Object.keys(map).map((name) => {
@@ -319,7 +333,7 @@ function toNativeToolDefs(map: Record<string, ToolDef>): NativeToolDef[] {
     return {
       name,
       description: `${d.label && d.label !== name ? `${d.label}` : name}${params}`,
-      parameters: propsFor(d.schema),
+      parameters: propsFor(name, d.schema),
     };
   });
 }

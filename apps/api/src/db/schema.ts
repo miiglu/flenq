@@ -291,6 +291,52 @@ export const webhookRoutes = sqliteTable(
   (t) => [index("idx_webhook_routes_instance").on(t.instanceId)],
 );
 
+// ── Public standalone chat pages (docs/standalone-chat-page-v1.md) ──
+// One row per builder chat page: binds an agent (flow), holds brand/behavior config
+// (opaque JSON for now), and tracks the deploy lifecycle — **attach ≠ live**: the row
+// exists as a draft (`published=false`) and only `published=true` serves a live page
+// (parked base instance `flow-<agentId>`). Visitors get per-session deploy instances
+// (`flow-<agentId>-<guestId>`) minted by `POST /pages/:pageId/sessions`.
+export const pageConfigs = sqliteTable(
+  "page_config",
+  {
+    id: text("id").primaryKey(), // pageId — public slug
+    ownerId: text("owner_id").notNull().references(() => users.id),
+    agentId: text("agent_id").notNull().references(() => agents.id),
+    instanceId: text("instance_id"), // parked base instance id (deploy mode), set on publish
+    published: integer("published", { mode: "boolean" }).notNull().default(false),
+    visibility: text("visibility", { enum: ["public", "unlisted", "private"] }).notNull().default("public"),
+    domain: text("domain"), // custom domain (phase 1b)
+    config: text("config", { mode: "json" }).$type<Record<string, unknown>>().notNull().default(sql`'{}'`),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_page_config_agent").on(t.agentId), index("idx_page_config_owner").on(t.ownerId)],
+);
+
+/**
+ * One threaded conversation a visitor has with a published chat page. Claude-style:
+ * resume a thread, open new chats, sidebar list sorted by `updated_at`. Each
+ * conversation provisions its own deploy instance `flow-<agentId>-<conversationId>`
+ * (lazily, at creation); the `ChatSession` DO keyed on that instance carries the WS +
+ * last-100 history. Anonymous identity = the `flenq_visitor` cookie.
+ */
+export const chatConversations = sqliteTable(
+  "chat_conversation",
+  {
+    id: text("id").primaryKey(), // crypto UUID — also the conversation deploy sessionId
+    pageId: text("page_id").notNull().references(() => pageConfigs.id),
+    visitorId: text("visitor_id").notNull(),
+    title: text("title"), // AI-generated label (best-effort, filled after first exchange)
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [
+    index("idx_chat_conversation_page_visitor").on(t.pageId, t.visitorId),
+    index("idx_chat_conversation_updated").on(t.updatedAt),
+  ],
+);
+
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type Agent = typeof agents.$inferSelect;
@@ -305,3 +351,5 @@ export type Secret = typeof secrets.$inferSelect;
 export type StoreUsage = typeof storeUsage.$inferSelect;
 export type TriggerState = typeof triggerState.$inferSelect;
 export type WebhookRoute = typeof webhookRoutes.$inferSelect;
+export type PageConfig = typeof pageConfigs.$inferSelect;
+export type ChatConversation = typeof chatConversations.$inferSelect;

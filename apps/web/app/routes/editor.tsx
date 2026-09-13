@@ -13,7 +13,7 @@ import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { LiveViewOverlay } from "~/components/editor/LiveViewOverlay";
 import VoiceBuilder from "~/components/editor/VoiceBuilder";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
-import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listInstances, controlInstance, streamJournals, testNode, listVersions, getVersion, createVersion, updateVersion, deleteVersion } from "~/lib/api";
+import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listInstances, controlInstance, streamJournals, testNode, listVersions, getVersion, createVersion, updateVersion, deleteVersion, listChatPages, ensureChatPage, publishChatPage, unpublishChatPage } from "~/lib/api";
 import type { JournalRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
 import { useAppTheme } from "~/lib/theme";
@@ -66,6 +66,7 @@ export default function Editor() {
   const [runInstanceId, setRunInstanceId] = useState<string | null>(null);
   const [deployState, setDeployState] = useState<{ running: boolean; ok: boolean; msg: string; instanceId?: string } | null>(null);
   const [deployedInstance, setDeployedInstance] = useState<{ id: string; active: boolean } | null>(null);
+  const [chatPage, setChatPage] = useState<{ id: string; published: boolean; instanceId: string | null } | null>(null);
   const [versions, setVersions] = useState<FlowVersionMeta[]>([]);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const versionsRef = useRef<HTMLDivElement | null>(null);
@@ -775,6 +776,9 @@ export default function Editor() {
     return runState.msg;
   }, [runState]);
 
+  // Live web-chat page link for the ChatPanel ("Open chat page" once deployed).
+  const chatPageUrl = useMemo(() => (chatPage?.published && chatPage?.id ? `/chat/${encodeURIComponent(chatPage.id)}` : null), [chatPage]);
+
   const selectedNode = useMemo(() => {
     const n = rfNodes.find((n) => n.id === selectedId);
     if (!n) return null;
@@ -826,6 +830,41 @@ export default function Editor() {
       .catch(() => { if (!cancelled) setDeployedInstance(null); });
     return () => { cancelled = true; };
   }, [agentId]);
+
+  // Discover a chat page already attached to this agent (so the "Open chat page"
+// link survives a reload) — pages are 1:1 with web-chat agents. If the agent is
+// live but was deployed before pages existed (old flow, no page_config row), heal
+// by attaching + publishing the deterministic page-<agentId> so the panel links
+// to a working live URL instead of showing nothing.
+  const healedPages = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!agentId) { setChatPage(null); return; }
+    let cancelled = false;
+    void (async () => {
+      const rows = await listChatPages().catch(() => null);
+      if (cancelled) return;
+      if (Array.isArray(rows)) {
+        const page = rows.find((r) => r.agentId === agentId);
+        if (page) {
+          setChatPage({ id: page.id, published: !!page.published, instanceId: page.instanceId });
+          return;
+        }
+      }
+      if (deployedInstance?.active && hasWebChat && !healedPages.current.has(agentId)) {
+        healedPages.current.add(agentId);
+        try {
+          const { page: fresh } = await ensureChatPage(agentId);
+          const pub = await publishChatPage(fresh.id);
+          if (!cancelled) setChatPage({ id: fresh.id, published: true, instanceId: pub.instanceId });
+        } catch {
+          if (!cancelled) setChatPage(null);
+        }
+        return;
+      }
+      if (!cancelled) setChatPage(null);
+    })();
+    return () => { cancelled = true; };
+  }, [agentId, deployedInstance, hasWebChat]);
 
   // Undo/redo keyboard shortcuts (Cmd/Ctrl+Z, Shift+Z or Ctrl+Y to redo).
   useEffect(() => {
@@ -1197,6 +1236,10 @@ export default function Editor() {
       try {
         setDeployState({ running: true, ok: false, msg: "Stopping…" });
         await controlInstance(deployedInstance.id, "deactivate");
+        if (chatPage) {
+          await unpublishChatPage(chatPage.id).catch(() => {});
+          setChatPage((p) => (p ? { ...p, published: false } : p));
+        }
         setDeployState({ running: false, ok: true, msg: "Stopped — bot is offline" });
         setDeployedInstance(null);
       } catch (err) {
@@ -1214,6 +1257,17 @@ export default function Editor() {
       const instance = await createInstance({ agentId, mode: "resume_or_create" });
       setDeployState({ running: false, ok: true, msg: "Deployed", instanceId: instance.id });
       setDeployedInstance({ id: instance.id, active: true });
+      // Web-chat flows get a live chat page too: attach the draft (page-<agentId>)
+      // then publish it, so the ChatPanel can link to yourapp/chat/<pageId>.
+      if (hasWebChat) {
+        try {
+          const page = chatPage ?? (await ensureChatPage(agentId)).page;
+          const pub = await publishChatPage(page.id);
+          setChatPage({ id: page.id, published: true, instanceId: pub.instanceId });
+        } catch (e) {
+          setDeployState({ running: false, ok: false, msg: `Chat page publish failed: ${e instanceof Error ? e.message : String(e)}` });
+        }
+      }
       // Deploy is a meaningful checkpoint — snapshot it (no-op dedupe guards
       // against the immediately-preceding Save creating a duplicate).
       await createVersion(agentId, { snapshot: res.graph }).catch(() => {});
@@ -1222,7 +1276,7 @@ export default function Editor() {
       setDeployState({ running: false, ok: false, msg: `Deploy failed: ${e instanceof Error ? e.message : String(e)}` });
     }
     setTimeout(() => setDeployState(null), 6000);
-  }, [agentId, rfNodes, rfEdges, agentList, deployedInstance, refreshVersions]);
+  }, [agentId, rfNodes, rfEdges, agentList, deployedInstance, chatPage, hasWebChat, refreshVersions]);
 
   const handleExport = useCallback(() => {
     const graph = fromReactFlow(rfNodes as never, rfEdges as never);
@@ -1738,6 +1792,7 @@ export default function Editor() {
               chatSessionId={chatSessionId}
               chatInstanceId={runInstanceId}
               chatRunError={chatRunError}
+              livePageUrl={chatPageUrl}
               onCollapse={() => setInspectorCollapsed(true)}
               onExpand={() => setInspectorCollapsed(false)}
               onTabChange={setInspectorTab}
