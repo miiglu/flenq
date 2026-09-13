@@ -146,6 +146,7 @@ const RECONNECT_MAX_MS = 15000;
 export function useChatSession(sessionId: string | null) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [live, setLive] = useState<{ id: string; text: string } | null>(null);
+  const [liveView, setLiveView] = useState<{ url: string; targetId?: string; mode?: string } | null>(null);
   const [thinking, setThinking] = useState(false);
   const [reasoning, setReasoning] = useState("");
   const [tools, setTools] = useState<ToolCard[]>([]);
@@ -178,6 +179,7 @@ export function useChatSession(sessionId: string | null) {
   useEffect(() => {
     setMessages([]);
     setLive(null);
+    setLiveView(null);
     setThinking(false);
     setReasoning("");
     setTools([]);
@@ -266,6 +268,20 @@ export function useChatSession(sessionId: string | null) {
           return;
         }
         const t = data.type;
+        if (t === "browser") {
+          // Engine live-view minting: `{ type: "browser", url, targetId, mode,
+          // expiresInMs }`. A url present means a Live View is available for the
+          // visitor to watch; the page lays out around it.
+          const url = typeof data.url === "string" && data.url ? data.url : "";
+          if (url) {
+            setLiveView({
+              url,
+              targetId: typeof data.targetId === "string" ? data.targetId : undefined,
+              mode: typeof data.mode === "string" ? data.mode : undefined,
+            });
+          }
+          return;
+        }
         if (t === "history") {
           const hist = (data.messages ?? []) as Array<{ text?: unknown; messageId?: unknown; ts?: number; timestamp?: string; sender?: string; role?: string; stoppedByUser?: boolean }>;
           setMessages((prev) => {
@@ -407,5 +423,5 @@ export function useChatSession(sessionId: string | null) {
     ws.send(JSON.stringify({ kind: "cancel" }));
   }, []);
 
-  return { messages, live, thinking, reasoning, tools, connected, running, sending, error, send, stop, scrollRef };
+  return { messages, live, liveView, thinking, reasoning, tools, connected, running, sending, error, send, stop, scrollRef };
 }

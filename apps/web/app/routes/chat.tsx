@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
 import { chatVars, chatThemeFromConfig } from "~/components/chat/theme";
 import { FlenqChat } from "~/components/chat/FlenqChat";
+import { LiveBrowser, type LiveView } from "~/components/chat/LiveBrowser";
 import { Sidebar, type SidebarItem } from "~/components/chat/Sidebar";
 import { IconMenu } from "~/components/chat/icons";
 import { createConversation, fetchPublicPage, listConversations, useChatSession, type ConversationView, type PublicPageView } from "~/lib/chatRuntime";
@@ -104,6 +105,14 @@ export default function ChatPage() {
 
   const placeholder = !active ? "Start a conversation…" : !chat.connected ? "Reconnecting…" : chat.running ? "Type to queue — sends when the reply lands" : "Message…";
 
+  // Live browser pane. Dismissing hides the CURRENT url; a freshly minted URL
+  // (new goal / re-mint) reopens it, matching the editor overlay behaviour.
+  const dismissedUrl = useRef<string | null>(null);
+  const live: LiveView | null = chat.liveView && chat.liveView.url !== dismissedUrl.current ? chat.liveView : null;
+  const onCloseLive = useCallback(() => {
+    if (chat.liveView) dismissedUrl.current = chat.liveView.url;
+  }, [chat.liveView]);
+
   return (
     <div style={{ ...chatVars(theme), minHeight: "100dvh", display: "flex", flexDirection: "column", colorScheme: "light" }}>
       <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} conversations={sidebarItems} activeId={activeId} onSelect={onSelect} onNewChat={onNewChat} creatingNew={creatingNew} brand={brand} />
@@ -133,34 +142,64 @@ export default function ChatPage() {
         </div>
       </header>
 
-      <main style={{ flex: 1, minHeight: 0, display: "flex", justifyContent: "center", padding: "1rem" }}>
-        {loadError ? (
-          <div style={{ alignSelf: "center", background: "var(--chat-surface)", border: "1px solid var(--chat-border)", borderRadius: "var(--chat-radius)", padding: "1.25rem 1.5rem", maxWidth: 420 }}>
-            <div style={{ fontWeight: 600, marginBottom: "0.35rem" }}>This chat isn't available</div>
-            <div style={{ fontSize: "0.82rem", color: "var(--chat-muted)" }}>{loadError}</div>
+      <main style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
+        {/* Live browser pane — slides in from the left, chat nudges to a panel */}
+        <div
+          aria-hidden={!live}
+          style={{
+            flex: live ? "1 1 0%" : "0 0 0%",
+            minWidth: 0,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            opacity: live ? 1 : 0,
+            pointerEvents: live ? "auto" : "none",
+            transition: "flex 0.45s ease, opacity 0.3s ease",
+          }}
+        >
+          {live && <LiveBrowser live={live} onClose={onCloseLive} />}
+        </div>
+
+        {/* Chat column — fills the width (content centered ≤760px) by default,
+            shrinks to a fixed right-side panel when the browser is live */}
+        <div
+          style={{
+            flex: live ? "0 1 420px" : "1 1 0%",
+            minWidth: 0,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            transition: "flex-basis 0.45s ease, flex-grow 0.45s ease",
+          }}
+        >
+          <div style={{ width: "100%", maxWidth: 760, margin: "0 auto", flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: "1rem" }}>
+            {loadError ? (
+              <div style={{ alignSelf: "center", background: "var(--chat-surface)", border: "1px solid var(--chat-border)", borderRadius: "var(--chat-radius)", padding: "1.25rem 1.5rem", maxWidth: 420 }}>
+                <div style={{ fontWeight: 600, marginBottom: "0.35rem" }}>This chat isn't available</div>
+                <div style={{ fontSize: "0.82rem", color: "var(--chat-muted)" }}>{loadError}</div>
+              </div>
+            ) : (
+              <FlenqChat
+                brand={brand}
+                suggestedPrompts={config?.suggestedPrompts ?? []}
+                messages={chat.messages}
+                live={chat.live}
+                thinking={chat.thinking}
+                reasoning={chat.reasoning}
+                tools={chat.tools}
+                running={chat.running}
+                cancelling={false}
+                sending={chat.sending}
+                inputDisabled={!config}
+                placeholder={placeholder}
+                error={chat.error ?? pageError}
+                onSend={onSend}
+                onStop={chat.stop}
+                scrollRef={scrollRef}
+              />
+            )}
           </div>
-        ) : (
-          <div style={{ width: "100%", maxWidth: 760, display: "flex", flexDirection: "column", minHeight: 0 }}>
-            <FlenqChat
-              brand={brand}
-              suggestedPrompts={config?.suggestedPrompts ?? []}
-              messages={chat.messages}
-              live={chat.live}
-              thinking={chat.thinking}
-              reasoning={chat.reasoning}
-              tools={chat.tools}
-              running={chat.running}
-              cancelling={false}
-              sending={chat.sending}
-              inputDisabled={!config}
-              placeholder={placeholder}
-              error={chat.error ?? pageError}
-              onSend={onSend}
-              onStop={chat.stop}
-              scrollRef={scrollRef}
-            />
-          </div>
-        )}
+        </div>
       </main>
     </div>
   );
