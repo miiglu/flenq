@@ -159,6 +159,8 @@ export interface ExecutorInput {
   resolveScript?: ScriptResolver;
   /** Run-level globals (agent id, instance/session id, etc.) — read-only context. */
   globals?: Record<string, unknown>;
+  /** Vault secrets resolved for this run (name → value). */
+  secrets?: Record<string, unknown>;
   /** The run's inbound payload (e.g. chat message / webhook body this turn). */
   input?: Record<string, unknown>;
   /** Live event sink for streaming deliverables (chat status/deltas) — optional

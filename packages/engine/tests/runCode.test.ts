@@ -76,4 +76,40 @@ describe("runCodeExecutor", () => {
     await runCodeExecutor(adapter)(input({ config: { code: "return 1" } }));
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 5000 }));
   });
+
+  it("resolves embedded bindings in inline code against prior outputs and globals", async () => {
+    const { adapter, run } = fakeRunner();
+    await runCodeExecutor(adapter)(
+      input({
+        config: { code: "const row = {{ step.n_dc1.row }};\nreturn row.name;" },
+        outputs: { n_dc1: { row: { id: 7, name: "Ada" } } },
+        globals: { ts: 123 },
+      }),
+    );
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'const row = {"id":7,"name":"Ada"};\nreturn row.name;' }),
+    );
+  });
+
+  it("resolves bindings in a SAVED script body fetched by id (same behavior as inline)", async () => {
+    const { adapter, run } = fakeRunner();
+    const resolver = async (id: string) =>
+      id === "script-1" ? { id, name: "Lead score", code: "const kind = {{ step.n_dc1.kind }};\nreturn input.row;", timeoutMs: 3000 } : null;
+    await runCodeExecutor(adapter, resolver as never)(
+      input({
+        config: { scriptId: "script-1", code: "ignored draft" },
+        outputs: { n_dc1: { kind: "insert", row: { id: 1 } } },
+        input: { row: { id: 1 } },
+      }),
+    );
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ code: "const kind = \"insert\";\nreturn input.row;" }));
+  });
+
+  it("surfaces 'saved script not found' for an unknown scriptId", async () => {
+    const { adapter } = fakeRunner();
+    const resolver = async () => null;
+    await expect(
+      runCodeExecutor(adapter, resolver as never)(input({ config: { scriptId: "nope" } })),
+    ).rejects.toThrow(/Saved script "nope" not found/);
+  });
 });

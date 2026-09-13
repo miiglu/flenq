@@ -3,14 +3,17 @@ import CodeMirror from "@uiw/react-codemirror";
 import { javascript } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
 import { parser as jsParser } from "@lezer/javascript";
-import type { EditorView } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
 import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 
 // Extensions are defined at module scope (per-language) so CodeMirror never
 // re-configures them on re-render — recreating extensions in-render triggers a
-// costly editor reconstruction (see @uiw/react-codemirror docs).
-const JS_EXT = [javascript(), linter(jsSyntaxLint, { delay: 250 }), lintGutter()];
-const JSON_EXT = [json(), linter(jsonSyntaxLint, { delay: 250 }), lintGutter()];
+// costly editor reconstruction (see @uiw/react-codemirror docs). lineWrapping
+// keeps long lines visible inside the panel width (no hidden horizontal
+// scrollbar / no editor stretching past the inspector).
+const WRAP = EditorView.lineWrapping;
+const JS_EXT = [WRAP, javascript(), linter(jsSyntaxLint, { delay: 250 }), lintGutter()];
+const JSON_EXT = [WRAP, json(), linter(jsonSyntaxLint, { delay: 250 }), lintGutter()];
 
 /**
  * Live syntax linting for the script body. The runner compiles user code as

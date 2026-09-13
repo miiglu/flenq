@@ -243,7 +243,11 @@ export function describeTools(map: Record<string, ToolDef>): string {
   if (names.includes("vision")) selection.push("To understand, inspect, or describe an image, use vision.");
   if (names.includes("web_search"))
     selection.push(
-      'For current, unknown, or external facts, use web_search — it runs on the managed platform backend and requires no credentials; never supply a provider or API key. Send only a "query" (optionally count/language).',
+      'To look up current, unknown, or external facts, always use web_search — never http_request. It runs on the managed platform backend and requires no credentials; send only a "query" (optionally count/language).',
+    );
+  if (names.includes("http_request"))
+    selection.push(
+      'http_request calls a specific API endpoint and REQUIRES a complete url argument (e.g. {"url":"https://example.com/api"}). It is not a search tool — if you need to find information on the web, use web_search instead.',
     );
   return (
     `You are a capable agent and complete each task by calling the tools below.\n\n` +

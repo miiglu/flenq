@@ -206,6 +206,10 @@ export class Interpreter {
       // Merge install-time config, then resolve bindings against prior outputs.
       const merged = { ...(node.config ?? {}), ...(context.instanceConfig?.[node.id] ?? {}) };
       const resolved = resolveNodeConfig(merged, { outputs, globals: context.globals, secrets });
+      // run_code resolves its own bindings inside the executor with JS-literal
+      // interpolation (strings get quoted, objects/arrays via JSON). Skipping
+      // that field here keeps inline and saved-script bodies consistent.
+      if (node.type === "run_code") resolved.code = merged.code as string | undefined;
 
       // An agent gets its memory from a wired Memory node (incoming edge on the
       // "memory" input). Resolve that node's session key so agent + memory share
@@ -244,6 +248,7 @@ export class Interpreter {
             callFlow,
             resolveScript: this.resolveScript,
             globals: context.globals,
+            secrets: this.secrets,
             input: context.input,
             emit: this.emit,
           });

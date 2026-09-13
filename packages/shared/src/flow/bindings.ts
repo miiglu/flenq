@@ -83,6 +83,10 @@ const EMBEDDED_STEP_RE = /\{\{\s*step\.([\w-]+)(?:\.([\[\]\w.-]+))?\s*\}\}/g;
 const EMBEDDED_GLOBALS_RE = /\{\{\s*globals\.([\[\]\w.-]+)\s*\}\}/g;
 const EMBEDDED_SECRET_RE = /\{\{\s*secret[:.]([\w.-]+)\s*\}\}/g;
 
+/** Embedded-binding regexes, exported so executors (run_code) reuse the same
+ *  placeholder syntax while choosing their own interpolation formatting. */
+export { EMBEDDED_STEP_RE, EMBEDDED_GLOBALS_RE, EMBEDDED_SECRET_RE };
+
 /** Resolve every value in a node config against the outputs map. Handles both exact `{{ }}` and embedded `hello {{ step... }}` bindings. */
 export function resolveNodeConfig(
   config: Record<string, unknown>,

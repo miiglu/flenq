@@ -316,4 +316,126 @@ export const TEMPLATES: Template[] = [
       { id: "e8", source: "n_ds2", target: "n_chat1" },
     ],
   },
+  {
+    id: "lead-enrichment-pipeline",
+    name: "Lead Enrichment Pipeline",
+    business: "Data · AI",
+    description: "A row added to a table → scored with a custom script → AI writes the pitch → routed by score → logged + notified. Edit the watched table, row filter, model and score threshold right in each block. Exercises data-return watch, row filtering, declared outputs, branching and logging.",
+    nodes: [
+      { id: "n_dc1", type: "trigger_data_change", position: { x: 0, y: 120 }, data: { label: "New Lead", config: { connection: "platform", table: "leads", watchMode: "platform", changeType: "insert", pollInterval: 60, rowFilter: { status: "new" }, declaredOutputs: [{ path: "row", label: "Changed row" }, { path: "kind", label: "Change kind" }] } } },
+      {
+        id: "n_sc1", type: "run_code", position: { x: 280, y: 80 }, data: {
+          label: "Score Lead",
+          config: {
+            code: "const out = input && input.row ? input.row : (input && typeof input === 'object' ? input : {});\nconst qty = Number(out.qty) || 0;\nconst value = Number(out.value) || 0;\nconst score = Math.min(100, qty * 2 + Math.round(value / 100));\nreturn {\n  id: out.id ?? null,\n  name: out.name || 'unknown',\n  email: out.email || null,\n  company: out.company || null,\n  qty,\n  value,\n  score,\n  tier: score >= 70 ? 'premium' : 'standard',\n  ts: (globals && globals.ts) || null\n};",
+            timeoutMs: 5000,
+            retryCount: 1,
+          },
+        }
+      },
+      {
+        id: "n_ai1", type: "ai", position: { x: 560, y: 20 }, data: {
+          label: "Personalize Pitch",
+          config: {
+            operation: "generate", provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", temperature: 0.7,
+            prompt: "Write a two-sentence personalized pitch for {{ step.n_sc1.name }} at {{ step.n_sc1.company }}, whose deal is worth {{ step.n_sc1.value }} with score {{ step.n_sc1.score }}. Warm, specific, short.",
+            retryCount: 1,
+          },
+        }
+      },
+      {
+        id: "n_cond1", type: "condition", position: { x: 840, y: 60 }, data: {
+          label: "Deal > 70?", config: {
+            conditions: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_deal", leftValue: "{{ step.n_sc1.score }}", operator: { type: "number", operation: "gt" }, rightValue: 70 }] },
+          },
+        }
+      },
+      { id: "n_ds1", type: "data_store", position: { x: 1120, y: 20 }, data: { label: "Log Premium", config: { operation: "insert", connection: "platform", table: "enriched_leads", values: { leadId: "{{ step.n_sc1.id }}", name: "{{ step.n_sc1.name }}", score: "{{ step.n_sc1.score }}", tier: "{{ step.n_sc1.tier }}", pitch: "{{ step.n_ai1.text }}" }, retryCount: 1 } } },
+      { id: "n_ds2", type: "data_store", position: { x: 1120, y: 140 }, data: { label: "Log Standard", config: { operation: "insert", connection: "platform", table: "enriched_leads", values: { leadId: "{{ step.n_sc1.id }}", name: "{{ step.n_sc1.name }}", score: "{{ step.n_sc1.score }}", tier: "{{ step.n_sc1.tier }}" }, retryCount: 1 } } },
+      { id: "n_chat1", type: "chat_output", position: { x: 1400, y: 80 }, data: { label: "Notify", config: { channel: "web-chat", stream: false, text: "Lead {{ step.n_sc1.name }} scored {{ step.n_sc1.score }} ({{ step.n_sc1.tier }}) — logged." } } },
+    ],
+    edges: [
+      { id: "e1", source: "n_dc1", target: "n_sc1" },
+      { id: "e2", source: "n_sc1", target: "n_ai1" },
+      { id: "e3", source: "n_ai1", target: "n_cond1" },
+      { id: "e4", source: "n_cond1", sourceHandle: "true", target: "n_ds1" },
+      { id: "e5", source: "n_cond1", sourceHandle: "false", target: "n_ds2" },
+      { id: "e6", source: "n_ds1", target: "n_chat1" },
+      { id: "e7", source: "n_ds2", target: "n_chat1" },
+    ],
+  },
+  {
+    id: "product-watch-intelligence",
+    name: "Product Watch Intelligence",
+    business: "Browser · Data",
+    description: "The best way to see the Browser block + live view: a product row is added → the agent opens its URL in a real browser, reads price/stock, and updates the row in place. Configure which column holds the URL and what fields to extract. Browser work shows live and can pause for human review.",
+    nodes: [
+      { id: "n_dc1", type: "trigger_data_change", position: { x: 0, y: 120 }, data: { label: "New Product", config: { connection: "platform", table: "products", watchMode: "platform", changeType: "insert", pollInterval: 60, rowFilter: { status: "new" }, declaredOutputs: [{ path: "row", label: "Changed row" }] } } },
+      {
+        id: "n_ag1", type: "agent", position: { x: 300, y: 60 }, data: {
+          label: "Browser Analyst",
+          config: {
+            provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", systemPrompt: "You are a product intelligence agent. Open the product URL with the browser tool and read its current title, price and availability. Return ONLY valid JSON like {\"title\":\"...\",\"price\":\"...\",\"stock\":\"...\"} — no prose.",
+            prompt: "Product record: {{ step.n_dc1.row }}. Open the url field and extract the current title, price and stock as JSON.",
+            tools: ["browser"], maxSteps: 8, memoryKey: "off", retryCount: 1,
+          },
+        }
+      },
+      {
+        id: "n_sc1", type: "run_code", position: { x: 580, y: 60 }, data: {
+          label: "Parse Result",
+          config: {
+            code: "const t = String((input && input.text) ?? input ?? '');\nconst m = t.match(/\\{[\\s\\S]*\\}/);\nlet j = {};\ntry { j = m ? JSON.parse(m[0]) : {}; } catch { j = {}; }\nreturn {\n  title: String(j.title ?? '').slice(0, 200),\n  price: String(j.price ?? '').slice(0, 40),\n  stock: String(j.stock ?? '').slice(0, 40),\n  parseOk: !!m && !!(j.title || j.price || j.stock),\n  ts: (globals && globals.ts) || null\n};",
+            timeoutMs: 5000,
+            retryCount: 1,
+          },
+        }
+      },
+      { id: "n_ds1", type: "data_store", position: { x: 860, y: 60 }, data: { label: "Update Product", config: { operation: "update", connection: "platform", table: "products", where: '{"id":"{{ step.n_dc1.row.id }}"}', values: { status: "checked", title: "{{ step.n_sc1.title }}", price: "{{ step.n_sc1.price }}", stock: "{{ step.n_sc1.stock }}", inspected_at: "{{ step.n_sc1.ts }}" }, retryCount: 1 } } },
+      { id: "n_chat1", type: "chat_output", position: { x: 1140, y: 60 }, data: { label: "Notify", config: { channel: "web-chat", stream: false, text: "Product {{ step.n_dc1.row.id }} inspected: {{ step.n_sc1.title }} at {{ step.n_sc1.price }} ({{ step.n_sc1.stock }})." } } },
+    ],
+    edges: [
+      { id: "e1", source: "n_dc1", target: "n_ag1" },
+      { id: "e2", source: "n_ag1", target: "n_sc1" },
+      { id: "e3", source: "n_sc1", target: "n_ds1" },
+      { id: "e4", source: "n_ds1", target: "n_chat1" },
+    ],
+  },
+  {
+    id: "webhook-research-desk",
+    name: "Webhook Research Desk",
+    business: "Webhook · Browser",
+    description: "A webhook fires with a topic or URL → the agent browses the live page, extracts facts, parses them, archives to a datastore and fires a chat notification — end to end, retried. Change the webhook path, agent tools and the archive table to production shape.",
+    nodes: [
+      { id: "n_w1", type: "trigger_http_webhook", position: { x: 0, y: 120 }, data: { label: "Research Hook", config: { method: "POST", path: "research", respondImmediately: true } } },
+      {
+        id: "n_sc1", type: "run_code", position: { x: 280, y: 80 }, data: {
+          label: "Shape Request",
+          config: {
+            code: "const b = input && typeof input === 'object' ? (input.body ?? input) : {};\nreturn {\n  topic: String(b.topic ?? '').slice(0, 300),\n  url: String(b.url ?? '').slice(0, 600),\n  requester: String(b.email ?? '').slice(0, 120) || 'anon'\n};",
+            timeoutMs: 5000,
+            retryCount: 1,
+          },
+        }
+      },
+      {
+        id: "n_ag1", type: "agent", position: { x: 560, y: 40 }, data: {
+          label: "Research Agent",
+          config: {
+            provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", systemPrompt: "You are a meticulous research agent. Use the browser tool to open the given URL (or search the topic if no URL) and gather the key facts. Report three short findings (what it is, current status, and one notable detail), each one sentence.",
+            prompt: "Topic: {{ step.n_sc1.topic }}. URL: {{ step.n_sc1.url }}",
+            tools: ["browser", "web_search"], maxSteps: 8, memoryKey: "off", retryCount: 1,
+          },
+        }
+      },
+      { id: "n_ds1", type: "data_store", position: { x: 840, y: 60 }, data: { label: "Archive", config: { operation: "insert", connection: "platform", table: "research_log", values: { topic: "{{ step.n_sc1.topic }}", url: "{{ step.n_sc1.url }}", findings: "{{ step.n_ag1.text }}" }, retryCount: 1 } } },
+      { id: "n_chat1", type: "chat_output", position: { x: 840, y: 140 }, data: { label: "Notify", config: { channel: "web-chat", stream: false, text: "Research complete for {{ step.n_sc1.topic }}:\n{{ step.n_ag1.text }}" } } },
+    ],
+    edges: [
+      { id: "e1", source: "n_w1", target: "n_sc1" },
+      { id: "e2", source: "n_sc1", target: "n_ag1" },
+      { id: "e3", source: "n_ag1", target: "n_ds1" },
+      { id: "e4", source: "n_ag1", target: "n_chat1" },
+    ],
+  },
 ];

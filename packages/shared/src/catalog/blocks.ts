@@ -305,7 +305,7 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
         { name: "PATCH", value: "PATCH" },
         { name: "DELETE", value: "DELETE" },
       ], defaultValue: "GET" },
-      { type: "string", name: "url", displayName: "URL", placeholder: "https://api.example.com" },
+      { type: "string", name: "url", displayName: "URL", placeholder: "https://api.example.com", description: "The full request URL — required; must start with https:// or http:// (e.g. https://api.example.com)." },
       { type: "code", name: "headers", displayName: "Headers (JSON)", language: "json" },
       { type: "code", name: "body", displayName: "Body (JSON)", language: "json" },
     ],

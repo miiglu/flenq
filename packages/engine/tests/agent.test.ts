@@ -348,7 +348,17 @@ describe("agentExecutor", () => {
     expect(prompt).not.toContain("cx(");
     expect(prompt).not.toContain("endpoint(");
     expect(prompt).toContain("managed platform");
-    expect(prompt).toContain("never supply a provider or API key");
+    expect(prompt).toContain("requires no credentials");
+    // Steer lookups away from http_request so the model calls web_search.
+    expect(prompt).toContain("never http_request");
+  });
+
+  it("describes the http_request tool as URL-required and not a search tool", () => {
+    const prompt = describeTools({ http_request: { kind: "block", schema: blockToolSchema("http_request") } });
+    expect(prompt).toContain("url(string)");
+    expect(prompt).toContain("full request URL");
+    expect(prompt).toContain("REQUIRES a complete url");
+    expect(prompt).toContain("use web_search instead");
   });
 
   it("always runs the web_search tool on the managed platform provider", async () => {
