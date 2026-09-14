@@ -1042,9 +1042,9 @@ export const agentExecutor = (
             if (!def) {
               result = { error: `Unknown tool "${name}". Available tools: ${Object.keys(toolMap).join(", ")}` };
               const errMsg = result && typeof result === "object" ? String((result as Record<string, unknown>).error ?? "") : "";
-              if (streaming) emit?.({ type: "tool", id, name, args, status: "error", error: errMsg.slice(0, 400) });
+              if (streaming) emit?.({ type: "tool", id, name, args, status: "error", error: errMsg.slice(0, 400), at: new Date().toISOString() });
             } else {
-              if (streaming) emit?.({ type: "tool", id, name, args, status: "running" });
+              if (streaming) emit?.({ type: "tool", id, name, args, status: "running", at: new Date().toISOString() });
               try {
                 if (def.kind === "callable") {
                   // User callable function: run the saved sub-flow via `callFlow`
@@ -1083,6 +1083,7 @@ export const agentExecutor = (
                   status: ok ? "ok" : "error",
                   summary: summarizeToolResult(result),
                   ...(ok ? {} : { error: (result as Record<string, unknown>).error }),
+                  at: new Date().toISOString(),
                 });
               }
               // Failed calls carry a self-correction hint: the tool's expected

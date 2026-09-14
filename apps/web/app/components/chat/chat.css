@@ -56,10 +56,11 @@
   }
 }
 
-/* Skeleton placeholder — theme-var friendly shimmer (chat surface → lifted). */
+/* Skeleton placeholder — tone via `--chat-skeleton`(+ -lift) (set per-mode by
+   chatVars): soft slate in light, clearly lifted gray in dark. No text-mixing. */
 .chat-skeleton {
   border-radius: 8px;
-  background: linear-gradient(100deg, var(--chat-surface) 40%, color-mix(in srgb, var(--chat-surface) 55%, var(--chat-text)) 50%, var(--chat-surface) 60%);
+  background: linear-gradient(100deg, var(--chat-skeleton) 40%, var(--chat-skeleton-lift) 50%, var(--chat-skeleton) 60%);
   background-size: 220% 100%;
   animation: chatShimmer 1.4s ease-in-out infinite;
 }

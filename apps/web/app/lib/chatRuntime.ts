@@ -32,6 +32,7 @@ export type ToolCard = {
   status: "running" | "ok" | "error";
   summary?: string;
   error?: string;
+  at?: string;
 };
 
 const env = import.meta.env as Record<string, string | undefined>;
@@ -180,9 +181,10 @@ export function useChatSession(sessionId: string | null) {
   const pendingRef = useRef<{ text: string; sid: string; at: number }[]>([]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // The thread scrolls WITH the page (no inner scrollbar) — the composer is the
+  // last element, so reaching the page bottom shows the latest messages.
   useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    window.scrollTo(0, document.documentElement.scrollHeight);
   }, [messages, live, thinking, reasoning]);
 
   // Switching conversations swaps the session — clear the old thread's state so
@@ -310,9 +312,27 @@ export function useChatSession(sessionId: string | null) {
           });
           // Persisted tool cards (spec §4.5): the DO replays the last run's tool
           // trail here so cards survive a refresh, exactly as the live `tool`
-          // frames drive them while a run is in progress.
+          // frames drive them while a run is in progress. `at` pins each card on
+          // the timeline so the thread renders it where it was called (see
+          // FlenqChat's merged timeline).
           if (Array.isArray(data.tools)) {
-            setTools(data.tools as ToolCard[]);
+            setTools(
+              (data.tools as Array<Record<string, unknown>>).map((t) => {
+                const id = String(t.id ?? "");
+                if (!id) return null as unknown as ToolCard;
+                const storedTs = typeof t.ts === "number" ? t.ts : typeof t.ts === "string" ? Number(t.ts) : NaN;
+                const status = String(t.status ?? "");
+                return {
+                  id,
+                  name: String(t.name ?? "tool"),
+                  args: t.args as Record<string, unknown> | undefined,
+                  status: status === "error" ? "error" : status === "ok" ? "ok" : "running",
+                  summary: typeof t.summary === "string" ? t.summary : undefined,
+                  error: typeof t.error === "string" ? t.error : undefined,
+                  at: typeof t.at === "string" ? t.at : Number.isFinite(storedTs) ? new Date(storedTs).toISOString() : undefined,
+                };
+              }).filter((t): t is ToolCard => !!t),
+            );
           }
           return;
         }
@@ -344,6 +364,7 @@ export function useChatSession(sessionId: string | null) {
               status: data.status === "error" ? "error" : data.status === "ok" ? "ok" : "running",
               summary: typeof data.summary === "string" ? data.summary : undefined,
               error: typeof data.error === "string" ? data.error : undefined,
+              at: typeof data.at === "string" ? data.at : new Date().toISOString(),
             };
             return prev.some((c) => c.id === id) ? prev.map((c) => (c.id === id ? card : c)) : [...prev, card];
           });

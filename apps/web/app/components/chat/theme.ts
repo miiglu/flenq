@@ -16,6 +16,8 @@ export type ChatTheme = {
   radius: number;
 };
 
+export type ChatMode = "light" | "dark";
+
 const DEFAULTS: ChatTheme = {
   primary: "#0f62fe",
   bg: "#f6f7f9",
@@ -42,19 +44,32 @@ export function chatThemeFromConfig(config: Record<string, unknown>): ChatTheme 
   };
 }
 
-/** Root style filling the chat container with the brand theme as CSS vars. */
-export function chatVars(theme: ChatTheme): CSSProperties {
+/** Root style filling the chat container with the brand theme as CSS vars.
+ *  `mode` switches between the config-provided (light) palette and a Carbon
+ *  dark palette (gray-100/90, light text) — the brand primary + radius carry
+ *  over so the toggle never breaks the white-label look. */
+export function chatVars(theme: ChatTheme, mode: ChatMode): CSSProperties {
+  const t =
+    mode === "dark"
+      ? { bg: "#161616", surface: "#262626", text: "#f4f4f4", muted: "#a8a8a8", border: "#393939" }
+      : { bg: theme.bg, surface: theme.surface, text: theme.text, muted: theme.muted, border: theme.border };
   return {
-    background: theme.bg,
-    color: theme.text,
-    ["--chat-bg" as string]: theme.bg,
-    ["--chat-surface" as string]: theme.surface,
+    background: t.bg,
+    color: t.text,
+    colorScheme: mode,
+    ["--chat-bg" as string]: t.bg,
+    ["--chat-surface" as string]: t.surface,
     ["--chat-primary" as string]: theme.primary,
-    ["--chat-primary-soft" as string]: `color-mix(in srgb, ${theme.primary} 9%, transparent)`,
-    ["--chat-primary-contrast" as string]: theme.surface,
-    ["--chat-text" as string]: theme.text,
-    ["--chat-muted" as string]: theme.muted,
-    ["--chat-border" as string]: theme.border,
+    ["--chat-primary-soft" as string]: `color-mix(in srgb, ${theme.primary} ${mode === "dark" ? 22 : 9}%, transparent)`,
+    ["--chat-primary-contrast" as string]: mode === "dark" ? "#ffffff" : theme.surface,
+    ["--chat-text" as string]: t.text,
+    ["--chat-muted" as string]: t.muted,
+    ["--chat-border" as string]: t.border,
     ["--chat-radius" as string]: `${theme.radius}px`,
+    // Skeleton needs its own tones: light uses the border slate (subtle, clean —
+    // mixing toward text reads as dirty gray bands); dark lifts off gray-100
+    // with clearly lighter blocks instead of recycling surface.
+    ["--chat-skeleton" as string]: mode === "dark" ? "#3c3c3c" : theme.border,
+    ["--chat-skeleton-lift" as string]: mode === "dark" ? "#4c4c4c" : `color-mix(in srgb, ${theme.border} 55%, ${theme.surface})`,
   } as CSSProperties;
 }

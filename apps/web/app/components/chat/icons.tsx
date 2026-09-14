@@ -1,13 +1,16 @@
 import {
   Add,
+  ArrowDown,
   Checkmark,
   Close,
   Copy,
   Document,
   Download,
   Menu,
+  Moon,
   Send,
   Stop,
+  Sun,
   Warning,
 } from "@carbon/icons-react";
 
@@ -27,3 +30,6 @@ export const IconDownload = (p: IconProps) => <Download size={p.size} color={p.c
 export const IconPlus = (p: IconProps) => <Add size={p.size} color={p.color} className={p.className} />;
 export const IconX = (p: IconProps) => <Close size={p.size} color={p.color} className={p.className} />;
 export const IconMenu = (p: IconProps) => <Menu size={p.size} color={p.color} className={p.className} />;
+export const IconSun = (p: IconProps) => <Sun size={p.size} color={p.color} className={p.className} />;
+export const IconMoon = (p: IconProps) => <Moon size={p.size} color={p.color} className={p.className} />;
+export const IconArrowDown = (p: IconProps) => <ArrowDown size={p.size} color={p.color} className={p.className} />;

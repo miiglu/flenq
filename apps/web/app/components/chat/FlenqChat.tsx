@@ -1,7 +1,8 @@
-import { useCallback, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type RefObject } from "react";
 import { FormattedText } from "~/components/editor/FormattedText";
 import type { ChatMessage, ToolCard as ToolCardData } from "~/lib/chatRuntime";
-import { IconSend, IconStop } from "./icons";
+import type { ChatMode } from "./theme";
+import { IconArrowDown, IconSend, IconStop } from "./icons";
 import { MessageBubble } from "./MessageBubble";
 import { Avatar, FlenqMark, Spinner, type ChatBrand } from "./primitives";
 import { ReasoningCard } from "./ReasoningCard";
@@ -36,6 +37,7 @@ export type FlenqChatProps = {
   onSend: (text: string) => void;
   onStop: () => void;
   scrollRef: RefObject<HTMLDivElement | null>;
+  mode: ChatMode;
 };
 
 type ComposerProps = {
@@ -52,7 +54,7 @@ type ComposerProps = {
 
 function EmptyState({ brand, suggestedPrompts, disabled, placeholder, onSend, inputDisabled }: { brand?: ChatBrand; suggestedPrompts: string[]; disabled: boolean; placeholder: string; onSend: (text: string) => void; inputDisabled: boolean }) {
   return (
-    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", gap: "1.75rem", padding: "2.5rem 1rem" }}>
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", gap: "1.75rem", padding: "2.5rem 1rem" }}>
       <FlenqMark size={56} />
       <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
         <div style={{ fontWeight: 800, fontSize: "1.5rem", letterSpacing: "-0.01em", color: "var(--chat-text)" }}>Welcome Back</div>
@@ -178,7 +180,7 @@ function Composer({ inputDisabled, canSend, cancelling, running, sending, placeh
     );
   }
   return (
-    <div style={{ padding: "0.75rem 1rem 1rem", borderTop: "1px solid var(--chat-border)", background: "var(--chat-surface)" }}>
+    <div style={{ position: "sticky", bottom: 0, zIndex: 5, padding: "0.75rem 1rem 1rem", borderTop: "1px solid var(--chat-border)", background: "var(--chat-surface)" }}>
       <div style={{ display: "flex", alignItems: "flex-end", gap: "0.5rem", borderRadius: 999, border: `1px solid ${enabled ? "var(--chat-primary)" : "var(--chat-border)"}`, background: "var(--chat-bg)", padding: "0.4rem 0.4rem 0.4rem 0.9rem", transition: "border-color 0.15s ease" }}>
         <textarea
           value={input}
@@ -237,34 +239,59 @@ function roundBtn(bg: string, fg: string, disabled: boolean): React.CSSPropertie
 }
 
 export function FlenqChat(props: FlenqChatProps) {
-  const { brand, suggestedPrompts, messages, live, thinking, reasoning, tools, running, cancelling, sending, inputDisabled, placeholder, error, onSend, onStop, scrollRef } = props;
+  const { brand, suggestedPrompts, messages, live, thinking, reasoning, tools, running, cancelling, sending, inputDisabled, placeholder, error, onSend, onStop, scrollRef, mode } = props;
   const hasAssistant = messages.some((m) => m.role === "assistant");
   const reasoningActive = thinking || (reasoning.length > 0 && !hasAssistant);
   const isEmpty = messages.length === 0 && !live && !thinking && reasoning.length === 0 && tools.length === 0;
+
+  // Floating Carbon-style "scroll to bottom": the thread scrolls with the page,
+  // so a fixed button appears once the user scrolls up from the end and drops
+  // them back down. Hidden while empty and while already at the bottom.
+  const [showDown, setShowDown] = useState(false);
+  useEffect(() => {
+    const onScroll = () => {
+      const doc = document.documentElement;
+      const fromBottom = doc.scrollHeight - window.innerHeight - window.scrollY;
+      setShowDown(fromBottom > 240);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // One timeline: tool cards render exactly where they were CALLED (between the
+  // prompt and the streaming answer), not clustered after all messages. Each
+  // item carries an `at` timestamp from the engine frame (live) or the DO
+  // history replay; ties break by insertion order so the merge stays stable.
+  const timeline = useMemo(() => {
+    type Item =
+      | { key: string; at: number; ordinal: number; kind: "message"; ref: ChatMessage }
+      | { key: string; at: number; ordinal: number; kind: "tool"; ref: ToolCardData };
+    const items: Item[] = [
+      ...messages.map((m, i) => ({ key: `m-${m.id}`, at: m.at ? Date.parse(m.at) || 0 : 0, ordinal: i, kind: "message" as const, ref: m })),
+      ...tools.map((t, i) => ({ key: `t-${t.id}`, at: t.at ? Date.parse(t.at) || 0 : 0, ordinal: 1_000_000 + i, kind: "tool" as const, ref: t })),
+    ];
+    items.sort((a, b) => a.at - b.at || a.ordinal - b.ordinal);
+    return items;
+  }, [messages, tools]);
 
   return (
     <div
       style={{
         flex: 1,
-        minHeight: 0,
         display: "flex",
         flexDirection: "column",
-        overflow: "hidden",
-        colorScheme: "light",
+        minWidth: 0,
+        colorScheme: mode,
       }}
     >
       {isEmpty ? (
         <EmptyState brand={brand} suggestedPrompts={suggestedPrompts} disabled={inputDisabled} placeholder={placeholder} onSend={onSend} inputDisabled={inputDisabled} />
       ) : (
         <>
-          <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "1.25rem 1rem", display: "flex", flexDirection: "column", gap: "0.7rem" }}>
-            {messages.map((m) => (
-              <MessageBubble key={m.id} message={m} brand={brand} />
-            ))}
+          <div ref={scrollRef} style={{ flex: "1 0 auto", padding: "1.25rem 1rem", display: "flex", flexDirection: "column", gap: "0.7rem" }}>
+            {timeline.map((item) => (item.kind === "message" ? <MessageBubble key={item.key} message={item.ref} /> : <ToolCard key={item.key} card={item.ref} />))}
             {reasoning.length > 0 && <ReasoningCard reasoning={reasoning} active={reasoningActive} />}
-            {tools.map((t) => (
-              <ToolCard key={t.id} card={t} />
-            ))}
             {live && (
               <div key="live" style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start", alignSelf: "flex-start", maxWidth: "92%" }}>
                 <Avatar brand={brand} />
@@ -286,6 +313,45 @@ export function FlenqChat(props: FlenqChatProps) {
           {error && <div style={{ padding: "0 1rem 0.25rem", fontSize: "0.75rem", color: "#c0392b" }}>{error}</div>}
 
           <Composer variant="bottom" inputDisabled={inputDisabled} canSend={true} cancelling={cancelling} running={running} sending={sending} placeholder={placeholder} onSend={onSend} onStop={onStop} />
+
+            {showDown && (
+              <button
+                type="button"
+                aria-label="Scroll to bottom"
+                title="Scroll to bottom"
+                onClick={() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" })}
+                style={{
+                  position: "fixed",
+                  right: "1.25rem",
+                  bottom: "5.5rem",
+                  zIndex: 30,
+                  width: 40,
+                  height: 40,
+                  borderRadius: "50%",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  border: "1px solid var(--chat-border)",
+                  background: "var(--chat-surface)",
+                  color: "var(--chat-text)",
+                  cursor: "pointer",
+                  boxShadow: "0 6px 18px -8px rgba(0,0,0,0.45)",
+                  transition: "background 0.15s ease, border-color 0.15s ease",
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = "var(--chat-primary)";
+                  e.currentTarget.style.borderColor = "var(--chat-primary)";
+                  e.currentTarget.style.color = "var(--chat-primary-contrast)";
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = "var(--chat-surface)";
+                  e.currentTarget.style.borderColor = "var(--chat-border)";
+                  e.currentTarget.style.color = "var(--chat-text)";
+                }}
+              >
+                <IconArrowDown size={18} />
+              </button>
+            )}
         </>
       )}
     </div>

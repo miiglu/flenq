@@ -3,10 +3,10 @@ import { FormattedText } from "~/components/editor/FormattedText";
 import type { ChatMessage } from "~/lib/chatRuntime";
 import { IconCheck, IconCopy, IconStop, IconWarning } from "./icons";
 import { MediaCard } from "./MediaCard";
-import { Avatar, formatTime, type ChatBrand } from "./primitives";
+import { formatTime } from "./primitives";
 
 /** A single user/assistant bubble with media, stopped-by-user flag and copy. */
-export function MessageBubble({ message, brand }: { message: ChatMessage; brand?: ChatBrand }) {
+export function MessageBubble({ message }: { message: ChatMessage }) {
   const isUser = message.role === "user";
   const hasMedia = !!message.media?.length;
   const [copied, setCopied] = useState(false);
@@ -22,7 +22,6 @@ export function MessageBubble({ message, brand }: { message: ChatMessage; brand?
 
   return (
     <div className="chat-msg" style={{ alignSelf: isUser ? "flex-end" : "flex-start", maxWidth: "92%", display: "flex", flexDirection: "column", alignItems: isUser ? "flex-end" : "flex-start", gap: "0.2rem" }}>
-      {!isUser && <Avatar brand={brand} />}
       {isUser ? (
         <>
           {hasMedia && (

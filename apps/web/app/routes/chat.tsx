@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
-import { chatVars, chatThemeFromConfig } from "~/components/chat/theme";
+import { chatVars, chatThemeFromConfig, type ChatMode } from "~/components/chat/theme";
 import { FlenqChat } from "~/components/chat/FlenqChat";
 import { LiveBrowser, type LiveView } from "~/components/chat/LiveBrowser";
 import { Sidebar, type SidebarItem } from "~/components/chat/Sidebar";
-import { IconMenu } from "~/components/chat/icons";
+import { IconMoon, IconSun } from "~/components/chat/icons";
 import { createConversation, fetchPublicPage, listConversations, useChatSession, type ConversationView, type PublicPageView } from "~/lib/chatRuntime";
 import "~/components/chat/chat.css";
 
@@ -28,6 +28,32 @@ export default function ChatPage() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [creatingNew, setCreatingNew] = useState(false);
+  // Light/dark (Carbon fit): default follows the OS, then the visitor's choice
+  // persists locally for this browser (the public page is per-browser anyway).
+  const [mode, setMode] = useState<ChatMode>(() => {
+    try {
+      const saved = localStorage.getItem("flenq.chat.mode");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch {
+      /* storage may be blocked */
+    }
+    try {
+      return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+  const onToggleMode = useCallback(() => {
+    setMode((m) => {
+      const next: ChatMode = m === "light" ? "dark" : "light";
+      try {
+        localStorage.setItem("flenq.chat.mode", next);
+      } catch {
+        /* storage may be blocked */
+      }
+      return next;
+    });
+  }, []);
 
   const theme = useMemo(() => chatThemeFromConfig(config?.config ?? {}), [config]);
   const brand = useMemo(() => ({ name: config?.name ?? undefined, avatarUrl: undefined }), [config]);
@@ -36,6 +62,12 @@ export default function ChatPage() {
   const sessionId = active?.sessionId ?? null;
   const chat = useChatSession(sessionId);
   const scrollRef = chat.scrollRef;
+
+  // Skeleton while the page config loads AND while a thread's history is being
+  // pulled from the DO (socket not yet connected + no content yet). A fresh
+  // visitor with no active session (sessionId null) skips straight to the empty
+  // state once config is in.
+  const booting = config === null || (sessionId !== null && !chat.connected && chat.messages.length === 0 && !chat.thinking && !chat.live && chat.tools.length === 0 && !chat.running);
 
   // Boot: page config + the visitor's thread list (newest first); resume the most
   // recent thread. No auto-minting — a brand-new visitor sees the empty state and
@@ -108,7 +140,7 @@ export default function ChatPage() {
   );
 
   const onNewChat = useCallback(() => {
-    // Land the user in the freshly-minted thread (drawer closes, like onSelect).
+    // Land the user in the freshly-minted thread (side nav collapses, like onSelect).
     setSidebarOpen(false);
     void mintConversation();
   }, [mintConversation]);
@@ -131,36 +163,74 @@ export default function ChatPage() {
   }, [chat.liveView]);
 
   return (
-    <div style={{ ...chatVars(theme), minHeight: "100dvh", display: "flex", flexDirection: "column", colorScheme: "light" }}>
-      <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} conversations={sidebarItems} activeId={activeId} onSelect={onSelect} onNewChat={onNewChat} creatingNew={creatingNew} brand={brand} />
+    <div style={{ ...chatVars(theme, mode), minHeight: "100dvh", display: "flex", colorScheme: mode }}>
+      {/* Side nav — full-height column with its own top toolbar toggle */}
+      <Sidebar
+        open={sidebarOpen}
+        onOpen={() => setSidebarOpen(true)}
+        onClose={() => setSidebarOpen(false)}
+        conversations={sidebarItems}
+        activeId={activeId}
+        onSelect={onSelect}
+        onNewChat={onNewChat}
+        creatingNew={creatingNew}
+        brand={brand}
+      />
 
-      <header style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0 1rem", height: 56, flexShrink: 0, background: "var(--chat-surface)", borderBottom: "1px solid var(--chat-border)" }}>
-        <button type="button" aria-label="Open conversations" title="Conversations" onClick={() => setSidebarOpen((v) => !v)} style={iconBtnStyle}>
-          <IconMenu size={18} />
-        </button>
-        <div style={{ fontWeight: 600, fontSize: "0.95rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{brand.name ?? "Chat"}</div>
-        <div style={{ flex: 1 }} />
-        <div aria-live="polite" style={{ display: "flex", alignItems: "center", gap: "0.4rem", fontSize: "0.72rem", color: "var(--chat-muted)", whiteSpace: "nowrap" }}>
-          <span
+      {/* Content column: sticky header + scrollable main */}
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+        <header
+          style={{
+            position: "sticky",
+            top: 0,
+            zIndex: 20,
+            display: "flex",
+            alignItems: "center",
+            gap: "0.75rem",
+            padding: "0 1.25rem",
+            height: 56,
+            flexShrink: 0,
+            background: "var(--chat-surface)",
+            borderBottom: "1px solid var(--chat-border)",
+          }}
+        >
+          <div style={{ fontWeight: 600, fontSize: "0.95rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {active?.title?.trim() ? active.title : brand.name ?? "Chat"}
+          </div>
+          <div style={{ flex: 1 }} />
+          <button
+            type="button"
+            aria-label={mode === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            title={mode === "dark" ? "Light theme" : "Dark theme"}
+            onClick={onToggleMode}
             style={{
-              width: 8,
-              height: 8,
-              borderRadius: 999,
-              background: chat.connected ? "var(--chat-primary)" : sessionId ? "var(--chat-muted)" : "transparent",
-              border: sessionId ? "none" : "1px solid var(--chat-border)",
-              display: "inline-block",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 34,
+              height: 34,
+              borderRadius: 8,
+              border: "1px solid var(--chat-border)",
+              background: "transparent",
+              color: "var(--chat-muted)",
+              cursor: "pointer",
+              flexShrink: 0,
+              transition: "background 0.15s ease, border-color 0.15s ease, color 0.15s ease",
             }}
-            title={chat.connected ? "Connected" : sessionId ? "Connecting…" : "No conversation yet"}
-          />
-          <span>
-            {chat.connected ? "Live" : sessionId ? "Connecting…" : "Idle — start a conversation"}
-            {sessionId ? ` · Sess ${sessionId.slice(0, 8)}` : ""}
-          </span>
-        </div>
-      </header>
+            onMouseEnter={(e) => {
+              e.currentTarget.style.borderColor = "var(--chat-primary)";
+              e.currentTarget.style.color = "var(--chat-primary)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.borderColor = "var(--chat-border)";
+              e.currentTarget.style.color = "var(--chat-muted)";
+            }}
+          >
+            {mode === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
+          </button>
+        </header>
 
-      <main style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
-        {/* Live browser pane — slides in from the left, chat nudges to a panel */}
+      <main style={{ flex: "1 1 auto", minHeight: "calc(100dvh - 56px)", display: "flex" }}>
         <div
           aria-hidden={!live}
           style={{
@@ -202,7 +272,7 @@ export default function ChatPage() {
                 <div style={{ fontWeight: 600, marginBottom: "0.35rem" }}>This chat isn't available</div>
                 <div style={{ fontSize: "0.82rem", color: "var(--chat-muted)" }}>{loadError}</div>
               </div>
-            ) : config === null ? (
+            ) : config === null || booting ? (
               <ChatSkeleton />
             ) : (
               <FlenqChat
@@ -222,19 +292,22 @@ export default function ChatPage() {
                 onSend={onSend}
                 onStop={chat.stop}
                 scrollRef={scrollRef}
+                mode={mode}
               />
             )}
           </div>
         </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }
 
-/** Professional-grade initial-load skeleton: mimics the thread layout (avatar +
- *  message lines, tool pill, user bubble, composer) with theme-matched shimmer.
- *  Decorative — hidden from AT; the section stays in its normal flow so the real
- *  chat replaces it in place (no layout jump).
+/** Professional-grade initial-load skeleton: mimics the thread layout (message
+ *  lines, tool pill, user bubble, composer) with theme-matched shimmer. No
+ *  avatar circles — assistant messages don't carry one. Decorative — hidden
+ *  from AT; the section stays in its normal flow so the real chat replaces it
+ *  in place (no layout jump).
  */
 function ChatSkeleton() {
   const block = (w: string, h: number, extra?: React.CSSProperties): React.CSSProperties => ({
@@ -245,24 +318,18 @@ function ChatSkeleton() {
   return (
     <div aria-hidden style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: "1.25rem 1rem" }}>
       <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: "1.1rem", overflow: "hidden" }}>
-        {/* Assistant turn — avatar + two text lines */}
-        <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start" }}>
-          <div className="chat-skeleton" style={block("34px", 34, { borderRadius: "50%", flexShrink: 0 })} />
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem", flex: 1, maxWidth: "72%" }}>
-            <div className="chat-skeleton" style={block("100%", 12)} />
-            <div className="chat-skeleton" style={block("68%", 12)} />
-          </div>
+        {/* Assistant turn — two text lines */}
+        <div>
+          <div className="chat-skeleton" style={block("100%", 12)} />
+          <div className="chat-skeleton" style={block("68%", 12, { marginTop: "0.45rem" })} />
         </div>
         {/* Tool pill */}
         <div className="chat-skeleton" style={block("188px", 30, { alignSelf: "flex-start", borderRadius: 8 })} />
         {/* Assistant turn again */}
-        <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start" }}>
-          <div className="chat-skeleton" style={block("34px", 34, { borderRadius: "50%", flexShrink: 0 })} />
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem", flex: 1, maxWidth: "64%" }}>
-            <div className="chat-skeleton" style={block("100%", 12)} />
-            <div className="chat-skeleton" style={block("82%", 12)} />
-            <div className="chat-skeleton" style={block("46%", 12)} />
-          </div>
+        <div>
+          <div className="chat-skeleton" style={block("100%", 12)} />
+          <div className="chat-skeleton" style={block("82%", 12, { marginTop: "0.45rem" })} />
+          <div className="chat-skeleton" style={block("46%", 12, { marginTop: "0.45rem" })} />
         </div>
         {/* User bubble — right-aligned pill */}
         <div className="chat-skeleton" style={block("220px", 40, { alignSelf: "flex-end", borderRadius: 16, borderTopRightRadius: 6 })} />
@@ -272,18 +339,3 @@ function ChatSkeleton() {
     </div>
   );
 }
-
-const iconBtnStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: 32,
-  height: 32,
-  borderRadius: 8,
-  border: "none",
-  background: "transparent",
-  color: "var(--chat-text)",
-  cursor: "pointer",
-  flexShrink: 0,
-  transition: "background 0.15s ease",
-};
