@@ -12,8 +12,10 @@ import "~/components/chat/chat.css";
  * Public chat page — `yourapp/chat/<pageId>`. Claude-style conversation app:
  * a collapsible sidebar of threads (AI titles) + the active thread. Anonymous
  * identity is the `flenq_visitor` cookie (server-issued on first contact — no
- * localStorage). The first message of a brand-new thread mints its conversation
- * + deploy instance lazily.
+ * localStorage, spec §4.1). The chat API is same-origin (dev proxy / web Worker
+ * forward), so that cookie stays first-party and thread history + "new chat"
+ * survive a refresh. The first message of a brand-new thread mints its
+ * conversation + deploy instance lazily.
  */
 export default function ChatPage() {
   const params = useParams<{ pageId: string }>();
@@ -42,7 +44,13 @@ export default function ChatPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const [page, threads] = await Promise.all([fetchPublicPage(pageId), listConversations(pageId).catch(() => [])]);
+        const [page, threads] = await Promise.all([
+          fetchPublicPage(pageId),
+          listConversations(pageId).catch((e) => {
+            console.warn("[chat] listConversations failed", e);
+            return [];
+          }),
+        ]);
         if (cancelled) return;
         setConfig(page);
         if (threads.length) {
@@ -58,8 +66,10 @@ export default function ChatPage() {
     };
   }, [pageId]);
 
-  const ensureConversation = useCallback(async (): Promise<{ id: string; sessionId: string } | null> => {
-    if (active) return { id: active.id, sessionId: active.sessionId };
+  // Always mints a brand-new conversation — the "New chat" button must create a
+  // fresh thread even when one is already active (ensureConversation below only
+  // mints lazily for the first message, when no thread exists yet).
+  const mintConversation = useCallback(async (): Promise<{ id: string; sessionId: string } | null> => {
     setCreatingNew(true);
     try {
       const { conversation, sessionId: sid } = await createConversation(pageId);
@@ -77,7 +87,12 @@ export default function ChatPage() {
     } finally {
       setCreatingNew(false);
     }
-  }, [active, pageId]);
+  }, [pageId]);
+
+  const ensureConversation = useCallback(async (): Promise<{ id: string; sessionId: string } | null> => {
+    if (active) return { id: active.id, sessionId: active.sessionId };
+    return mintConversation();
+  }, [active, mintConversation]);
 
   const onSend = useCallback(
     (text: string) => {
@@ -93,8 +108,10 @@ export default function ChatPage() {
   );
 
   const onNewChat = useCallback(() => {
-    void ensureConversation();
-  }, [ensureConversation]);
+    // Land the user in the freshly-minted thread (drawer closes, like onSelect).
+    setSidebarOpen(false);
+    void mintConversation();
+  }, [mintConversation]);
 
   const onSelect = useCallback((id: string) => {
     setActiveId(id);
@@ -157,7 +174,14 @@ export default function ChatPage() {
             transition: "flex 0.45s ease, opacity 0.3s ease",
           }}
         >
-          {live && <LiveBrowser live={live} onClose={onCloseLive} />}
+          {/* Cap + center the pane so the LiveBrowser window keeps a landscape,
+              16:9-ish shape instead of ballooning into an ultra-wide slab when
+              the viewport is large */}
+          <div style={{ flex: 1, minHeight: 0, display: "flex", justifyContent: "center", overflow: "hidden" }}>
+            <div style={{ width: "100%", maxWidth: 1280, minHeight: 0, display: "flex", flexDirection: "column" }}>
+              {live && <LiveBrowser live={live} onClose={onCloseLive} />}
+            </div>
+          </div>
         </div>
 
         {/* Chat column — fills the width (content centered ≤760px) by default,
@@ -178,6 +202,8 @@ export default function ChatPage() {
                 <div style={{ fontWeight: 600, marginBottom: "0.35rem" }}>This chat isn't available</div>
                 <div style={{ fontSize: "0.82rem", color: "var(--chat-muted)" }}>{loadError}</div>
               </div>
+            ) : config === null ? (
+              <ChatSkeleton />
             ) : (
               <FlenqChat
                 brand={brand}
@@ -201,6 +227,48 @@ export default function ChatPage() {
           </div>
         </div>
       </main>
+    </div>
+  );
+}
+
+/** Professional-grade initial-load skeleton: mimics the thread layout (avatar +
+ *  message lines, tool pill, user bubble, composer) with theme-matched shimmer.
+ *  Decorative — hidden from AT; the section stays in its normal flow so the real
+ *  chat replaces it in place (no layout jump).
+ */
+function ChatSkeleton() {
+  const block = (w: string, h: number, extra?: React.CSSProperties): React.CSSProperties => ({
+    width: w,
+    height: h,
+    ...extra,
+  });
+  return (
+    <div aria-hidden style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: "1.25rem 1rem" }}>
+      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: "1.1rem", overflow: "hidden" }}>
+        {/* Assistant turn — avatar + two text lines */}
+        <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start" }}>
+          <div className="chat-skeleton" style={block("34px", 34, { borderRadius: "50%", flexShrink: 0 })} />
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem", flex: 1, maxWidth: "72%" }}>
+            <div className="chat-skeleton" style={block("100%", 12)} />
+            <div className="chat-skeleton" style={block("68%", 12)} />
+          </div>
+        </div>
+        {/* Tool pill */}
+        <div className="chat-skeleton" style={block("188px", 30, { alignSelf: "flex-start", borderRadius: 8 })} />
+        {/* Assistant turn again */}
+        <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start" }}>
+          <div className="chat-skeleton" style={block("34px", 34, { borderRadius: "50%", flexShrink: 0 })} />
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem", flex: 1, maxWidth: "64%" }}>
+            <div className="chat-skeleton" style={block("100%", 12)} />
+            <div className="chat-skeleton" style={block("82%", 12)} />
+            <div className="chat-skeleton" style={block("46%", 12)} />
+          </div>
+        </div>
+        {/* User bubble — right-aligned pill */}
+        <div className="chat-skeleton" style={block("220px", 40, { alignSelf: "flex-end", borderRadius: 16, borderTopRightRadius: 6 })} />
+      </div>
+      {/* Composer skeleton — mirrors the bottom composer pill */}
+      <div className="chat-skeleton" style={block("100%", 54, { marginTop: "1rem", borderRadius: 999 })} />
     </div>
   );
 }

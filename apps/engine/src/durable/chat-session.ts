@@ -14,6 +14,23 @@ interface ChatMessage {
   ts: number;
 }
 
+/** A tool-execution card, persisted so tool cards survive a refresh/reopen
+ *  (the live UI replays `tools` from the history frame, spec §4.5). Ids are
+ *  `${name}-${callIndex}-${argIndex}` and only unique within a single run — the
+ *  next run re-emits the same fingerprints, so storage UPSERTS those cards in
+ *  place (they become the "current" run's snapshot) while steps absent from the
+ *  new run remain from before. Cards from sequential runs therefore accumulate
+ *  up to the cap, never duplicated. */
+interface StoredTool {
+  id: string;
+  name: string;
+  args?: Record<string, unknown>;
+  status: "running" | "ok" | "error";
+  summary?: string;
+  error?: string;
+  ts: number;
+}
+
 const SESSION_KEY = "session_id";
 const HANDOFF_KEY = "handoff_decision";
 const CANCEL_KEY = "cancel_requested";
@@ -72,12 +89,28 @@ export class ChatSession extends DurableObject<Env> {
     return (await this.ctx.storage.get<ChatMessage[]>("history")) ?? [];
   }
 
+  private async tools(): Promise<StoredTool[]> {
+    return (await this.ctx.storage.get<StoredTool[]>("tools")) ?? [];
+  }
+
   /** Persist a message (assistant reply or user inbound) to the capped history buffer. */
   private async store(entry: ChatMessage): Promise<void> {
     const hist = await this.history();
     hist.push(entry);
     if (hist.length > 100) hist.shift();
     await this.ctx.storage.put("history", hist);
+  }
+
+  /** Persist a tool card, upserting by id (a running→ok/error card replaces the
+   *  same id) into the capped buffer. Separate from `history` so the transcript
+   *  and the run's tool trail never pollute each other. */
+  private async storeTool(tool: StoredTool): Promise<void> {
+    const tools = await this.tools();
+    const idx = tools.findIndex((t) => t.id === tool.id);
+    if (idx >= 0) tools[idx] = tool;
+    else tools.push(tool);
+    if (tools.length > 100) tools.shift();
+    await this.ctx.storage.put("tools", tools);
   }
 
   private broadcast(payload: string): void {
@@ -265,8 +298,24 @@ export class ChatSession extends DurableObject<Env> {
       return;
     }
 
-    // Progressive events (status / stream delta / complete) are broadcast live
-    // but NOT persisted — only the final `message` lands in session history.
+    // Tool cards are persisted (so they survive refresh) but live-broadcast so
+    // the current run still updates in place. Other progressive events
+    // (status / stream delta / complete) are broadcast WITHOUT persistence —
+    // only final messages and tool cards land in session storage.
+    if (type === "tool") {
+      if (typeof msg.id === "string" && msg.id) {
+        await this.storeTool({
+          id: msg.id,
+          name: typeof msg.name === "string" ? msg.name : "tool",
+          args: msg.args as Record<string, unknown> | undefined,
+          status: msg.status === "error" ? "error" : msg.status === "ok" ? "ok" : "running",
+          summary: typeof msg.summary === "string" ? msg.summary : undefined,
+          error: typeof msg.error === "string" ? msg.error : undefined,
+          ts: Date.now(),
+        });
+      }
+    }
+
     const payload = JSON.stringify({ type, ...msg, messageId: msg.messageId ?? crypto.randomUUID() });
     this.broadcast(payload);
   }
@@ -288,7 +337,8 @@ export class ChatSession extends DurableObject<Env> {
       this.clients.add(server);
 
       const hist = await this.history();
-      server.send(JSON.stringify({ type: "history", messages: hist }));
+      const tools = await this.tools();
+      server.send(JSON.stringify({ type: "history", messages: hist, tools }));
       return new Response(null, { status: 101, webSocket: client });
     }
 

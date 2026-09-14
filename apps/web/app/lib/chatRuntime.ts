@@ -80,9 +80,15 @@ export function chatWsUrl(sessionId: string): string {
 
 // ── Public page API (anonymous). Deliberately NOT `apiFetch` from `~/lib/api`:
 // that helper always attaches `x-user-id`/`x-user-role` from the dev user. The
-// chat page is white-label + anonymous — identity is the `flenq_visitor` cookie,
-// so these use plain fetch with `credentials: "include"`. Media/HTTP-fallback are
-// session-scoped and carry no user headers either.
+// chat page is white-label + anonymous — identity is the `flenq_visitor` cookie
+// (spec §4.1), so these use plain fetch with `credentials: "include"`.
+//
+// Same-origin in LOCAL DEV via the Vite dev proxy (`/chat/pages…` → API), so the
+// cookie stays first-party while developing (dev host = `localhost`, API =
+// `workers.dev` → cross-site → Lax cookies never sent). PRODUCTION is untouched:
+// the page and the API are same-site under `workers.dev` (or the same custom
+// domain), so the absolute-URL fetch already carries the cookie. WS + media go
+// to the engine host directly and involve no cookies.
 
 export type PublicPageView = {
   id: string;
@@ -103,8 +109,13 @@ export type ConversationView = {
 };
 
 async function publicFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const base = apiBase();
-  const res = await fetch(base ? `${base}${path}` : path, { ...init, credentials: "include" });
+  // Dev: same-origin through the Vite dev proxy, so the `flenq_visitor` cookie
+  // stays first-party (a SameSite=Lax cookie is never sent on a cross-SITE
+  // fetch — in dev the page host is `localhost`, the API is `workers.dev`).
+  // Prod: keep the absolutely-unchanged behavior — the API origin directly —
+  // both are same-site under `workers.dev`, so the cookie rides along there.
+  const url = import.meta.env.DEV ? path : (apiBase() ? `${apiBase()}${path}` : path);
+  const res = await fetch(url, { ...init, credentials: "include" });
   const text = await res.text().catch(() => "");
   let data: unknown = null;
   try {
@@ -297,6 +308,12 @@ export function useChatSession(sessionId: string | null) {
               }));
             return add.length ? [...prev, ...add] : prev;
           });
+          // Persisted tool cards (spec §4.5): the DO replays the last run's tool
+          // trail here so cards survive a refresh, exactly as the live `tool`
+          // frames drive them while a run is in progress.
+          if (Array.isArray(data.tools)) {
+            setTools(data.tools as ToolCard[]);
+          }
           return;
         }
         if (t === "status") {
@@ -398,7 +415,11 @@ export function useChatSession(sessionId: string | null) {
       if (running && !overrideSid) return;
       setError(null);
       setReasoning("");
-      setTools([]);
+      // Tool cards from the current thread PERSIST across messages (spec §4.5):
+      // the DO holds them in storage and replays them on reconnect, and the next
+      // run's `tool` frames upsert in place by id. The old clear-on-send here was
+      // what made cards vanish after the next message. They only reset when the
+      // conversation itself changes (see the sessionId effect).
       setMessages((prev) => [...prev, { id: `opt-${Date.now()}`, role: "user", text: value, at: new Date().toISOString() }]);
       liveTextRef.current = "";
 

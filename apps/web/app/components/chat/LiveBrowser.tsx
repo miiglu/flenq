@@ -5,6 +5,13 @@ export type LiveView = { url: string; targetId?: string; mode?: string };
  * the agent mints a browser Live View (`{ type: "browser", url, … }` over the
  * session socket), the page slides this in on the left and nudges the chat to
  * a right-hand panel. Everything uses the chat theme vars; no Carbon.
+ *
+ * Layout: the Live View serves Cloudflare's DevTools-style frontend, which
+ * centers the browser page inside itself — left in a full-height raw iframe
+ * it letterboxes (the page floats mid-air with dead space above and below,
+ * which reads as unpolished). So the page renders inside a bordered browser
+ * window with a controlled landscape aspect: the DevTools view fills the frame
+ * and any surplus space is the app's theme background, not a random void.
  */
 export function LiveBrowser({ live, onClose }: { live: LiveView; onClose: () => void }) {
   return (
@@ -14,7 +21,7 @@ export function LiveBrowser({ live, onClose }: { live: LiveView; onClose: () => 
         display: "flex",
         flexDirection: "column",
         minWidth: 0,
-        background: "#fff",
+        background: "var(--chat-bg)",
         borderRight: "1px solid var(--chat-border)",
       }}
     >
@@ -95,13 +102,34 @@ export function LiveBrowser({ live, onClose }: { live: LiveView; onClose: () => 
           ×
         </button>
       </div>
-      <iframe
-        key={live.targetId ?? live.url}
-        src={live.url}
-        title="Live browser view"
-        sandbox="allow-same-origin allow-scripts allow-forms"
-        style={{ flex: 1, minHeight: 0, width: "100%", border: "none", background: "#fff" }}
-      />
+
+      {/* Page stage: centers the browser window; surplus space is the app's
+          neutral chrome background, and the frame keeps a landscape shape so
+          the Live View's own page fills it (no vertical letterboxing). */}
+      <div style={{ flex: 1, minHeight: 0, padding: "0.75rem", display: "flex", justifyContent: "center", overflow: "hidden" }}>
+        <div
+          style={{
+            width: "100%",
+            height: "auto",
+            maxWidth: 1240,
+            maxHeight: "100%",
+            aspectRatio: "16 / 9",
+            borderRadius: 12,
+            overflow: "hidden",
+            border: "1px solid var(--chat-border)",
+            boxShadow: "0 18px 44px -22px rgba(0,0,0,0.45)",
+            background: "#fff",
+          }}
+        >
+          <iframe
+            key={live.targetId ?? live.url}
+            src={live.url}
+            title="Live browser view"
+            sandbox="allow-same-origin allow-scripts allow-forms"
+            style={{ width: "100%", height: "100%", border: "none", display: "block", background: "#fff" }}
+          />
+        </div>
+      </div>
     </div>
   );
 }

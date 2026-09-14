@@ -88,3 +88,56 @@ describe("ChatSession cancel flag (spec §8 Send→Stop)", () => {
     expect(after[1]!.stoppedByUser).toBeUndefined();
   });
 });
+
+describe("ChatSession persisted tool cards (spec §4.5)", () => {
+  function ctxWithMap() {
+    const map = new Map<string, unknown>();
+    const ctx = {
+      storage: {
+        get: async (k: string) => map.get(k),
+        put: async (k: string, v: unknown) => {
+          map.set(k, v);
+        },
+        delete: async (k: string) => {
+          map.delete(k);
+        },
+      },
+      getWebSockets: () => [],
+      setWebSocketAutoResponse: () => {},
+    };
+    return { ctx, map };
+  }
+
+  it("persists tool events separately from the transcript, updating by id", async () => {
+    const { ctx, map } = ctxWithMap();
+    const session = new ChatSession(ctx as never, {} as never);
+    await session.send({ type: "tool", id: "web_search-0-0", name: "web_search", args: { q: "hi" }, status: "running" });
+    await session.send({ type: "tool", id: "web_search-0-0", name: "web_search", args: { q: "hi" }, status: "ok", summary: "2 results" });
+    const tools = map.get("tools") as Array<{ id: string; status: string; summary?: string }>;
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({ id: "web_search-0-0", status: "ok", summary: "2 results" });
+    // Tools never leak into the message transcript.
+    expect((map.get("history") as unknown[] ?? [])).toHaveLength(0);
+  });
+
+  it("errors and multiple tools persist, same as live fails", async () => {
+    const { ctx, map } = ctxWithMap();
+    const session = new ChatSession(ctx as never, {} as never);
+    await session.send({ type: "tool", id: "http_request-1-0", name: "http_request", status: "error", error: "boom" });
+    await session.send({ type: "tool", id: "search-0-0", name: "web_search", status: "ok" });
+    const tools = map.get("tools") as Array<{ id: string; status: string; error?: string }>;
+    expect(tools).toHaveLength(2);
+    expect(tools.find((t) => t.id === "http_request-1-0")).toMatchObject({ status: "error", error: "boom" });
+    expect(tools.find((t) => t.id === "search-0-0")).toMatchObject({ status: "ok" });
+  });
+
+  it("caps persisted tools at 100", async () => {
+    const { ctx, map } = ctxWithMap();
+    const session = new ChatSession(ctx as never, {} as never);
+    for (let i = 0; i < 105; i++) {
+      await session.send({ type: "tool", id: `t-${i}`, name: "x", status: "ok" });
+    }
+    const tools = map.get("tools") as unknown[];
+    expect(tools).toHaveLength(100);
+  });
+});

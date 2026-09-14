@@ -43,6 +43,17 @@ const components: Components = {
       </a>
     );
   },
+  // AI text is never trusted with `<img>`: browsers would auto-fetch whatever
+  // URL the model pasted (screenshots it never persisted → the classic broken
+  // image, plus a remote-tracking vector). Real attachments arrive through the
+  // media channel (media cards); markdown `![...]()` is downgraded to a link.
+  img({ src, alt }) {
+    return (
+      <a href={src} target="_blank" rel="noopener noreferrer" style={{ color: "var(--cds-link-primary)", textDecoration: "underline", wordBreak: "break-all" }}>
+        {alt || src}
+      </a>
+    );
+  },
   code({ children, className }) {
     const isBlock = /language-/.test(className ?? "");
     if (isBlock) {

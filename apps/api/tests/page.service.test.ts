@@ -177,15 +177,95 @@ describe("page.service", () => {
       { id: "c2", pageId: "shophub", visitorId: "v", title: "Track order", createdAt: "t2", updatedAt: "t2" },
       { id: "c1", pageId: "shophub", visitorId: "v", title: null, createdAt: "t1", updatedAt: "t1" },
     ]);
-    const res = await pageService.listConversationsService(fakeDb([agent]), "shophub", "v");
+    const res = await pageService.listConversationsService(fakeDb([agent]), fakeEnv(), "shophub", "v");
     expect(res).toHaveLength(2);
     expect(res[0]).toEqual({ id: "c2", title: "Track order", createdAt: "t2", updatedAt: "t2", sessionId: expect.stringContaining("c2") });
     expect(res[1].title).toBeNull();
   });
 
+  it("listConversations fills an untitled thread via the engine AI headline (spec §4.3)", async () => {
+    pageRepo.getPage.mockResolvedValue(page);
+    pageRepo.listConversations.mockResolvedValue([
+      { id: "c1", pageId: "shophub", visitorId: "v", title: null, createdAt: "t1", updatedAt: "t1" },
+    ]);
+    pageRepo.updateConversationTitle.mockResolvedValue({} as never);
+    const env = {
+      ...fakeEnv(),
+      INTERNAL_TOKEN: "dev-flenq-internal-token",
+      ENGINE: {
+        fetch: vi.fn(async (req: Request) => {
+          if (req.url.includes("/internal/chat-title")) {
+            expect(req.headers.get("x-flenq-internal-token")).toBe("dev-flenq-internal-token");
+            return new Response(JSON.stringify({ title: "track my order" }), { status: 200 });
+          }
+          return new Response(JSON.stringify([
+            { role: "user", text: "Track my order please", ts: 1 },
+            { role: "assistant", text: "On it!", ts: 2 },
+          ]), { status: 200 });
+        }),
+      },
+    } as unknown as Env;
+    const res = await pageService.listConversationsService(fakeDb([agent]), env, "shophub", "v");
+    expect(res[0].title).toBe("track my order");
+    expect(pageRepo.updateConversationTitle).toHaveBeenCalledWith(expect.anything(), "c1", "track my order");
+  });
+
+  it("listConversations falls back to the first-message title when the AI label is unavailable", async () => {
+    pageRepo.getPage.mockResolvedValue(page);
+    pageRepo.listConversations.mockResolvedValue([
+      { id: "c1", pageId: "shophub", visitorId: "v", title: null, createdAt: "t1", updatedAt: "t1" },
+    ]);
+    pageRepo.updateConversationTitle.mockResolvedValue({} as never);
+    const env = {
+      ...fakeEnv(),
+      INTERNAL_TOKEN: "dev-flenq-internal-token",
+      ENGINE: {
+        fetch: vi.fn(async (req: Request) => {
+          if (req.url.includes("/internal/chat-title")) return new Response(JSON.stringify({ title: null }), { status: 200 });
+          return new Response(JSON.stringify([{ role: "user", text: " Track my order please " }]), { status: 200 });
+        }),
+      },
+    } as unknown as Env;
+    const res = await pageService.listConversationsService(fakeDb([agent]), env, "shophub", "v");
+    expect(res[0].title).toBe("Track my order please");
+    expect(pageRepo.updateConversationTitle).toHaveBeenCalledWith(expect.anything(), "c1", "Track my order please");
+  });
+
+  it("listConversations keeps 'New chat' when the engine history is unreachable or empty", async () => {
+    pageRepo.getPage.mockResolvedValue(page);
+    pageRepo.listConversations.mockResolvedValue([
+      { id: "c1", pageId: "shophub", visitorId: "v", title: null, createdAt: "t1", updatedAt: "t1" },
+    ]);
+    const env = {
+      ...fakeEnv(),
+      ENGINE: { fetch: vi.fn().mockRejectedValue(new Error("engine down")) },
+    } as unknown as Env;
+    const res = await pageService.listConversationsService(fakeDb([agent]), env, "shophub", "v");
+    expect(res[0].title).toBeNull();
+    expect(pageRepo.updateConversationTitle).not.toHaveBeenCalled();
+  });
+
   it("listConversations refuses draft/private pages", async () => {
     pageRepo.getPage.mockResolvedValue({ ...page, published: false });
-    await expect(pageService.listConversationsService(fakeDb([agent]), "shophub", "v")).rejects.toMatchObject({ status: 403 });
+    await expect(pageService.listConversationsService(fakeDb([agent]), fakeEnv(), "shophub", "v")).rejects.toMatchObject({ status: 403 });
+  });
+
+  describe("deriveConversationTitle", () => {
+    it("uses the first user message as the deterministic title", () => {
+      expect(pageService.deriveConversationTitle([
+        { role: "assistant", text: "Hi! How can I help?" },
+        { role: "user", text: "  I want to\n know my balance  right now " },
+      ])).toBe("I want to know my balance right now");
+    });
+    it("truncates long titles", () => {
+      const title = pageService.deriveConversationTitle([{ role: "user", text: "x".repeat(80) }]);
+      expect(title).toHaveLength(61);
+      expect(title?.endsWith("…")).toBe(true);
+    });
+    it("returns null without a user message", () => {
+      expect(pageService.deriveConversationTitle([])).toBeNull();
+      expect(pageService.deriveConversationTitle([{ role: "assistant", text: "hi" }, { role: "user", text: "   " }])).toBeNull();
+    });
   });
 
   it("listPages returns only the owner's pages with deploy-relevant fields", async () => {

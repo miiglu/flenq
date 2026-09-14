@@ -1104,9 +1104,11 @@ export const agentExecutor = (
         const answerMatch = replyBody.trimStart().match(ANSWER_RE);
         // Prefer a clean `ANSWER:` block; otherwise strip leaked ReAct protocol
         // (<<...>> markers, TOOL:/ANSWER: lines, trailing tool echoes, a leading
-        // {json} tool block) so internal reasoning/working never reaches the end
-        // user. Keeps even weak models from exposing the transcript.
-        finalText = answerMatch ? answerMatch[1].trim() : sanitizeFinal(replyBody);
+        // {json} tool block, <tool>…</tool> observation dumps, raw /media refs)
+        // so internal reasoning/working never reaches the end user. The sanitizer
+        // runs on BOTH paths — a leading `ANSWER:` does NOT exempt the tail, or a
+        // weak model's post-answer tool narration leaks verbatim.
+        finalText = sanitizeFinal(answerMatch ? answerMatch[1] : replyBody);
         sessionTurns.push({ role: "assistant", content: finalText });
         if (streaming) emit?.({ type: "status", status: truncated ? "truncated" : "complete" });
         break;
@@ -1158,28 +1160,43 @@ function summarizeToolResult(result: unknown): string {
 }
 
 /**
- * Defensive sanitizer for agent text that did not start with a clean `ANSWER:`.
- * If an `ANSWER:` line appears anywhere, keep everything after the last one
- * (a weak model often prefixes the protocol with `<<assistant>>` or tool echo).
- * Otherwise drop ReAct protocol markers (<<role>>, TOOL:, ANSWER:) and filler,
- * keeping only user-facing prose. Empty if nothing survives.
+ * Defensive sanitizer for agent text. Runs on EVERY final answer (clean
+ * `ANSWER:` start or not): models regularly narrate protocol inside the reply -
+ * `TOOL: browser {…}` calls, `<tool>browser result: {…}</tool>` observation
+ * blocks, and raw `/media/…` screenshot refs — which would otherwise surface to
+ * the end user as tool spill instead of prose. If an `ANSWER:` line appears
+ * anywhere, keep everything after the last one (a weak model often prefixes the
+ * protocol with `<<assistant>>` or a tool echo). Otherwise drop ReAct protocol
+ * markers, keeping only user-facing prose. Empty if nothing survives.
  */
 function sanitizeFinal(raw: string): string {
-  // Native <|tool_call|> markers are never user-facing text — drop whole blocks
-  // and any dangling marker (malformed replies a callable parse missed).
-  const cleanInput = raw.replace(NATIVE_CALL_RE, "").replace(/<\|?tool_call\|?>/gi, "");
-  const lines = cleanInput.split("\n");
+  // Protocol blocks are never user-facing prose — strip them before line work:
+  // native <|tool_call|> markers, `<tool>…</tool>` observation blocks and any
+  // dangling tag, plus full-line raw media refs (the engine re-attaches those
+  // screenshots as chat media cards, so text copies are just noise).
+  let s = raw
+    .replace(NATIVE_CALL_RE, "")
+    .replace(/<\|?tool_call\|?>/gi, "")
+    .replace(/<\s*tool\s*>[\s\S]*?<\s*\/\s*tool\s*>/gi, "")
+    .replace(/<\s*\/?\s*tool\s*>/gi, "");
+  let lines = s.split("\n");
   let lastAnswerIdx = -1;
   for (let i = 0; i < lines.length; i++) {
     if (/^\s*ANSWER:/i.test(lines[i])) lastAnswerIdx = i;
   }
   if (lastAnswerIdx >= 0) {
-    const answerBody = lines[lastAnswerIdx].replace(/^\s*ANSWER:\s*/i, "");
-    return [answerBody, ...lines.slice(lastAnswerIdx + 1)].join("\n").trim();
+    const answerHead = lines[lastAnswerIdx].replace(/^\s*ANSWER:\s*/i, "");
+    lines = [answerHead, ...lines.slice(lastAnswerIdx + 1)];
   }
   return lines
     .map((l) => {
-      const stripped = l.replace(/^<{2}[^>]*>{2}\s*/i, "").replace(/^\s*(?:TOOL|ANSWER):.*$/i, "").trim();
+      const stripped = l
+        .replace(/^<{2}[^>]*>{2}\s*/i, "")
+        .replace(/^\s*(?:TOOL|ANSWER|browser\s+result|observation|observe|result)\s*:.*$/i, "")
+        // Stray raw screenshot refs (`/media/media%2F…`) the model pasted into
+        // prose — the card already shows them; text copies are stream noise.
+        .replace(/(?:https?:)?\/media\/media%2F[^\s,)\]"']+/gi, "")
+        .trim();
       // Drop a standalone JSON tool block (a model that wrapped `TOOL: browser
       // {…}` as raw JSON in the reply — see `extractBareJsonCalls`).
       if (stripped.startsWith("{") && stripped.endsWith("}")) return "";

@@ -49,6 +49,51 @@ describe("agentExecutor", () => {
     expect(out.text).toBe("fetched the page");
   });
 
+  it("never leaks tool protocol or raw media refs into the final answer (leading ANSWER: exempts nothing)", async () => {
+    const executeAll: string[] = [];
+    const shot = (i: number) => ({ action: "screenshot", url: `/media/media%2Fscreenshot-${i}.png`, key: `media/screenshot-${i}.png` });
+    const adapter = scriptedAdapter([
+      [
+        "TOOL: browser",
+        '{"url":"https://maps.google.com","action":"screenshot"}',
+        "TOOL: browser",
+        '{"url":"https://techcrunch.com","action":"screenshot"}',
+      ].join("\n"),
+      [
+        "ANSWER: I processed the first two pages.",
+        "TOOL: browser",
+        '{"url":"https://x.com","action":"screenshot"}',
+        "",
+        "<tool>",
+        'browser result: {"action":"screenshot","url":"/media/media%2Fscreenshot-3.png","key":"media/screenshot-3.png"}',
+        "</tool>",
+        "",
+        '<tool>browser result: {"url":"/media/media%2Fscreenshot-4.png"}</tool>',
+        "",
+        "Here are the links: Wikipedia: /media/media%2Fscreenshot-5.png",
+      ].join("\n"),
+    ]);
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: { provider: "workers-ai", model: "m", prompt: "go", tools: ["browser"] },
+      toolRunner: async (type, cfg) => {
+        executeAll.push(`${type}:${JSON.stringify(cfg)}`);
+        return shot(executeAll.length);
+      },
+    }));
+    // Lead TOOL: calls run; a LEADING `ANSWER:` is a committed answer (no more
+    // tools), but its tail protocol + observations + raw /media refs must never
+    // reach the user text.
+    expect(executeAll).toHaveLength(2);
+    expect(out.text).toContain("I processed the first two pages");
+    expect(out.text).toContain("Here are the links");
+    expect(out.text).not.toContain("TOOL:");
+    expect(out.text).not.toContain("<tool>");
+    expect(out.text).not.toContain("browser result:");
+    expect(out.text).not.toContain("/media/");
+    expect(out.text).not.toContain('{"url":');
+  });
+
   it("defaults the image_gen tool from the agent's imageGenModel/imageGenApiKey", async () => {
     const adapter = scriptedAdapter(['TOOL: image_gen\n{"prompt":"a cat"}', "ANSWER: done"]);
     const toolCalls: Array<{ type: string; args: Record<string, unknown> }> = [];

@@ -177,18 +177,93 @@ export async function createConversationService(db: ApiDb, env: Env, pageId: str
   };
 }
 
-/** The visitor's thread list for a live public page, newest activity first. */
-export async function listConversationsService(db: ApiDb, pageId: string, visitorId: string) {
+/**
+ * Spec §4.3 deterministic title: the conversation's FIRST user message, flattened
+ * to one line and capped (sidebars should stay terse). This is the reliable
+ * fallback to the AI-headline variant (Workers AI, ≤ 6 words) — swapping the body
+ * of this function is the only change an AI-title upgrade needs.
+ */
+export function deriveConversationTitle(history: Array<{ role?: string; text?: unknown }>): string | null {
+  const first = history.find((m) => m.role === "user" && typeof m.text === "string" && m.text.trim().length > 0);
+  if (!first) return null;
+  const title = String(first.text).replace(/\s+/g, " ").trim();
+  if (!title) return null;
+  return title.length > 60 ? `${title.slice(0, 60)}…` : title;
+}
+
+/**
+ * The visitor's thread list for a live public page, newest activity first.
+ * Spec §4.3 best-effort title fill: threads still showing "New chat" get their
+ * title derived from the ChatSession DO transcript (`/chat/<id>/history`), then
+ * persisted so the *next* list is a pure DB read. Bounded, parallel, and never
+ * blocks the reply or the list — any failure leaves the row's title null and the
+ * sidebar falls back to "New chat".
+ */
+export async function listConversationsService(db: ApiDb, env: Env, pageId: string, visitorId: string) {
   const page = await repo.getPage(db, pageId);
   if (!page) throw new HttpError(404, "Page not found");
   if (!page.published) throw new HttpError(403, "This chat is not live yet");
   if (page.visibility !== "public") throw new HttpError(403, "This chat is private");
   const rows = await repo.listConversations(db, pageId, visitorId);
+  const titles = await fillConversationTitles(db, env, page, rows);
   return rows.map((r) => ({
     id: r.id,
-    title: r.title,
+    title: titles.get(r.id) ?? r.title,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     sessionId: deployInstanceId(page.agentId, r.id),
   }));
+}
+
+async function fillConversationTitles(
+  db: ApiDb,
+  env: Env,
+  page: { agentId: string },
+  rows: Array<{ id: string; title: string | null }>,
+): Promise<Map<string, string>> {
+  const titles = new Map<string, string>();
+  const untitled = rows.filter((r) => r.title === null).slice(0, 8);
+  if (untitled.length === 0) return titles;
+  const results = await Promise.allSettled(
+    untitled.map(async (r) => {
+      const deployId = deployInstanceId(page.agentId, r.id);
+      const req = new Request(`http://engine/chat/${encodeURIComponent(deployId)}/history`) as unknown as never;
+      const res = (await env.ENGINE.fetch(req as never)) as Response;
+      if (!res.ok) return null;
+      const history = (await res.json().catch(() => null)) as Array<{ role?: string; text?: unknown }> | null;
+      // Spec §4.3: AI headline first, deterministic first-message fallback.
+      const title = (await aiConversationTitle(env, history ?? [])) ?? deriveConversationTitle(history ?? []);
+      if (!title) return null;
+      await repo.updateConversationTitle(db, r.id, title);
+      return title;
+    }),
+  );
+  results.forEach((res, i) => {
+    if (res.status === "fulfilled" && res.value) {
+      const row = untitled[i];
+      if (row) titles.set(row.id, res.value);
+    }
+  });
+  return titles;
+}
+
+/** Best-effort AI headline via the engine's token-gated `POST /internal/chat-title`. */
+async function aiConversationTitle(env: Env, history: Array<{ role?: string; text?: unknown }>): Promise<string | null> {
+  const firstExchange = history.filter((m) => m.role === "user" || m.role === "assistant").slice(0, 6);
+  if (firstExchange.length === 0) return null;
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (env.INTERNAL_TOKEN) headers["x-flenq-internal-token"] = env.INTERNAL_TOKEN;
+  const req = new Request("http://engine/internal/chat-title", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ history: firstExchange }),
+  }) as unknown as never;
+  try {
+    const res = (await env.ENGINE.fetch(req as never)) as Response;
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as { title?: string | null } | null;
+    return data?.title ?? null;
+  } catch {
+    return null;
+  }
 }

@@ -212,7 +212,13 @@ export const browserExecutor = (adapter: BrowserAdapter | undefined): Executor =
       const prompt = field<string | undefined>(config, "prompt", undefined);
       const text = field<string | undefined>(config, "text", undefined);
       const instructions = field<string | undefined>(config, "instructions", undefined);
-      const saveToStorage = field<boolean>(config, "saveToStorage", false);
+      // Screenshots default to STORING so the engine mints a real `/media/{key}`
+      // URL (Browser Run / Stagehand return raw image bytes, never a URL) — that
+      // is what lets a chat UIsurface the shot as an attachment card instead of
+      // the model narrating a dead `![](...)` markdown link. Flows that only want
+      // byte metadata can opt out with `saveToStorage: false`; adapters without a
+      // media binding degrade to the metadata payload either way.
+      const saveToStorage = field<boolean>(config, "saveToStorage", true);
       const fileName = field<string | undefined>(config, "fileName", undefined);
       const maxSeconds = field<number>(config, "maxSeconds", 10);
       const expiresInMs = field<number>(config, "expiresInMs", 0);

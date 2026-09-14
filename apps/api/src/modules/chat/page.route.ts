@@ -119,7 +119,7 @@ chatPagesRoute.post("/pages/:pageId/sessions", async (c) => {
 // thread list for the sidebar. Both require a live public page (attach ≠ live).
 chatPagesRoute.get("/pages/:pageId/conversations", async (c) => {
   const visitorId = ensureVisitor(c);
-  const result = await listConversationsService(createApiDb(c.env.DB), c.req.param("pageId") ?? "", visitorId);
+  const result = await listConversationsService(createApiDb(c.env.DB), c.env, c.req.param("pageId") ?? "", visitorId);
   return c.json(result, 200);
 });
 

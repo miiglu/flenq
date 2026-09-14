@@ -272,6 +272,18 @@ describe("browserExecutor", () => {
     expect(shot).toHaveBeenCalledWith(expect.objectContaining({ saveToStorage: true, url: "https://x" }));
   });
 
+  it("persists screenshots by default so chat UIs get a real url (no dead markdown image)", async () => {
+    const shot = vi.fn().mockResolvedValue({
+      data: new Uint8Array([1, 2, 3]).buffer,
+      contentType: "image/png",
+      url: "/media/media/shot.png",
+    });
+    await browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }), screenshot: shot })(input({
+      config: { url: "https://x", action: "screenshot" },
+    }));
+    expect(shot).toHaveBeenCalledWith(expect.objectContaining({ saveToStorage: true, url: "https://x" }));
+  });
+
   it("fails loudly when screenshot is not implemented", async () => {
     await expect(
       browserExecutor({ navigate: async () => ({ ok: true }), extract: async () => ({ data: {} }) } as never)(input({

@@ -23,6 +23,7 @@ import type { PollConfig } from "./poll/poll-core";
 import { provisionTriggers } from "./triggers";
 import type { Env } from "./env";
 import { ALLOWED_CONTENT_TYPES_SET, maxBytesForContentType, storageAdapter } from "./adapters/storage";
+import { generateChatTitle, titleExcerpt } from "./chat-title";
 
 const log = createLogger({ service: "engine" });
 
@@ -512,6 +513,24 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
       const msg = e instanceof Error ? e.message : String(e);
       return new Response(JSON.stringify({ error: msg }), { status: 500, headers: { "content-type": "application/json" } });
     }
+  }
+
+  // AI chat-thread title (spec §4.3): the API calls this after a thread's first
+  // exchange and the engine labels it with a fast Workers AI model. Token-gated
+  // (same as the other /internal routes) so the inference can't be triggered
+  // publicly. Best-effort — empty/invalid input or a model failure yields
+  // `{ title: null }` and the API falls back to a deterministic title.
+  if (request.method === "POST" && url.pathname === "/internal/chat-title") {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched on chat-title", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const body = (await request.json().catch(() => null)) as { history?: Array<{ role?: string; text?: string }> } | null;
+    const excerpt = titleExcerpt(body?.history ?? []);
+    const title = await generateChatTitle(env, excerpt);
+    return new Response(JSON.stringify({ title }), { status: 200, headers: { "content-type": "application/json" } });
   }
 
   // Internal journal read — the API proxies `GET /journals` here because the

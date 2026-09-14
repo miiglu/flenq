@@ -47,9 +47,27 @@
   opacity: 1 !important;
 }
 
+@keyframes chatShimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+/* Skeleton placeholder — theme-var friendly shimmer (chat surface → lifted). */
+.chat-skeleton {
+  border-radius: 8px;
+  background: linear-gradient(100deg, var(--chat-surface) 40%, color-mix(in srgb, var(--chat-surface) 55%, var(--chat-text)) 50%, var(--chat-surface) 60%);
+  background-size: 220% 100%;
+  animation: chatShimmer 1.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chat-spinner,
-  .chat-caret {
+  .chat-caret,
+  .chat-skeleton {
     animation: none;
   }
 }
