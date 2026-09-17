@@ -552,7 +552,7 @@ export default function Editor() {
       } else if (pendingNavigation === "template") {
         const template = pendingTemplateRef.current;
         if (template) {
-          setRfNodes(template.nodes as never);
+          setRfNodes(toReactFlowNodes(template.nodes as never));
           setRfEdges(template.edges as never);
           setSaveState({ ok: true, msg: `Loaded "${template.name}" template` });
           setTimeout(() => setSaveState(null), 3000);
@@ -1319,7 +1319,7 @@ export default function Editor() {
         setShowDiscardModal(true);
         return;
       }
-      setRfNodes(template.nodes as never);
+      setRfNodes(toReactFlowNodes(template.nodes as never));
       setRfEdges(template.edges as never);
       setSaveState({ ok: true, msg: `Loaded "${template.name}" template` });
       setTimeout(() => setSaveState(null), 3000);
@@ -1803,18 +1803,30 @@ export default function Editor() {
               onChange={(patch) => {
                 if (!selectedId) return;
                 setRfNodes((prev) =>
-                  prev.map((n) =>
-                    n.id === selectedId
-                      ? {
-                        ...n,
-                        data: {
-                          ...n.data,
-                          ...(patch.name !== undefined ? { label: patch.name } : {}),
-                          ...(patch.config ? { config: { ...(n.data?.config as Record<string, unknown>), ...patch.config } } : {}),
-                        },
-                      }
-                      : n,
-                  ),
+                  prev.map((n) => {
+                    if (n.id !== selectedId) return n;
+                    const config = patch.config
+                      ? { ...(n.data?.config as Record<string, unknown>), ...patch.config }
+                      : (n.data?.config as Record<string, unknown>);
+                    const schema =
+                      n.type === "switch" && config && typeof config.cases === "object" && config.cases !== null
+                        ? (config.cases as { default?: string; cases?: Array<{ name?: string }> })
+                        : undefined;
+                    return {
+                      ...n,
+                      data: {
+                        ...n.data,
+                        ...(patch.name !== undefined ? { label: patch.name } : {}),
+                        ...(patch.config ? { config } : {}),
+                        ...(schema
+                          ? {
+                              cases: Array.isArray(schema.cases) ? schema.cases : [],
+                              default: schema.default ?? "default",
+                            }
+                          : {}),
+                      },
+                    };
+                  }),
                 );
               }}
               onDelete={() => {

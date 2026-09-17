@@ -9,6 +9,8 @@ import type { FlowGraph } from "@flenq/shared";
 
 const registry = buildRegistry();
 
+type InterpreterOpts = Omit<ConstructorParameters<typeof Interpreter>[0], "registry">;
+
 function graph(nodes: Array<Record<string, unknown>>, edges: Array<Record<string, unknown>> = []): FlowGraph {
   return {
     nodes: nodes.map((n) => ({
@@ -28,8 +30,8 @@ function graph(nodes: Array<Record<string, unknown>>, edges: Array<Record<string
 }
 
 describe("Interpreter", () => {
-  const run = (g: FlowGraph, opts: ConstructorParameters<typeof Interpreter>[0] = {}) =>
-    new Interpreter({ registry, ...opts }).run({ graph: g });
+  const run = (g: FlowGraph, opts: InterpreterOpts = {}) =>
+    new Interpreter({ ...opts, registry }).run({ graph: g });
 
   it("executes a single node and journals it", async () => {
     const journal = await run(graph([{ id: "a", type: "trigger_http_webhook" }]));
@@ -204,8 +206,8 @@ describe("Interpreter", () => {
 });
 
 describe("Interpreter (switch routing)", () => {
-  const run = (g: FlowGraph, opts: ConstructorParameters<typeof Interpreter>[0] = {}) =>
-    new Interpreter({ registry, ...opts }).run({ graph: g });
+  const run = (g: FlowGraph, opts: InterpreterOpts = {}) =>
+    new Interpreter({ ...opts, registry }).run({ graph: g });
 
   it("routes a switch node to the matching case handle", async () => {
     const g = graph(
@@ -245,6 +247,63 @@ describe("Interpreter (switch routing)", () => {
             ] } },
           ],
           default: "fallback",
+        } },
+        { id: "b", type: "http_request", config: { url: "https://x", method: "GET" } },
+        { id: "c", type: "http_request", config: { url: "https://y", method: "GET" } },
+      ],
+      [
+        { id: "e1", source: "a", target: "s" },
+        { id: "e2", source: "s", sourceHandle: "approved", target: "b" },
+        { id: "e3", source: "s", sourceHandle: "fallback", target: "c" },
+      ],
+    );
+    const journal = await run(g);
+    const ids = journal.map((j) => j.nodeId).sort();
+    expect(ids).toEqual(["a", "c", "s"]);
+  });
+
+  it("routes to a matching case when cases are persisted in the nested editor shape { default, cases[] }", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook" },
+        { id: "s", type: "switch", config: {
+          cases: {
+            default: "silent",
+            cases: [
+              { name: "approved", condition: { combinator: "and", options: {}, conditions: [
+                { leftValue: 50, rightValue: 30, operator: { type: "number", operation: "gt" } },
+              ] } },
+            ],
+          },
+        } },
+        { id: "b", type: "http_request", config: { url: "https://x", method: "GET" } },
+        { id: "c", type: "http_request", config: { url: "https://y", method: "GET" } },
+      ],
+      [
+        { id: "e1", source: "a", target: "s" },
+        { id: "e2", source: "s", sourceHandle: "approved", target: "b" },
+        { id: "e3", source: "s", sourceHandle: "silent", target: "c" },
+      ],
+    );
+    const journal = await run(g);
+    const ids = journal.map((j) => j.nodeId).sort();
+    expect(ids).toEqual(["a", "b", "s"]);
+    expect(ids).not.toContain("c");
+  });
+
+  it("routes to the nested default handle when no case matches in the editor shape", async () => {
+    const g = graph(
+      [
+        { id: "a", type: "trigger_http_webhook" },
+        { id: "s", type: "switch", config: {
+          cases: {
+            default: "fallback",
+            cases: [
+              { name: "approved", condition: { combinator: "and", options: {}, conditions: [
+                { leftValue: 1, rightValue: 99, operator: { type: "number", operation: "gt" } },
+              ] } },
+            ],
+          },
         } },
         { id: "b", type: "http_request", config: { url: "https://x", method: "GET" } },
         { id: "c", type: "http_request", config: { url: "https://y", method: "GET" } },
@@ -488,7 +547,7 @@ describe("Interpreter (parallel fan-out)", () => {
     const base: Step = async <T>(id: string, fn: () => Promise<T>): Promise<T> => fn();
     const called = vi.fn(base);
 
-    const node = guardedStep(called);
+    const node = guardedStep(called as unknown as Step);
     const flat = await node("agent:a", async () => {
       // A nested step issued from inside the node's own callback must NOT
       // reach the durable base — it runs inline inside the outer step.
@@ -501,7 +560,7 @@ describe("Interpreter (parallel fan-out)", () => {
     expect(flat).toEqual({ inner: { ok: true } });
 
     // A FRESH wrapper (a parallel sibling) still emits a real durable step.
-    const sibling = guardedStep(called);
+    const sibling = guardedStep(called as unknown as Step);
     await sibling("agent:b", async () => ({ ok: true }));
     expect(called).toHaveBeenCalledTimes(2);
     expect(called.mock.calls[1]![0]).toBe("agent:b");

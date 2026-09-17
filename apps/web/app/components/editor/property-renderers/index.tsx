@@ -3,7 +3,9 @@ import { TextInput, NumberInput, Toggle, Dropdown, TextArea, InlineNotification,
 import type { Property } from "@flenq/shared";
 import { DatetimeRenderer } from "./DatetimeRenderer";
 import { ConditionBuilder } from "./ConditionBuilder";
+import { BindingPicker } from "./BindingPicker";
 import { CodeRenderer } from "./CodeRenderer";
+import { KeyboardBuilder } from "./KeyboardBuilder";
 import { SwitchBuilder } from "./SwitchBuilder";
 import { CronRenderer } from "./CronRenderer";
 import { ToolsRenderer } from "./ToolsRenderer";
@@ -60,6 +62,35 @@ export function PropertyRenderer({
           </div>
         );
       }
+      const isBindable = (prop as Extract<Property, { type: "string" }>).bindable === true;
+      if (isBindable && bindSources && bindSources.length > 0) {
+        return (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+              <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: 0 }}>{prop.displayName}</p>
+              <BindingPicker
+                sources={bindSources}
+                onInsert={(snippet) => {
+                  const cur = (value as string) ?? "";
+                  const el = document.getElementById(id) as HTMLInputElement | null;
+                  const s = el?.selectionStart ?? cur.length;
+                  const e = el?.selectionEnd ?? cur.length;
+                  onChange(cur.slice(0, s) + snippet + cur.slice(e));
+                }}
+              />
+            </div>
+            <TextInput
+              id={id}
+              labelText=""
+              placeholder={prop.placeholder}
+              value={(value as string) ?? (prop.defaultValue as string) ?? ""}
+              onChange={(e) => onChange((e.target as HTMLInputElement).value)}
+              helperText={prop.description}
+              size="sm"
+            />
+          </div>
+        );
+      }
       return (
         <TextInput
           id={id}
@@ -101,6 +132,15 @@ export function PropertyRenderer({
     case "options":
       return <OptionsField prop={prop} value={value} onChange={onChange} config={config} />;
     case "code":
+      if (prop.name === "keyboard") {
+        return (
+          <KeyboardBuilder
+            prop={prop as Extract<Property, { type: "code" }>}
+            value={value}
+            onChange={onChange}
+          />
+        );
+      }
       return <CodeRenderer prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;
     case "filter":
       return <ConditionBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;
@@ -124,14 +164,14 @@ export function PropertyRenderer({
     case "notice":
       return <InlineNotification kind="info" title={prop.displayName} subtitle={prop.noticeText} hideCloseButton lowContrast />;
     case "switch":
-      return <SwitchBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} />;
+      return <SwitchBuilder prop={prop} value={value} onChange={onChange} nodeId={nodeId} bindSources={bindSources} />;
     case "datetime":
       return <DatetimeRenderer prop={prop} value={value} onChange={onChange} />;
     default:
       return (
         <TextInput
           id={id}
-          labelText={prop.displayName}
+          labelText={(prop as Property).displayName}
           value={String(value ?? "")}
           onChange={(e) => onChange((e.target as HTMLInputElement).value)}
           size="sm"
@@ -146,7 +186,7 @@ function OptionsField({
   onChange,
   config,
 }: {
-  prop: Property;
+  prop: Extract<Property, { type: "options" }>;
   value: unknown;
   onChange: (v: unknown) => void;
   config?: Record<string, unknown>;

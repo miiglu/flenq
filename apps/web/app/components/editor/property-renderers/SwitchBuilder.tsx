@@ -4,8 +4,9 @@ import { Add, Close, ArrowRight } from "@carbon/icons-react";
 import type { Property } from "@flenq/shared";
 import type { SwitchSchema, SwitchCase } from "@flenq/shared";
 import { ConditionBuilder } from "./ConditionBuilder";
+import type { BindSource } from "./bindings";
 
-type SwitchProperty = Extract<Property, { type: "collection" }>;
+type SwitchProperty = Extract<Property, { type: "switch" }>;
 
 function hydrate(value: unknown): SwitchSchema {
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -30,11 +31,13 @@ export function SwitchBuilder({
   value,
   onChange,
   nodeId,
+  bindSources,
 }: {
   prop: SwitchProperty;
   value: unknown;
   onChange: (v: unknown) => void;
   nodeId: string;
+  bindSources?: BindSource[];
 }) {
   const id = `${nodeId}-${prop.name}`;
   const schema = useMemo(() => hydrate(value), [value]);
@@ -95,6 +98,7 @@ export function SwitchBuilder({
                 value={c.condition}
                 onChange={(v) => setCondition(idx, v as SwitchCase["condition"])}
                 nodeId={`${nodeId}-case-${idx}`}
+                bindSources={bindSources}
               />
             </div>
           </Stack>

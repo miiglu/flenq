@@ -17,13 +17,38 @@ export function createEdgeId() {
   return `e_${Math.random().toString(36).slice(2, 9)}`;
 }
 
-export function toReactFlowNodes(nodes: FlowNode[]) {
-  return nodes.map((n) => ({
-    id: n.id,
-    type: n.type,
-    position: n.position,
-    data: { label: n.name ?? n.type, config: n.config, description: n.description },
-  }));
+export function toReactFlowNodes(nodes: Array<FlowNode & { data?: { config?: Record<string, unknown>; label?: string; description?: string } }>) {
+  return nodes.map((n) => {
+    // Canonical FlowNode stores config/name at the top level; template nodes
+    // carry them as data.{label,config}. Tolerate both.
+    const dataCfg = (n.data as { config?: Record<string, unknown>; label?: string; description?: string } | undefined) ?? {};
+    const config = (n.config ?? dataCfg.config ?? {}) as Record<string, unknown>;
+    // Switch cases live in config.cases; the canvas draws the output handles
+    // (one per case + default) from data.cases/data.default — mirror them over
+    // so edges pointing at case handles survive hydration (templates, import,
+    // saved-flow load).
+    const isSwitch = n.type === "switch";
+    const schema =
+      isSwitch && config && typeof config.cases === "object" && config.cases !== null
+        ? (config.cases as { default?: string; cases?: Array<{ name?: string }> })
+        : undefined;
+    return {
+      id: n.id,
+      type: n.type,
+      position: n.position,
+      data: {
+        label: n.name ?? dataCfg.label ?? n.type,
+        config,
+        description: n.description ?? dataCfg.description,
+        ...(schema
+          ? {
+              cases: Array.isArray(schema.cases) ? schema.cases : [],
+              default: schema.default ?? "default",
+            }
+          : {}),
+      },
+    };
+  });
 }
 
 export function toReactFlowEdges(edges: FlowEdge[]) {

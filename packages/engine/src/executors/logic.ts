@@ -1,4 +1,4 @@
-import { evaluateConditions, resolveBinding, type SwitchSchema } from "@flenq/shared";
+import { evaluateConditions, resolveBinding, type SwitchCase } from "@flenq/shared";
 import type { Executor, ExecutorInput } from "../types";
 import { runExecutor, field } from "./util";
 
@@ -37,15 +37,26 @@ const UNIT_MS: Record<string, number> = { seconds: 1_000, minutes: 60_000, hours
  */
 export const switchExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
   return runExecutor(input, async (config) => {
-    const schema = (config ?? { cases: [], default: "default" }) as SwitchSchema;
-    const cases = Array.isArray(schema.cases) ? schema.cases : [];
-    for (const c of cases) {
+    // The editor/templates persist cases either canonically top-level
+    // (cases: [...], default) or nested (cases: { default, cases: [...] }).
+    // Tolerate both so every switch the editor produces evaluates its cases.
+    const raw = (config ?? {}) as { cases?: unknown; default?: unknown };
+    let list: SwitchCase[] = [];
+    let def: unknown = raw.default;
+    if (Array.isArray(raw.cases)) {
+      list = raw.cases as SwitchCase[];
+    } else if (raw.cases && typeof raw.cases === "object") {
+      const o = raw.cases as { cases?: unknown; default?: unknown };
+      list = Array.isArray(o.cases) ? (o.cases as SwitchCase[]) : [];
+      def ??= o.default;
+    }
+    for (const c of list) {
       if (!c.condition || !Array.isArray(c.condition.conditions) || c.condition.conditions.length === 0) continue;
       if (evaluateConditions(c.condition, conditionResolver(input))) {
-        return { match: c.name ?? schema.default, cases: cases.length };
+        return { match: c.name ?? def ?? "default", cases: list.length };
       }
     }
-    return { match: schema.default ?? "default", cases: cases.length };
+    return { match: def ?? "default", cases: list.length };
   });
 };
 

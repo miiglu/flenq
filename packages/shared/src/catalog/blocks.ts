@@ -574,8 +574,9 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
         type: "string",
         name: "editMessageId",
         displayName: "Edit message",
-        placeholder: "the messageId a previous Telegram Out returned",
-        description: "Rewrite an already-sent Telegram message instead of sending a new one — the \"Confirming… → Confirmed ✓\" pattern. Paste the messageId a previous Telegram Out node output (a Telegram message id also works).",
+        bindable: true,
+        placeholder: "Pick a messageId from an earlier block…",
+        description: "Rewrite an already-sent Telegram message instead of sending a new one — the \"…✓\" pattern. Use the 🔗 picker to bind a Telegram Out node's returned messageId, or the tapped message's messageRef.messageId (so the tapped button's message itself is edited or cleared). A raw Telegram message id also works.",
       },
       {
         type: "boolean",

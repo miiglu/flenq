@@ -38,6 +38,10 @@ const BaseProperty = z.object({
   description: z.string().optional(),
   // When the property references a prior node's output instead of a literal.
   isExpression: z.boolean().optional(),
+  // The editor shows a click-to-insert binding picker ({{ step.<id>.<field> }})
+  // on the field. Mark the properties whose typical value is a prior block's
+  // output (e.g. editMessageId); literal-only fields leave it off.
+  bindable: z.boolean().optional(),
   defaultValue: z.unknown().optional(),
   required: z.boolean().optional(),
 });

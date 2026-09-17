@@ -67,6 +67,123 @@ export const TEMPLATES: Template[] = [
     ],
   },
   {
+    id: "telegram-booking-concierge",
+    name: "Telegram Booking Concierge",
+    business: "Telegram",
+    description:
+      "Production-grade button lifecycle on Telegram (Tier 1 test canvas): the agent runs every turn with per-chat memory, proposes a slot, and attaches Confirm / Change time / Cancel buttons. Button taps wake the flow, route on the tapped code, and edit (or delete) the tapped message — stripped of its buttons — using callback messageRef, so confirm/change/cancel resolve a previous turn's message without any hardcoded text.",
+    nodes: [
+      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 160 }, data: { label: "Telegram On", config: {} } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 260, y: 160 }, data: { label: "Current turn", config: { listen: "any" } } },
+      { id: "n_mem1", type: "memory", position: { x: 260, y: 0 }, data: { label: "Booking memory", config: { sessionKey: "session", maxTurns: 20, query: "", remember: "" } } },
+      {
+        id: "n_ag1",
+        type: "agent",
+        position: { x: 520, y: 160 },
+        data: {
+          label: "Booking Agent",
+          config: {
+            provider: "workers-ai",
+            model: "@cf/meta/llama-3.2-3b-instruct",
+            systemPrompt:
+              "You are the booking concierge. You manage one booking per conversation using the chat history as your source of truth. When the user asks to book: propose one specific slot and tell them to pick an action below. Button taps arrive to you as codes — confirm_booking means the user confirmed the offered slot, change_time means they want a different slot, cancel means no booking should be made. On confirm_booking: confirm the booking in one line, naming the slot you previously offered. On change_time: propose a different slot in one line. On cancel: acknowledge that nothing is booked. Otherwise answer the user's text directly. Reply in one short line; never mention the button codes.",
+            prompt: "{{ step.n_wait1.message.text }}",
+            tools: [],
+            maxSteps: 3,
+            memoryKey: "session",
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_kind",
+        type: "switch",
+        position: { x: 780, y: 160 },
+        data: {
+          label: "Tap or text?",
+          config: {
+            cases: {
+              default: "silent",
+              cases: [
+                { name: "message", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_kind_msg", leftValue: "{{ step.n_wait1.type }}", operator: { type: "string", operation: "equals" }, rightValue: "message" }] } },
+                { name: "callback_query", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_kind_cb", leftValue: "{{ step.n_wait1.type }}", operator: { type: "string", operation: "equals" }, rightValue: "callback_query" }] } },
+              ],
+            },
+          },
+        },
+      },
+      {
+        id: "n_msg_out",
+        type: "telegram_output",
+        position: { x: 1040, y: 80 },
+        data: {
+          label: "Reply + options",
+          config: {
+            text: "{{ step.n_ag1.text }}",
+            action: "typing",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "Confirm booking", callback_data: "confirm_booking" }, { text: "Change time", callback_data: "change_time" }, { text: "Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tap",
+        type: "switch",
+        position: { x: 780, y: 340 },
+        data: {
+          label: "Which button?",
+          config: {
+            cases: {
+              default: "default",
+              cases: [
+                { name: "cancel", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_cancel", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "cancel" }] } },
+              ],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tap_out",
+        type: "telegram_output",
+        position: { x: 1040, y: 260 },
+        data: {
+          label: "Edit tapped message",
+          config: {
+            text: "{{ step.n_ag1.text }}",
+            action: "typing",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: { inline: true, rows: [] },
+          },
+        },
+      },
+      {
+        id: "n_cancel_out",
+        type: "telegram_output",
+        position: { x: 1040, y: 400 },
+        data: {
+          label: "Delete tapped message",
+          config: {
+            text: "{{ step.n_ag1.text }}",
+            deleteMessage: true,
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+          },
+        },
+      },
+    ],
+    edges: [
+      { id: "e1", source: "n_tg1", target: "n_wait1" },
+      { id: "e2", source: "n_wait1", target: "n_ag1" },
+      { id: "e3", source: "n_mem1", target: "n_ag1", targetHandle: "memory" },
+      { id: "e4", source: "n_ag1", target: "n_kind" },
+      { id: "e5", source: "n_kind", sourceHandle: "message", target: "n_msg_out" },
+      { id: "e6", source: "n_kind", sourceHandle: "callback_query", target: "n_tap" },
+      { id: "e7", source: "n_tap", sourceHandle: "default", target: "n_tap_out" },
+      { id: "e8", source: "n_tap", sourceHandle: "cancel", target: "n_cancel_out" },
+    ],
+  },
+  {
     id: "content-digest",
     name: "Content Digest",
     business: "Media / Blog",

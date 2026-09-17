@@ -88,7 +88,13 @@ const OUTPUT_TREES: Record<string, BindNode[]> = {
       field("media[0].contentType", "contentType"),
     ]),
   ],
-  chat_output: [field("reply", "reply")],
+  chat_output: [
+    // What the channel adapter returned — bind a Telegram Out node's messageId
+    // into the next Telegram Out node's Edit message (the edit/delete pattern).
+    field("messageId", "messageId"),
+    field("delivered", "delivered"),
+    field("noop", "noop"),
+  ],
   condition: [field("matched", "matched"), field("item", "item")],
   browser: [
     obj("data", "data", [["data.url", "url"], ["data.title", "title"]]),
@@ -106,6 +112,14 @@ const OUTPUT_TREES: Record<string, BindNode[]> = {
   ],
   switch: [field("value", "value"), field("matchedCase", "matchedCase")],
 };
+
+// Telegram aliases reuse the generic chat trees so bindings stay discoverable
+// on the pinned blocking type names. wait_for_inbound is intentionally NOT
+// curated here: its output is the whole inbound event ({ matched, ...event }),
+// which varies by listen kind — it binds like any dynamic-output block (whole
+// output {{ step.<id> }} before a run, full live tree from actual outputs after).
+OUTPUT_TREES.telegram_input = OUTPUT_TREES.chat_input;
+OUTPUT_TREES.telegram_output = OUTPUT_TREES.chat_output;
 
 type EdgeLike = { source: string; target: string };
 type NodeLike = {
