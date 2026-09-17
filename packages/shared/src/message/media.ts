@@ -14,7 +14,7 @@
  */
 import { z } from "zod";
 
-export const MediaKind = z.enum(["image", "audio", "video", "voice", "file"]);
+export const MediaKind = z.enum(["image", "audio", "video", "voice", "file", "animation", "videoNote", "sticker"]);
 export type MediaKind = z.infer<typeof MediaKind>;
 
 export const MediaAttachment = z.object({

@@ -183,4 +183,28 @@ describe("chatOutputExecutor", () => {
     expect(arg.stoppedByUser).toBeUndefined();
     expect(out.stoppedByUser).toBeUndefined();
   });
+
+  it("telegram_output lifecycle config drives edit/delete on the send", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+    // editMessageId as a numeric string ("7") coerces to a number; a correlation
+    // uuid passes through as a string for the adapter to resolve.
+    await chatOutputExecutor(adapter, { channel: "telegram" })(input({
+      nodeType: "telegram_output",
+      config: { text: "Confirmed ✓", editMessageId: "7", connectionId: "conn_01" },
+    }));
+    expect(sent.mock.calls[0]![0].edit).toEqual({ messageId: 7 });
+
+    await chatOutputExecutor(adapter, { channel: "telegram" })(input({
+      nodeType: "telegram_output",
+      config: { text: "New answer", editMessageId: "uuid-of-first-send" },
+    }));
+    expect(sent.mock.calls[1]![0].edit).toEqual({ messageId: "uuid-of-first-send" });
+
+    await chatOutputExecutor(adapter, { channel: "telegram" })(input({
+      nodeType: "telegram_output",
+      config: { text: "gone", deleteMessage: true, editMessageId: "uuid-of-first-send" },
+    }));
+    expect(sent.mock.calls[2]![0]).toMatchObject({ delete: true, edit: { messageId: "uuid-of-first-send" } });
+  });
 });

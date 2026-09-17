@@ -58,4 +58,31 @@ describe("createTelegramRateLimiter / tryTelegramSend", () => {
     // a different chat is unaffected
     expect(tryTelegramSend(limiter, "tg:2", 0)).toEqual({ ok: true });
   });
+
+  it("charges the global gate per API call while the per-chat gate stays per message", () => {
+    // Global budget of 3 (a scaled-down ~30/s), per-chat 1.
+    const limiter = {
+      global: new TokenBucketRateLimiter(3, 3, () => 0),
+      perChat: new TokenBucketRateLimiter(1, 1, () => 0),
+    };
+    // A 3-call envelope (typing + 2 media) fits exactly.
+    expect(tryTelegramSend(limiter, "tg:42", 0, 3)).toEqual({ ok: true });
+    // The next envelope has no global budget left — the global gate blocks even
+    // though the per-chat bucket is a different key and would refill alone.
+    const decision = tryTelegramSend(limiter, "tg:99", 0, 1);
+    expect(decision.ok).toBe(false);
+    expect(decision.ok === false && decision.retryAfterSeconds).toBeGreaterThan(0);
+  });
+
+  it("spends only one per-chat token for a multi-call envelope (one message == one cadence slot)", () => {
+    const limiter = {
+      global: new TokenBucketRateLimiter(30, 30, () => 0),
+      perChat: new TokenBucketRateLimiter(1, 1, () => 0),
+    };
+    expect(tryTelegramSend(limiter, "tg:42", 0, 5)).toEqual({ ok: true });
+    // A second envelope on the same chat is blocked by cadence, not by cost.
+    const decision = tryTelegramSend(limiter, "tg:42", 0, 2);
+    expect(decision.ok).toBe(false);
+    expect(decision.ok === false && decision.retryAfterSeconds).toBe(1);
+  });
 });

@@ -188,3 +188,321 @@ describe("handleTelegramOut (TG_OUT consumer)", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("handleTelegramOut Tier 1 (keyboard / typing / native media / edit / delete)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Records every outbound call; returns ok for all Telegram API methods and
+  // bytes for external media URLs (so native uploads can be exercised).
+  function tier1Api() {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : String(input);
+      calls.push({ url, init });
+      if (url.startsWith("https://example.com/")) {
+        return new Response(new ArrayBuffer(4), { status: 200, headers: { "content-type": "video/mp4" } });
+      }
+      if (url.includes("api.telegram.org")) {
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1, date: 1, chat: { id: 42, type: "private" } } }));
+      }
+      return new Response(JSON.stringify({ ok: false, error_code: 400, description: "unexpected" }), { status: 400 });
+    }));
+    return calls;
+  }
+
+  const env = makeEnv();
+  it("passes an inline keyboard through as reply_markup", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: {
+          text: "Pick one",
+          keyboard: { inline: true, rows: [[{ text: "Yes", callback_data: "yes" }]] },
+        },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    const send = calls.find((c) => c.url.endsWith("/sendMessage"));
+    const parsed = JSON.parse(send?.init?.body as string);
+    expect(parsed.reply_markup).toEqual({ inline_keyboard: [[{ text: "Yes", callback_data: "yes" }]] });
+  });
+
+  it("sends the typing indicator before the message", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { text: "hang on", action: { type: "typing" } },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    const action = calls.find((c) => c.url.endsWith("/sendChatAction"));
+    expect(action).toBeDefined();
+    const parsed = JSON.parse(action?.init?.body as string);
+    expect(parsed).toMatchObject({ chat_id: "42", action: "typing" });
+    expect(calls.findIndex((c) => c.url.endsWith("/sendChatAction"))).toBeLessThan(
+      calls.findIndex((c) => c.url.endsWith("/sendMessage")),
+    );
+  });
+
+  it("routes kind=video to the native sendVideo method", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { media: [{ kind: "video", url: "https://example.com/v.mp4", name: "v.mp4", contentType: "video/mp4" }] },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.url.endsWith("/sendVideo"))).toBe(true);
+    expect(calls.some((c) => c.url.endsWith("/sendDocument"))).toBe(false);
+  });
+
+  it("routes kind=sticker to sendSticker", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { media: [{ kind: "sticker", url: "https://example.com/s.webp", name: "s.webp", contentType: "image/webp" }] },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.url.endsWith("/sendSticker"))).toBe(true);
+  });
+
+  it("edits an existing message's text via editMessageText", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { text: "Confirmed ✓", edit: { messageId: 7 } },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    const edit = calls.find((c) => c.url.endsWith("/editMessageText"));
+    expect(edit).toBeDefined();
+    const parsed = JSON.parse(edit?.init?.body as string);
+    expect(parsed).toMatchObject({ chat_id: "42", message_id: 7, text: "Confirmed ✓" });
+  });
+
+  it("deletes an existing message via deleteMessage", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { delete: true, edit: { messageId: 7 } },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    const del = calls.find((c) => c.url.endsWith("/deleteMessage"));
+    expect(del).toBeDefined();
+    const parsed = JSON.parse(del?.init?.body as string);
+    expect(parsed).toMatchObject({ chat_id: "42", message_id: 7 });
+  });
+
+  it("replaces media on an edit via editMessageMedia", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: {
+          edit: { messageId: 7, replaceMedia: { kind: "video", url: "https://example.com/update.mp4", name: "update.mp4", contentType: "video/mp4" } },
+        },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.url.endsWith("/editMessageMedia"))).toBe(true);
+  });
+
+  it("edits with a fresh keyboard attached (reply markup on the edited message)", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: {
+          text: "Choice locked in",
+          keyboard: { inline: true, rows: [[{ text: "No, cancel", callback_data: "cancel" }]] },
+          edit: { messageId: 7 },
+        },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    const edit = calls.find((c) => c.url.endsWith("/editMessageText"));
+    const parsed = JSON.parse(edit?.init?.body as string);
+    expect(parsed.reply_markup).toEqual({ inline_keyboard: [[{ text: "No, cancel", callback_data: "cancel" }]] });
+  });
+
+  it("strips a consumed message's buttons with an empty inline keyboard on edit", async () => {
+    const calls = tier1Api();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: {
+          text: "✓ Booked — see you Tue 9 AM",
+          keyboard: { inline: true, rows: [] },
+          edit: { messageId: 7 },
+        },
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    const edit = calls.find((c) => c.url.endsWith("/editMessageText"));
+    expect(edit).toBeDefined();
+    const parsed = JSON.parse(edit?.init?.body as string);
+    expect(parsed).toMatchObject({ chat_id: "42", message_id: 7, text: "✓ Booked — see you Tue 9 AM" });
+    expect(parsed.reply_markup).toEqual({ inline_keyboard: [] });
+  });
+});
+
+describe("handleTelegramOut production (receipts + cost-aware gating)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function prodApi() {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : String(input);
+      calls.push({ url, init });
+      if (url.startsWith("https://example.com/")) {
+        return new Response(new ArrayBuffer(4), { status: 200, headers: { "content-type": "image/png" } });
+      }
+      if (url.includes("api.telegram.org")) {
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1, date: 1, chat: { id: 42, type: "private" } } }));
+      }
+      return new Response(JSON.stringify({ ok: false, error_code: 400, description: "unexpected" }), { status: 400 });
+    }));
+    return calls;
+  }
+
+  it("receipts a delivery under the engine's correlationId (outbox/<id>)", async () => {
+    prodApi();
+    const env = makeEnv();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { text: "reply" },
+        correlationId: "uuid-send-1",
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    expect(env.ROOT_STORAGE.put).toHaveBeenCalledOnce();
+    const [key, value, meta] = (env.ROOT_STORAGE.put as ReturnType<typeof vi.fn>).mock.calls[0] as [unknown, unknown, unknown];
+    expect(key).toBe("outbox/uuid-send-1");
+    expect((meta as { httpMetadata: { contentType: string } }).httpMetadata.contentType).toBe("application/json");
+    const receipt = JSON.parse(value as string);
+    expect(receipt).toMatchObject({ correlationId: "uuid-send-1", telegramMessageId: 1, chatId: "42", connectionId: "c1", outcome: "sent" });
+    expect(typeof receipt.expiresAt).toBe("string");
+  });
+
+  it("receipts an edit's target id so the edited message stays editable", async () => {
+    prodApi();
+    const env = makeEnv();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { text: "Confirmed ✓", edit: { messageId: 7 } },
+        correlationId: "uuid-edit-2",
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    const [key, value] = (env.ROOT_STORAGE.put as ReturnType<typeof vi.fn>).mock.calls[0] as [unknown, unknown];
+    expect(key).toBe("outbox/uuid-edit-2");
+    expect(JSON.parse(value as string).telegramMessageId).toBe(7);
+  });
+
+  it("clears the receipt when the receipted message is deleted", async () => {
+    prodApi();
+    const env = makeEnv();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { delete: true, edit: { messageId: 7 } },
+        correlationId: "uuid-del-3",
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    expect(env.ROOT_STORAGE.delete).toHaveBeenCalledExactlyOnceWith("outbox/uuid-del-3");
+    expect(env.ROOT_STORAGE.put).not.toHaveBeenCalled();
+  });
+
+  it("receipts a failed send never happens (no receipt write on error)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request" }), { status: 400 })));
+    const env = makeEnv();
+    const body = sendEnvelope({
+      request: {
+        chat: { connectionId: "c1", sessionId: "tg:42" },
+        message: { text: "boom" },
+        correlationId: "uuid-boom-4",
+      },
+    });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [body]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).toHaveBeenCalled();
+    expect(env.ROOT_STORAGE.put).not.toHaveBeenCalled();
+  });
+
+  it("reserves global tokens for every API call a capsule fans out to", async () => {
+    const calls = prodApi();
+    let now = 0;
+    const sleep = vi.fn(async (ms: number) => {
+      now += ms;
+    });
+    const env = makeEnv();
+    // Global budget of 3 tokens (matches ~30/s at a 10x smaller scale).
+    const tightGlobal = {
+      global: new TokenBucketRateLimiter(3, 3, () => now),
+      perChat: new TokenBucketRateLimiter(1, 1, () => now),
+    };
+    // First envelope: 1 call. Second: typing + 2 media = 3 calls (needs 3 free
+    // global tokens — 2 remain after the first, so it waits 1s, not 6× 429s).
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [
+      sendEnvelope({
+        request: { chat: { connectionId: "c1", sessionId: "tg:42" }, message: { text: "first" } },
+        correlationId: "uuid-a",
+      }),
+      sendEnvelope({
+        request: {
+          chat: { connectionId: "c1", sessionId: "tg:42" },
+          message: {
+            media: [
+              { kind: "image", url: "https://example.com/a.png", name: "a.png" },
+              { kind: "image", url: "https://example.com/b.png", name: "b.png" },
+            ],
+            action: { type: "typing" },
+          },
+        },
+        correlationId: "uuid-b",
+      }),
+    ]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: tightGlobal, sleep });
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+    expect(messages[1]?.retry).not.toHaveBeenCalled();
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(1000); // 1s for 1 missing token
+    const apiCalls = calls.filter((c) => c.url.includes("api.telegram.org"));
+    expect(apiCalls).toHaveLength(4); // 1 text + typing + 2 media
+  });
+});

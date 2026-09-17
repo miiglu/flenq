@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { InboundEvent } from "@flenq/shared";
 import { chatMessageToEvent } from "../src/durable/chat-inbound";
 import { handleFetch, queueMessages } from "../src/handlers";
-import { INBOUND_EVENT_TYPE } from "../src/inbound";
+import { INBOUND_EVENT_TYPE, routeInboundEvent } from "../src/inbound";
 import type { PollConfig } from "../src/poll/poll-core";
 import type { SchedulerTriggerConfig } from "../src/schedule/schedule-core";
 import type { DataWatch } from "../src/adapters/platform-store";
@@ -60,6 +60,34 @@ function makeEnv(overrides: Record<string, unknown> = {}) {
   };
   return { env: env as unknown as Env, sends, resumes };
 }
+
+describe("routeInboundEvent (queue class fan-out)", () => {
+  const eventOf = (type: string) => ({ event_id: `e-${type}`, type, instance_id: "inst-1", message: { text: "x", session_id: "s" } }) as never as InboundEvent;
+
+  it("routes interactive callback_query onto CHAT_QUEUE (like message)", () => {
+    const { env } = makeEnv();
+    routeInboundEvent(env, eventOf("callback_query"));
+    expect(env.CHAT_QUEUE.send).toHaveBeenCalledOnce();
+    expect(env.TRIGGER_QUEUE.send).not.toHaveBeenCalled();
+    expect(env.WEBHOOK_QUEUE.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps message / webhook / trigger classes on their own queues", () => {
+    const { env } = makeEnv();
+    routeInboundEvent(env, eventOf("message"));
+    expect(env.CHAT_QUEUE.send).toHaveBeenCalledOnce();
+
+    const webhookEnv = makeEnv();
+    routeInboundEvent(webhookEnv.env, eventOf("webhook"));
+    expect(webhookEnv.env.WEBHOOK_QUEUE.send).toHaveBeenCalledOnce();
+    expect(webhookEnv.env.CHAT_QUEUE.send).not.toHaveBeenCalled();
+
+    const triggerEnv = makeEnv();
+    routeInboundEvent(triggerEnv.env, eventOf("data_change"));
+    expect(triggerEnv.env.TRIGGER_QUEUE.send).toHaveBeenCalledOnce();
+    expect(triggerEnv.env.CHAT_QUEUE.send).not.toHaveBeenCalled();
+  });
+});
 
 describe("POST /events (engine inbound inlet)", () => {
   it("enqueues a chat message event (plain string → InboundEvent)", async () => {

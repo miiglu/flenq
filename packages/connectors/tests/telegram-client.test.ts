@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { TelegramClient, TelegramHttpError, telegramErrorFrom } from "../src/telegram/client";
+import { TelegramClient, TelegramHttpError, keyboardToReplyMarkup, telegramErrorFrom } from "../src/telegram/client";
 
 type Call = { url: string; init?: RequestInit };
 
@@ -155,6 +155,90 @@ describe("TelegramClient media upload", () => {
     });
     await client.sendMessage(1, "hi");
     expect(receiverThis).toBeUndefined();
+  });
+});
+
+describe("keyboardToReplyMarkup", () => {
+  it("serializes an inline keyboard to inline_keyboard rows", () => {
+    const markup = keyboardToReplyMarkup({
+      inline: true,
+      rows: [[{ text: "Yes", callback_data: "yes" }, { text: "Site", url: "https://example.com" }]],
+    });
+    expect(markup).toEqual({
+      inline_keyboard: [[{ text: "Yes", callback_data: "yes" }, { text: "Site", url: "https://example.com" }]],
+    });
+  });
+
+  it("serializes a reply keyboard with resize/one-time options", () => {
+    const markup = keyboardToReplyMarkup({
+      inline: false,
+      rows: [[{ text: "A" }], [{ text: "B" }]],
+      options: { resize: true, one_time: true },
+    });
+    expect(markup).toEqual({
+      keyboard: [[{ text: "A" }], [{ text: "B" }]],
+      resize_keyboard: true,
+      one_time_keyboard: true,
+    });
+  });
+
+  it("serializes force-reply and remove modes", () => {
+    expect(keyboardToReplyMarkup({ inline: false, rows: [[{ text: "x" }]], mode: "force" })).toEqual({ force_reply: true });
+    expect(keyboardToReplyMarkup({ inline: false, rows: [[{ text: "x" }]], mode: "remove" })).toEqual({ remove_keyboard: true });
+  });
+});
+
+describe("TelegramClient Tier 1 methods", () => {
+  it("sendChatAction posts chat_id + action", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: true }));
+    const ok = await client.sendChatAction(42, "typing");
+    expect(ok).toBe(true);
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toEqual({ chat_id: 42, action: "typing" });
+    expect(calls[0]?.url).toContain("/sendChatAction");
+  });
+
+  it("answerCallbackQuery acks the tap id (empty ok for v1)", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: true }));
+    await client.answerCallbackQuery("cb-9");
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toEqual({ callback_query_id: "cb-9" });
+    expect(calls[0]?.url).toContain("/answerCallbackQuery");
+  });
+
+  it("editMessageText posts chat_id + message_id + new text", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: resultMessage }));
+    await client.editMessageText(42, 7, "Confirmed ✓", { parseMode: "HTML" });
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toMatchObject({ chat_id: 42, message_id: 7, text: "Confirmed ✓", parse_mode: "HTML" });
+    expect(calls[0]?.url).toContain("/editMessageText");
+  });
+
+  it("deleteMessage posts chat_id + message_id", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: true }));
+    await client.deleteMessage(42, 7);
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toEqual({ chat_id: 42, message_id: 7 });
+    expect(calls[0]?.url).toContain("/deleteMessage");
+  });
+
+  it("sendVideo routes to sendVideo (native, not sendDocument)", async () => {
+    const { client, calls } = fakeClient((url) => {
+      if (url.includes("sendVideo")) return jsonResponse({ ok: true, result: resultMessage });
+      return jsonResponse({ ok: false, description: "unexpected call" });
+    });
+    await client.sendVideo(42, { data: "bytes", filename: "v.mp4", contentType: "video/mp4" });
+    expect(calls[0]?.url).toContain("/sendVideo");
+    const fd = calls[0]?.init?.body as FormData;
+    expect(fd.get("video")).toBeInstanceOf(Blob);
+  });
+
+  it("sendSticker / sendVideoNote / sendAnimation route to their native methods", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: resultMessage }));
+    await client.sendSticker(42, "stick-file-id");
+    await client.sendVideoNote(42, "vn-file-id");
+    await client.sendAnimation(42, "anim-file-id");
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["sendSticker", "sendVideoNote", "sendAnimation"]);
   });
 });
 

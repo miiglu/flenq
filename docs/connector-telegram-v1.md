@@ -322,3 +322,105 @@ is NOT the live signal — install happens at deploy.
 - Media egress uploads from R2 body (no direct file_id reuse across bots — for our own
   inbound captions we can pass the original `file_id` as an optimization later).
 - No paid-broadcast, business-connection, or reaction updates.
+
+---
+
+## 11. Full Bot API capability — progressive build (2026-09-16)
+
+> **Strategy.** Flenq is a visual automation-workflow builder: flows trigger on events and
+> run actions. Telegram is one channel (`chat_input`/`chat_output` + pinned
+> `telegram_input`/`telegram_output` aliases). This connector is the **reference channel
+> connector**: we go deep here (full Bot API parity, tiers below), and the *contract*
+> that ships here — envelope, mapper, blocks, engine fields — is what the other in-flow
+> channel connectors (WhatsApp, Gmail, Email, …) inherit. Core-on-every-channel,
+> deep-on-Telegram. Audit vs Bot API 10.3 (2026-09-16): Flenq covers ~6% of the API today
+> (12/190 methods; only `message`/`edited_message` updates). Build tier-by-tier; each tier
+> is self-contained and shippable.
+
+### 11.1 Design rules (the contract never breaks)
+
+1. **Additive-only `POST /send`** — `message: { text, media?, parseMode? }` only ever grows
+   new optional fields (`kind`, `action`, `keyboard`, `edit_target`, `reply_to`, …). Flows
+   that predate a field work unchanged.
+2. **Additive-only inbound mapper / `TG_IN`** — new update kinds (`callback_query`, `poll`,
+   `message_reaction`, …) map to **new InboundEvent kinds** on the shared schema; existing
+   `message`/`edited_message` handling is untouched.
+3. **`allowed_updates` grows per install** — the webhook subscription becomes the **union**
+   of update kinds the flow's blocks require (still capped: no blind `*`). Old installs
+   keep `["message", "edited_message"]` until reinstall.
+4. **A Tier ships whole** — connector schemas + outbound handler + inbound mapper/shared
+   schema + block catalog + engine adapter fields + tests. No half-layers.
+5. **Block surface = config-first, split later** — tier 1–2 features are **config on the
+   existing `Telegram Out` / `chat_output`** node (keyboard, sticker, poll …) to keep the
+   canvas clean. Split into dedicated blocks only when a capability needs rich per-node
+   settings (tier 3: payments, stories, inline mode).
+
+### 11.2 Tier 1 — conversational core (every bot)
+
+Inbound `TG_IN` + `TelegramClient` + `TelegramSendRequest` + `chat_output` config:
+
+| Feature | Bot API | Deliverable |
+|---|---|---|
+| Reply/input keyboards | `ReplyKeyboardMarkup`, `ForceReply`, `ReplyKeyboardRemove` | `message.keyboard` on `/send`; rows of labelled buttons; `parseMode` passthrough wired from the engine |
+| Inline keyboards | `InlineKeyboardMarkup`, `InlineKeyboardButton` (url, callback_data, web_app) | `message.keyboard` (inline vs reply discriminated by shape); button rows rendered in block config |
+| Button taps | `callback_query` update + `answerCallbackQuery` | new `InboundEvent` kind `callback_query` (`{ data, messageRef, userId }`); the flow `Wait`/`Listen` gates on it; auto-`answerCallbackQuery` ack (v1: empty ok) |
+| Native media sends | `sendAudio`, `sendVideo`, `sendAnimation`, `sendVideoNote`, `sendSticker` | `message.media[].kind` already carries `audio`/`video`/`file` — **switch those to native methods** (`sendVideo` for video, etc.) instead of `sendDocument` default; add `animation`, `videoNote`, `sticker` kinds |
+| Typing indicator | `sendChatAction` | `message.action: "typing"` (auto before long engine turns; START_PARTIAL support later) |
+| Edit messages | `editMessageText/Caption/Media/ReplyMarkup`, `deleteMessage` | `message.edit: { messageId, replaceMedia? }` + `message.delete` on `/send`; enables "Confirming… → Confirmed ✓" UX |
+
+### 11.3 Tier 2 — lead/booking depth (builds tier 1)
+
+| Feature | Bot API | Deliverable |
+|---|---|---|
+| Polls | `sendPoll`, `stopPoll`, `poll`/`poll_answer` updates | `message.kind: "poll"` with `{ question, options, is_quiz?, open_period? }`; `poll_answer` as InboundEvent for flows that score or branch on answers |
+| Rich inbound content | `audio`, `video`, `video_note`, `animation`, `sticker` fields | extend `TelegramMessage` + mapper + media store (sticker/webp → image; video/audio → native kinds) |
+| Media groups (albums) | `sendMediaGroup` | `message.media[]` with `media_group` flag → one event, one Telegram album (supersedes §10 per-message limitation) |
+| Contact / Location / Venue | `sendContact`, `sendLocation`, `sendVenue` | `message.kind` variants with structured payloads; inbound `contact`/`location` also mapped |
+| Forward / copy to human | `forwardMessage`, `copyMessage`, `sendMessage(reply_parameters)` | `message.forward_to: { chatId }` + `message.reply_to`; used by **handoff** (see §11.6) and agent tools |
+| Pin / unpin | `pinChatMessage`, `unpinChatMessage` | `message.pin: true` (e.g. booking confirmation) |
+| Channel post (outbound) | `sendMessage(chat_id="@channel" or -100…)` | **notify / post-to-channel** target; extend `telegramChatIdOf` to accept `@username`; inbound `channel_post` stays out of scope (v1) |
+
+### 11.4 Tier 3 — platform surface (opt-in, block-split)
+
+Kept as roadmap, not yet scoped in detail: `sendGift`, `sendInvoice` + `answerPreCheckoutQuery`,
+`sendGame`, inline mode (`answerInlineQuery`), forum topics, business connections, stories,
+rich messages / ephemeral messages (Bot API 10.1–10.3), `message_reaction` optics.
+Each needs its own mini-spec before code (payments → KYC/counterparty notes; inline mode →
+different trigger semantics).
+
+### 11.5 Proactive sends & notify-one-user
+
+Separate from reactive replies, enabled by the same `/send` pipeline:
+
+- **Notify one user / channel** — any flow (cron-triggered, webhook-triggered, or agent
+  tool) sends to `sessionId: "tg:<chatId>"` (or `"tg:@channel"`, tier-2) for a **verified**
+  chat id. No subscriber registry needed. First class: an engine **agent tool
+  `notify_telegram`** `{ connectionId, chatId, text }` + allow `chat_output` targets
+  passed in state.
+- **Broadcast / fan-out to many** — deferred (see §10): needs a subscriber registry + new
+  anti-abuse/rate-limit design; §9.5/§10 keep it out of scope. NOT part of this roadmap's
+  tiers 1–3.
+
+### 11.6 Human handoff (agent tool — engine half exists)
+
+Engine infrastructure already ships: `ChatSession` DO `handoff()` → `handoff_decision`
+mailbox + broadcast `{type:"handoff", status:"decided"}`, pause/resume lifecycle.
+
+- Expose as an **agent tool** `handoff_to_human` `{ reason, priority? }`: the AI decides
+  when to escalate; the tool pauses the session, notifies the owning team, and resumes on
+  handoff-done — all existing DO mechanics.
+- **Delivery of the notification** uses this connector: `forwardMessage`/`copyMessage` to
+  a team chat + `notify_telegram` to the on-call human (tier 2 surfaces, §11.3).
+- A **block** (visual handoff-rules designer: SLA, auto-assign, notification channel) is a
+  later flow-builder concern, not core to this connector.
+
+### 11.7 Deliverable shape per tier
+
+| Tier | Files touched | Tests |
+|---|---|---|
+| 1 | `packages/connectors/src/telegram/{schemas,client}.ts`, `apps/connectors/telegram/src/{outbound,inbound,handlers,schemas}.ts`, engine `adapters/chat.ts`, `blocks.ts` (`telegram_output` config), shared `InboundEvent` schema | connector outbound tests (keyboard/callback/media-method mapping), mapper tests (callback_query), engine adapter test |
+| 2 | same + `media.ts` (new kinds), `mapper.ts` (rich inbound), catalog (`kind` options on `chat_output`) | poll/album/contact mapping, native-media sends, forward/pin, channel-id parse |
+| 3 | per-feature mini-specs then same layers | per-feature |
+
+This file continues to be the source of truth for the Telegram connector; §12+ (build plans
+for tiers) are appended here per tier, in order.

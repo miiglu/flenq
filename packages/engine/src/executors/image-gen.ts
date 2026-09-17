@@ -2,6 +2,17 @@ import type { Executor, ExecutorInput } from "../types";
 import { runExecutor, field, requireField } from "./util";
 import type { MediaAdapter } from "./media";
 import type { AiAdapter, MediaRef } from "./ai";
+import { IMAGE_GEN_MODELS_ALL } from "@flenq/shared";
+
+/** The only model ids that reach the generation provider are the catalog's real
+ *  Workers AI / BYOK ids. Anything else (a stale legacy config value, or a model
+ *  inventing a short name like "stable-diffusion") falls back to the default —
+ *  `AiError: 5007: No such model …` must never surface to users. */
+const VALID_IMAGE_GEN_MODELS = new Set(IMAGE_GEN_MODELS_ALL.map((o) => o.value));
+const DEFAULT_IMAGE_GEN_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+function resolveImageGenModel(model: string): string {
+  return VALID_IMAGE_GEN_MODELS.has(model) ? model : DEFAULT_IMAGE_GEN_MODEL;
+}
 
 /**
  * Image generation boundary (spec §4). `image_gen` calls a gen provider then
@@ -18,7 +29,7 @@ export const imageGenExecutor = (ai: AiAdapter | undefined, media: MediaAdapter 
   return async (input: ExecutorInput): Promise<Record<string, unknown>> => {
     return runExecutor(input, async (config) => {
       const provider = field<string>(config, "provider", "workers-ai");
-      const model = field<string>(config, "model", "@cf/black-forest-labs/flux-1-schnell");
+      const model = resolveImageGenModel(field<string>(config, "model", "@cf/black-forest-labs/flux-1-schnell"));
       const prompt = field<string | undefined>(config, "prompt", undefined);
       const negativePrompt = field<string | undefined>(config, "negativePrompt", undefined);
       const imageUrl = field<string | undefined>(config, "image", undefined);

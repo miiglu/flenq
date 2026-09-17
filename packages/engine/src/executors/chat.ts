@@ -20,6 +20,19 @@ export interface ChatAdapter {
     /** True when the turn was stopped by the user (spec §8) — deliver the
      *  partial as an explicitly incomplete reply, never a complete answer. */
     stoppedByUser?: boolean;
+    /** Tier 1 (telegram): inline/reply keyboard markup config (channel-ignored). */
+    keyboard?: unknown;
+    /** Tier 1 (telegram): show the typing indicator before the message. */
+    action?: { type: "typing" };
+    /** Tier 1 (telegram): edit an already-sent message (id ± media swap). */
+    edit?: {
+      /** Telegram message id, OR the engine's correlation id a prior send
+       *  returned (the adapter resolves it to the provider id). */
+      messageId: number | string;
+      replaceMedia?: MediaAttachment;
+    };
+    /** Tier 1 (telegram): delete an already-sent message. */
+    delete?: boolean;
   }): Promise<{ messageId: string; delivered?: boolean; noop?: string }>;
   /**
    * Push a progressive/live event (status, stream delta, etc.) to the session's
@@ -103,7 +116,27 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined, opts?: { ch
       // wraps the whole executor, including this call). No nested `step(...)`
       // here: Cloudflare Workflows drops nested durable steps on resume-replay,
       // which silently killed telegram delivery on parked→resumed turns.
-      const out = await adapter.send({ channel, sessionId, text, media, ...(connectionId ? { connectionId } : {}), ...(stoppedByUser ? { stoppedByUser: true } : {}) });
+      const keyboard = field<Record<string, unknown> | undefined>(config, "keyboard", undefined);
+      const action = field<string | undefined>(config, "action", undefined);
+      // Lifecycle: target a previously-sent message by its engine correlation id
+      // (what the Telegram Out node returned as `messageId`) or a raw Telegram
+      // message id. Numeric strings coerce to numbers so both work from config.
+      const editMessageIdRaw = field<string | number | undefined>(config, "editMessageId", undefined);
+      const editMessageId =
+        typeof editMessageIdRaw === "string" && /^\d+$/.test(editMessageIdRaw) ? Number(editMessageIdRaw) : editMessageIdRaw;
+      const deleteMessage = field<boolean | undefined>(config, "deleteMessage", undefined);
+      const out = await adapter.send({
+        channel,
+        sessionId,
+        text,
+        media,
+        ...(connectionId ? { connectionId } : {}),
+        ...(stoppedByUser ? { stoppedByUser: true } : {}),
+        ...(keyboard ? { keyboard } : {}),
+        ...(action === "typing" ? { action: { type: "typing" } } : {}),
+        ...(editMessageId !== undefined && editMessageId !== "" ? { edit: { messageId: editMessageId } } : {}),
+        ...(deleteMessage ? { delete: true } : {}),
+      });
       return { channel, ...out, media: media ?? [], ...(stoppedByUser ? { stoppedByUser: true } : {}) };
     });
   };

@@ -18,6 +18,7 @@ export function makeEnv(overrides: Partial<Env> = {}): Env {
     ROOT_STORAGE: {
       put: vi.fn().mockResolvedValue(undefined),
       get: vi.fn().mockResolvedValue(null),
+      delete: vi.fn().mockResolvedValue(undefined),
     },
     API: {
       fetch: vi.fn().mockResolvedValue(new Response(JSON.stringify({ connectionId: "c1" }), { status: 200 })),

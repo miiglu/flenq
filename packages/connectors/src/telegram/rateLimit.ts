@@ -57,9 +57,18 @@ export function createTelegramRateLimiter(nowMs: () => number = Date.now): Teleg
   };
 }
 
-/** A single send attempt must pass BOTH gates (global first — cheaper to wait). */
-export function tryTelegramSend(limiter: TelegramRateLimiter, chatId: string, now?: number): RateLimitDecision {
-  const g = limiter.global.tryConsume("__global__", 1, now);
+/**
+ * A single send attempt must pass BOTH gates (global first — cheaper to wait).
+ *
+ * `cost` is the number of Bot API calls the envelope will make (a media capsule
+ * fans out to one call per item, +1 for the typing indicator). The global
+ * bucket (30/s) meters raw API-call volume, so multi-call envelopes reserve
+ * `cost` tokens there. The per-chat bucket stays at 1 — it meters message
+ * cadence (~1 msg/s per chat, spec §2.5), where one envelope == one message
+ * regardless of how many provider calls it fans out to.
+ */
+export function tryTelegramSend(limiter: TelegramRateLimiter, chatId: string, now?: number, cost = 1): RateLimitDecision {
+  const g = limiter.global.tryConsume("__global__", cost, now);
   if (!g.ok) return g;
   return limiter.perChat.tryConsume(`tg:${chatId}`, 1, now);
 }

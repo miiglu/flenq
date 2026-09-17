@@ -8,12 +8,13 @@ import { kindFor, type InboundEvent, type MediaAttachment, type MediaKind } from
 import {
   TelegramMessage,
   TelegramUpdate,
+  type TelegramCallbackQuery,
   type TelegramChat,
 } from "./schemas";
 
 export const TELEGRAM_CHANNEL = "telegram" as const;
 
-export type TelegramUpdateKind = "message" | "edited_message" | "other";
+export type TelegramUpdateKind = "message" | "edited_message" | "callback_query" | "other";
 
 export interface PendingTelegramMedia {
   kind: MediaKind;
@@ -34,13 +35,18 @@ export interface TelegramMessageContext {
 }
 
 export function telegramUpdateKind(update: TelegramUpdate): TelegramUpdateKind {
+  if (update.callback_query) return "callback_query";
   if (update.message) return "message";
   if (update.edited_message) return "edited_message";
   return "other";
 }
 
 export function telegramMessageOf(update: TelegramUpdate): TelegramMessage | undefined {
-  return update.message ?? update.edited_message;
+  return (update.message ?? update.edited_message) as TelegramMessage | undefined;
+}
+
+export function telegramCallbackOf(update: TelegramUpdate): TelegramCallbackQuery | undefined {
+  return update.callback_query;
 }
 
 export function isBotSender(message?: TelegramMessage): boolean {
@@ -103,14 +109,24 @@ export function telegramPendingMediaOf(message: TelegramMessage): PendingTelegra
   return out;
 }
 
-/** Relevancy gate for the webhook handler / consumer (skip bots & empty). */
+/**
+ * Relevancy gate for the webhook handler / consumer (skip bots & empty). Callback
+ * queries pass when they carry `data` and a source chat (a tapped inline button
+ * has no text/media, so the usual message checks don't apply).
+ */
 export function telegramInboundRelevance(
   update: TelegramUpdate,
 ):
-  | { relevant: true; kind: Exclude<TelegramUpdateKind, "other">; message: TelegramMessage }
+  | { relevant: true; kind: Exclude<TelegramUpdateKind, "other">; message?: TelegramMessage; callback?: TelegramCallbackQuery }
   | { relevant: false; reason: string } {
   const kind = telegramUpdateKind(update);
   if (kind === "other") return { relevant: false, reason: "no message payload" };
+  if (kind === "callback_query") {
+    const callback = update.callback_query;
+    if (!callback) return { relevant: false, reason: "callback_query missing payload" };
+    if (!callback.message?.chat) return { relevant: false, reason: "callback_query has no source chat (message removed)" };
+    return { relevant: true, kind, callback };
+  }
   const message = telegramMessageOf(update) as TelegramMessage;
   if (isBotSender(message)) return { relevant: false, reason: "bot-sent message" };
   if (!telegramTextOf(message) && telegramPendingMediaOf(message).length === 0) {
@@ -125,6 +141,43 @@ export function telegramInboundRelevance(
  * key (a week-long silence makes ids reset randomly — that's inherent to the
  * provider and handled by the engine's KV dedupe).
  */
+/**
+ * Normalized `callback_query` inbound (Tier 1, `connector-telegram-v1.md` §11.2).
+ * The connector auto-acks via `answerCallbackQuery`; the flow gates on this
+ * event (`Wait`/`Listen` with kind `callback_query`). `message` carries the
+ * tapped button's `data` as text so existing text-processing blocks still work;
+ * the structured values live in `payload`.
+ */
+export function telegramCallbackToInbound(update: TelegramUpdate, context: TelegramMessageContext): InboundEvent {
+  const callback = telegramCallbackOf(update);
+  if (!callback?.message?.chat) throw new Error("telegramCallbackToInbound: update has no callback_query source chat");
+  const now = context.timestamp ?? new Date().toISOString();
+  const chat = callback.message.chat;
+  const inbound: InboundEvent = {
+    event_id: `tg:cb:${update.update_id}`,
+    instance_id: context.instanceId,
+    type: "callback_query",
+    channel: TELEGRAM_CHANNEL,
+    connectionId: context.connectionId,
+    timestamp: now,
+    message: {
+      session_id: telegramSessionId(chat),
+      sender: "User",
+      sender_name: telegramSenderName(callback.message),
+      text: callback.data ?? "",
+      channel: TELEGRAM_CHANNEL,
+      timestamp: now,
+    },
+    payload: {
+      callbackQueryId: callback.id,
+      data: callback.data,
+      messageRef: { chatId: chat.id, messageId: callback.message.message_id },
+      userId: callback.from.id,
+    },
+  };
+  return inbound;
+}
+
 export function telegramUpdateToInbound(update: TelegramUpdate, context: TelegramMessageContext): InboundEvent {
   const message = telegramMessageOf(update);
   if (!message) throw new Error("telegramUpdateToInbound: update has no message payload");

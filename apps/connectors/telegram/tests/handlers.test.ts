@@ -87,6 +87,47 @@ describe("handleFetch routes", () => {
     expect(((q as Record<string, unknown>).request as Record<string, unknown>).message).toMatchObject({ text: "ping" });
   });
 
+  it("GET /messages/:correlationId resolves a stored receipt (token-gated)", async () => {
+    const receipt = {
+      correlationId: "uuid-1",
+      telegramMessageId: 7,
+      chatId: "42",
+      connectionId: "c1",
+      outcome: "sent",
+      sentAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const env = makeEnv({
+      ROOT_STORAGE: {
+        put: vi.fn(),
+        get: vi.fn(async () => ({ text: async () => JSON.stringify(receipt) })),
+        delete: vi.fn(),
+      },
+    });
+    let res = await handleFetch(new Request(`${ORIGIN_DEV}/messages/uuid-1`, { method: "GET" }), env);
+    expect(res.status).toBe(403);
+
+    res = await handleFetch(new Request(`${ORIGIN_DEV}/messages/uuid-1`, {
+      method: "GET",
+      headers: { "x-flenq-internal-token": "dev-flenq-internal-token" },
+    }), env);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; receipt: { telegramMessageId: number } };
+    expect(body.ok).toBe(true);
+    expect(body.receipt.telegramMessageId).toBe(7);
+    expect(env.ROOT_STORAGE.get).toHaveBeenCalledExactlyOnceWith("outbox/uuid-1");
+  });
+
+  it("GET /messages/:correlationId 404s when no receipt exists", async () => {
+    const env = makeEnv(); // ROOT_STORAGE.get returns null by default
+    const res = await handleFetch(new Request(`${ORIGIN_DEV}/messages/never-sent`, {
+      method: "GET",
+      headers: { "x-flenq-internal-token": "dev-flenq-internal-token" },
+    }), env);
+    expect(res.status).toBe(404);
+    expect((await res.json())).toMatchObject({ ok: false });
+  });
+
   it("/test enqueues a probe message through the egress path", async () => {
     const env = makeEnv();
     const res = await handleFetch(new Request(`${ORIGIN_DEV}/test`, {

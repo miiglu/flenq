@@ -19,6 +19,7 @@ import { InstallWebhookRequest, TestRequest, WebhookEnqueue, WebhookStatusReques
 import { resolveConnection } from "./connection";
 import { handleTelegramIn } from "./inbound";
 import { handleTelegramOut } from "./outbound";
+import { resolveSendReceipt } from "./receipts";
 
 const log = createLogger({ service: "connector-telegram" });
 
@@ -86,6 +87,19 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
     return json({ ok: true }, 200);
   }
 
+  // Engine-facing correlation resolver: maps the engine's `correlationId` (the
+  // id it sent on /send) back to the Telegram `message_id` of the delivered
+  // message, so the engine can edit/delete its own sends without a user tap.
+  // Token-gated; 404 when no (non-expired) receipt exists.
+  const messageMatch = url.pathname.match(/^\/messages\/([^/]+)$/);
+  if (request.method === "GET" && messageMatch) {
+    if (!authorizeInternal(request, env)) return json({ error: "Forbidden" }, 403);
+    const correlationId = decodeURIComponent(messageMatch[1]);
+    const receipt = await resolveSendReceipt(env, correlationId);
+    if (!receipt) return json({ ok: false, error: "message receipt not found" }, 404);
+    return json({ ok: true, receipt });
+  }
+
   // Internal egress inlet — the engine's chatAdapter calls this over its
   // TELEGRAM_CONNECTOR service binding. Token-gated (service bindings are
   // account-scoped, but the route is public reachable if a custom route is
@@ -140,7 +154,9 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       await client.setWebhook(url, {
         secretToken,
         dropPendingUpdates: parsed.data.dropPendingUpdates,
-        allowedUpdates: ["message", "edited_message"],
+        // Grows per tier (union, never `*`) — §11.1: tier increments append
+        // the update types their features consume.
+        allowedUpdates: ["message", "edited_message", "callback_query"],
       });
       const info = await client.getWebhookInfo();
       log.info("webhook.installed", undefined, { connectionId: parsed.data.connectionId, url });

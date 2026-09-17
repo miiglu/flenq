@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { agentExecutor, describeTools, blockToolSchema } from "../src/executors/agent";
+import { IMAGE_GEN_MODELS_ALL } from "@flenq/shared";
 import { memoryExecutor } from "../src/executors/memoryNode";
 import { InMemoryStore, type MemoryTurn } from "../src/memory";
 import type { AiAdapter } from "../src/executors/ai";
@@ -830,6 +831,19 @@ describe("describeTools", () => {
     const text = describeTools({ noop: { kind: "callable", subFlow: "z" } });
     expect(text).toContain("- noop");
     expect(text).not.toContain("parameters:");
+  });
+
+  it("enumerates ONLY the catalog's valid image-gen models into the image_gen tool schema (no stale 'stable-diffusion' picks)", () => {
+    const schema = blockToolSchema("image_gen");
+    const model = schema.find((p) => p.name === "model");
+    const valid = new Set(IMAGE_GEN_MODELS_ALL.map((o) => o.value));
+    const list = (model?.description ?? "").split("one of:")[1] ?? "";
+    const offered = list.split(",").map((s) => s.trim()).filter(Boolean);
+    expect(offered.length).toBeGreaterThan(0);
+    for (const v of offered) expect(valid.has(v)).toBe(true);
+    // The current flagship and the default must be on the list.
+    expect(offered).toContain("@cf/black-forest-labs/flux-2-dev");
+    expect(offered).toContain("@cf/black-forest-labs/flux-1-schnell");
   });
 
   it("instructs the model when no tools are available", () => {

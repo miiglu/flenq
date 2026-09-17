@@ -20,6 +20,25 @@ import type { ChatSessionBinding, ChatSessionStub } from "../env";
  * (the reply is still produced by the agent; it just isn't delivered live). This keeps the
  * engine runnable in environments that don't provision the DO.
  */
+
+/**
+ * Resolves an edit/delete target to a raw Telegram message id. Numeric ids pass
+ * through; engine correlation ids (returned by a prior Telegram Out) hit the
+ * connector's token-gated `GET /messages/:correlationId` outbox resolver.
+ */
+async function resolveTelegramMessageId(
+  binding: Fetcher,
+  headers: Record<string, string>,
+  messageId: number | string,
+): Promise<number | undefined> {
+  if (typeof messageId === "number") return messageId;
+  const res = await binding.fetch(`https://connector-telegram/messages/${encodeURIComponent(messageId)}`, { headers });
+  if (!res.ok) return undefined;
+  const payload = (await res.json().catch(() => null)) as { receipt?: { telegramMessageId?: number } } | null;
+  const id = payload?.receipt?.telegramMessageId;
+  return typeof id === "number" ? id : undefined;
+}
+
 export function chatAdapter(env: {
   CHAT_SESSION?: ChatSessionBinding;
   TELEGRAM_CONNECTOR?: Fetcher;
@@ -37,6 +56,11 @@ export function chatAdapter(env: {
     sessionId: string;
     text: string;
     media?: MediaAttachment[];
+    /** Tier 1 passthrough — keyboard/typing/edit/delete ride the same body (§11.2). */
+    keyboard?: unknown;
+    action?: { type: "typing" };
+    edit?: { messageId: number | string; replaceMedia?: MediaAttachment };
+    delete?: boolean;
   }): Promise<{ messageId: string; delivered: boolean; noop?: string }> => {
     const binding = env.TELEGRAM_CONNECTOR;
     if (!binding) {
@@ -45,11 +69,34 @@ export function chatAdapter(env: {
     }
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (env.INTERNAL_TOKEN) headers["x-flenq-internal-token"] = env.INTERNAL_TOKEN;
+    // Edit/delete target: a raw Telegram message id passes straight through; an
+    // engine correlation id (what a prior Telegram Out returned as `messageId`)
+    // resolves over the connector's outbox receipt before the body is built. A
+    // missing receipt is a no-op, never an error — the target is simply gone.
+    const requestedEdit = params.edit;
+    const edit = requestedEdit
+      ? await (async () => {
+          const target = await resolveTelegramMessageId(binding, headers, requestedEdit.messageId);
+          if (target === undefined) return undefined;
+          return { messageId: target, ...(requestedEdit.replaceMedia ? { replaceMedia: requestedEdit.replaceMedia } : {}) };
+        })()
+      : undefined;
+    if (requestedEdit && !edit) {
+      console.warn(`[chat] telegram edit no-op: no receipt for correlationId=${requestedEdit.messageId}`);
+      return { messageId: params.id, delivered: false, noop: "telegram message not found (no receipt)" };
+    }
     const body = {
+      // Receipts: the connector stores the delivered Telegram message_id under
+      // this correlation id, so a later edit/delete can reference it (§11.2).
+      correlationId: params.id,
       chat: { connectionId: params.connectionId, sessionId: params.sessionId },
       message: {
         text: params.text,
         ...(params.media && params.media.length ? { media: params.media } : {}),
+        ...(params.keyboard ? { keyboard: params.keyboard } : {}),
+        ...(params.action ? { action: params.action } : {}),
+        ...(edit ? { edit } : {}),
+        ...(params.delete ? { delete: true } : {}),
       },
     };
     const res = await binding.fetch("https://connector-telegram/send", {
@@ -67,7 +114,7 @@ export function chatAdapter(env: {
   };
 
   return {
-    async send({ channel, sessionId, text, media, messageId, connectionId, stoppedByUser }) {
+    async send({ channel, sessionId, text, media, messageId, connectionId, stoppedByUser, keyboard, action, edit, delete: shouldDelete }) {
       const id = messageId ?? crypto.randomUUID();
 
       if (channel === "telegram") {
@@ -79,7 +126,17 @@ export function chatAdapter(env: {
           console.warn(`[chat] no-op: sessionId missing channel=telegram (no inbound chat session)`);
           return { messageId: id, delivered: false, noop: "telegram sessionId missing" };
         }
-        return telegramSend({ id, connectionId, sessionId, text, media });
+        return telegramSend({
+          id,
+          connectionId,
+          sessionId,
+          text,
+          media,
+          ...(keyboard ? { keyboard } : {}),
+          ...(action ? { action } : {}),
+          ...(edit ? { edit } : {}),
+          ...(shouldDelete ? { delete: true } : {}),
+        });
       }
 
       if (channel === "web-chat" || channel === "web_chat") {

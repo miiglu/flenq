@@ -98,6 +98,85 @@ describe("handleTelegramIn (TG_IN consumer)", () => {
   });
 });
 
+describe("handleTelegramIn callback_query (Tier 1)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const withToken = { resolve: vi.fn(async (id: string) => ({ connectionId: id, instanceId: "inst-1", botToken: "123:ABC" })) };
+
+  function callbackUpdate(overrides: Record<string, unknown> = {}) {
+    return {
+      update_id: 900,
+      callback_query: {
+        id: "cb-1",
+        from: { id: 11, is_bot: false, first_name: "Alex" },
+        data: "yes",
+        chat_instance: "ci-1",
+        message: {
+          message_id: 11,
+          date: 1_600_000_000,
+          chat: { id: 42, type: "private", first_name: "Alex" },
+          from: { id: 1, is_bot: true, first_name: "Bot" },
+          text: "Pick an option",
+        },
+        ...overrides,
+      },
+    };
+  }
+
+  it("publishes a callback_query InboundEvent and routes to the per-chat instance", async () => {
+    const { env, sent } = publishSpy();
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (url.includes("answerCallbackQuery")) {
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      }
+      return new Response(JSON.stringify({ ok: false, error_code: 400, description: "unexpected" }), { status: 400 });
+    }));
+    const r = {
+      resolve: vi.fn(async (_id: string, sessionId?: string) => ({ connectionId: "c1", instanceId: `inst-${sessionId}` })),
+    };
+    const { batch } = makeBatch("flenq-connector-telegram-in", [enqueue(callbackUpdate())]);
+    await handleTelegramIn(batch, env, { resolver: r });
+    expect(sent).toHaveLength(1);
+    const ev = sent[0] as Record<string, unknown>;
+    expect(ev.event_id).toBe("tg:cb:900");
+    expect(ev.instance_id).toBe("inst-tg:42");
+    expect(ev.type).toBe("callback_query");
+    expect((ev.message as Record<string, unknown>).session_id).toBe("tg:42");
+    expect((ev.message as Record<string, unknown>).text).toBe("yes");
+    expect(ev.payload).toMatchObject({ data: "yes" });
+  });
+
+  it("auto-answers the callback with answerCallbackQuery (empty ok)", async () => {
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const env = makeEnv();
+    env.CHAT_QUEUE.send = vi.fn(async () => {}) as unknown as Send;
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : String(input);
+      fetchCalls.push({ url, init });
+      if (url.includes("api.telegram.org")) {
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      }
+      return new Response("{}", { status: 404 });
+    }));
+    const { batch } = makeBatch("flenq-connector-telegram-in", [enqueue(callbackUpdate())]);
+    await handleTelegramIn(batch, env, { resolver: withToken });
+    const ack = fetchCalls.find((c) => c.url.endsWith("/answerCallbackQuery"));
+    expect(ack).toBeDefined();
+    const parsed = JSON.parse(ack?.init?.body as string);
+    expect(parsed).toEqual({ callback_query_id: "cb-1" });
+  });
+
+  it("drops a callback with no source chat", async () => {
+    const { env, sent } = publishSpy();
+    const { batch } = makeBatch("flenq-connector-telegram-in", [
+      enqueue(callbackUpdate({ message: undefined })),
+    ]);
+    await handleTelegramIn(batch, env, { resolver: withToken });
+    expect(sent).toHaveLength(0);
+  });
+});
+
 describe("handleTelegramIn with media", () => {
   const withToken = { resolve: vi.fn(async (id: string) => ({ connectionId: id, instanceId: "inst-1", botToken: "123:ABC" })) };
 

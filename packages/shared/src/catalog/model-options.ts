@@ -70,8 +70,9 @@ export const IMAGE_MODELS: Record<string, ResolvedOptions> = {
 export const IMAGE_GEN_MODELS: Record<string, ResolvedOptions> = {
   [AiProvider.WorkersAi]: [
     { name: "FLUX.1 Schnell — fast (2K)", value: "@cf/black-forest-labs/flux-1-schnell" },
-    { name: "FLUX.2 Klein 4B — fast details", value: "@cf/black-forest-labs/flux-2-klein-4b" },
-    { name: "FLUX.2 Klein 9B — max quality", value: "@cf/black-forest-labs/flux-2-klein-9b" },
+    { name: "FLUX.2 dev — max quality, edit + multi-ref", value: "@cf/black-forest-labs/flux-2-dev" },
+    { name: "FLUX.2 Klein 9B — fast details", value: "@cf/black-forest-labs/flux-2-klein-9b" },
+    { name: "FLUX.2 Klein 4B — quick", value: "@cf/black-forest-labs/flux-2-klein-4b" },
     { name: "SDXL Lightning — quick stylized", value: "@cf/bytedance/stable-diffusion-xl-lightning" },
   ],
   [AiProvider.OpenAi]: [
@@ -157,7 +158,9 @@ export const LISTEN_EVENT_KINDS: ResolvedOptions = [
             ? "Schedule (cron)"
             : t === "approval"
               ? "Approval"
-              : "Data change",
+              : t === "callback_query"
+                ? "Button tap (callback)"
+                : "Data change",
     value: t,
   })),
 ];

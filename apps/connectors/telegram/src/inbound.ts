@@ -10,7 +10,16 @@
  * `CHAT_QUEUE.send` failures propagate → the batch retries (max_batch_size=1).
  */
 import { createLogger, type MediaAttachment } from "@flenq/shared";
-import { TelegramClient, telegramInboundRelevance, telegramPendingMediaOf, telegramSessionId, telegramUpdateToInbound } from "@flenq/connectors";
+import {
+  TelegramClient,
+  telegramCallbackToInbound,
+  telegramInboundRelevance,
+  telegramPendingMediaOf,
+  telegramSessionId,
+  telegramUpdateToInbound,
+  type TelegramCallbackQuery,
+  type TelegramMessage,
+} from "@flenq/connectors";
 import type { Env } from "./env";
 import { WebhookEnqueue } from "./schemas";
 import { apiConnectionResolver, type ConnectionResolver } from "./connection";
@@ -37,32 +46,48 @@ export async function handleTelegramIn(batch: MessageBatch<unknown>, env: Env, d
       log.debug("tg.in.skipped", undefined, { connectionId, reason: rel.reason, updateId: update.update_id });
       continue;
     }
+    const isCallback = rel.kind === "callback_query";
+    const source: TelegramMessage = isCallback
+      ? (rel.callback as TelegramCallbackQuery).message!
+      : (rel.message as TelegramMessage);
 
     // Per-chat isolation (1b): route this chat to ITS OWN workflow instance so
     // conversations never interleave on a shared flow instance. The API
     // provisions/resumes `flow-<agentId>-tg:<chatId>` on first contact; the
     // connection-level instance remains the no-session fallback (e.g. test).
-    const sessionId = telegramSessionId(rel.message.chat);
+    const sessionId = telegramSessionId(source.chat);
     const conn = await resolver.resolve(connectionId, sessionId);
     if (!conn || !conn.instanceId) {
       log.warn("tg.in.unwired", "no wired instance for connection — dropping", { connectionId, sessionId });
       continue;
     }
 
+    // Button taps auto-ack (v1: empty ok) so Telegram closes the loading
+    // spinner promptly — independent of the flow's own reaction.
+    if (isCallback && conn.botToken) {
+      const client = new TelegramClient({ token: conn.botToken, apiBase: env.TELEGRAM_API_BASE });
+      await client.answerCallbackQuery((rel.callback as TelegramCallbackQuery).id).catch((err) => {
+        log.warn("tg.in.callback.answer.failed", "answerCallbackQuery failed", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+
     // Best-effort media: download only when the connection exposes a bot token.
     let media: MediaAttachment[] | undefined;
-    const pending = telegramPendingMediaOf(rel.message);
+    const pending = isCallback ? [] : telegramPendingMediaOf(source);
     if (pending.length > 0 && conn.botToken) {
       const client = new TelegramClient({ token: conn.botToken, apiBase: env.TELEGRAM_API_BASE });
       media = await resolveInboundMedia(env, conn, pending, client);
     }
 
-    const event = telegramUpdateToInbound(update, {
+    const ctx = {
       connectionId,
       instanceId: conn.instanceId,
       media,
       timestamp: deps.now ? deps.now() : new Date().toISOString(),
-    });
+    };
+    const event = isCallback ? telegramCallbackToInbound(update, ctx) : telegramUpdateToInbound(update, ctx);
 
     await env.CHAT_QUEUE.send(event);
     log.info("tg.in.published", undefined, {
@@ -70,6 +95,7 @@ export async function handleTelegramIn(batch: MessageBatch<unknown>, env: Env, d
       instanceId: conn.instanceId,
       sessionId: event.message?.session_id,
       eventId: event.event_id,
+      kind: event.type,
       hasMedia: (media?.length ?? 0) > 0,
       receivedAt,
     });

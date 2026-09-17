@@ -10,11 +10,12 @@ export const INBOUND_EVENT_TYPE = "flenq_inbound";
  *   cron + data_change   → TRIGGER_QUEUE (the noisy class — poll/scheduler/DS)
  *   webhook + approval   → WEBHOOK_QUEUE (inbound webhook traffic)
  * Each class is its own Cloudflare Queues queue, so a trigger flood only
- * saturates its own lane and consumer, never the chat path.
+ * saturates its own lane and consumer, never the chat path. `callback_query`
+ * resumes the parked agent like a message (interactive), so it rides CHAT_QUEUE.
  */
 export function routeInboundEvent(env: Env, event: InboundEvent) {
   const queue =
-    event.type === "message"
+    event.type === "message" || event.type === "callback_query"
       ? env.CHAT_QUEUE
       : event.type === "webhook" || event.type === "approval"
         ? env.WEBHOOK_QUEUE

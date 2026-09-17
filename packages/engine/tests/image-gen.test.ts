@@ -119,6 +119,20 @@ describe("imageGenExecutor", () => {
     expect(seen.apiKey).toBe("{{ secret:openai_key }}");
   });
 
+  it("falls back to the default model for an unknown/non-catalog id — the 5007 AiError case (e.g. \"stable-diffusion\") never reaches the provider", async () => {
+    let seen: { model?: string } = {};
+    const exec = imageGenExecutor(
+      fakeAi(async (p) => {
+        seen = p as { model?: string };
+        return { bytes: new ArrayBuffer(4), contentType: "image/png" };
+      }),
+      fakeMedia(),
+    );
+    const out = await exec(input({ config: { prompt: "a cat", model: "stable-diffusion" } }));
+    expect(seen.model).toBe("@cf/black-forest-labs/flux-1-schnell");
+    expect(out.model).toBe("@cf/black-forest-labs/flux-1-schnell");
+  });
+
   it("rejects a run without a prompt", async () => {
     const exec = imageGenExecutor(fakeAi(async () => ({ bytes: new ArrayBuffer(2), contentType: "image/png" })), fakeMedia());
     await expect(exec(input({ config: {} }))).rejects.toThrow(/prompt/i);

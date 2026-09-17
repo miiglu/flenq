@@ -107,4 +107,130 @@ describe("chatAdapter", () => {
     const noSession = await chatAdapter({ TELEGRAM_CONNECTOR: boom }).send({ channel: "telegram", connectionId: "c", text: "x" });
     expect(noSession.noop).toContain("sessionId");
   });
+
+  it("telegram forwards Tier 1 keyboard/action/edit/delete on the /send body", async () => {
+    const calls: Array<{ body: unknown }> = [];
+    const fetcher = {
+      fetch: async (_url: string, init?: { body?: string }) => {
+        calls.push({ body: JSON.parse(init?.body ?? "{}") });
+        return new Response(JSON.stringify({ ok: true }), { status: 202 });
+      },
+    } as unknown as Parameters<typeof chatAdapter>[0]["TELEGRAM_CONNECTOR"];
+    const adapter = chatAdapter({ TELEGRAM_CONNECTOR: fetcher, INTERNAL_TOKEN: "tok" });
+    await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "Pick one",
+      keyboard: { inline: true, rows: [[{ text: "Yes", callback_data: "yes" }]] },
+      action: { type: "typing" },
+    });
+    expect(calls[0]!.body).toMatchObject({
+      message: {
+        text: "Pick one",
+        keyboard: { inline: true, rows: [[{ text: "Yes", callback_data: "yes" }]] },
+        action: { type: "typing" },
+      },
+    });
+
+    await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "Confirmed ✓",
+      edit: { messageId: 7, replaceMedia: { url: "https://example.com/x.mp4", kind: "video" } },
+    });
+    expect(calls[1]!.body).toMatchObject({
+      correlationId: expect.any(String),
+      message: { text: "Confirmed ✓", edit: { messageId: 7, replaceMedia: { url: "https://example.com/x.mp4", kind: "video" } } },
+    });
+
+    await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "",
+      delete: true,
+      edit: { messageId: 7 },
+    });
+    expect(calls[2]!.body).toMatchObject({ correlationId: expect.any(String), message: { delete: true, edit: { messageId: 7 } } });
+  });
+
+  it("telegram tags every /send with correlationId (the outbox receipt handle)", async () => {
+    const calls: Array<{ body: unknown }> = [];
+    const fetcher = {
+      fetch: async (_url: string, init?: { body?: string }) => {
+        calls.push({ body: JSON.parse(init?.body ?? "{}") });
+        return new Response(JSON.stringify({ ok: true }), { status: 202 });
+      },
+    } as unknown as Parameters<typeof chatAdapter>[0]["TELEGRAM_CONNECTOR"];
+    const adapter = chatAdapter({ TELEGRAM_CONNECTOR: fetcher, INTERNAL_TOKEN: "tok" });
+    const res = await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "hi",
+      messageId: "explicit-id",
+    });
+    expect(res.delivered).toBe(true);
+    expect(calls[0]!.body).toMatchObject({ correlationId: "explicit-id" });
+  });
+
+  it("resolves an engine correlation id to the Telegram message id before an edit", async () => {
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+    const fetcher = {
+      fetch: async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+        calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : undefined });
+        if (url.startsWith("https://connector-telegram/messages/")) {
+          return new Response(JSON.stringify({ ok: true, receipt: { telegramMessageId: 7 } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 202 });
+      },
+    } as unknown as Parameters<typeof chatAdapter>[0]["TELEGRAM_CONNECTOR"];
+    const adapter = chatAdapter({ TELEGRAM_CONNECTOR: fetcher, INTERNAL_TOKEN: "tok" });
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "Confirmed ✓",
+      edit: { messageId: "uuid-of-first-send" },
+    });
+    spy.mockRestore();
+    expect(res.delivered).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({
+      url: "https://connector-telegram/messages/uuid-of-first-send",
+      method: undefined, // GET — no method set by resolve
+    });
+    expect(calls[1].url).toBe("https://connector-telegram/send");
+    expect(calls[1].body).toMatchObject({
+      message: { edit: { messageId: 7 } },
+      correlationId: expect.any(String),
+    });
+  });
+
+  it("turns an unresolved correlation id into a no-op (never sends an edit with a string id)", async () => {
+    const calls: Array<{ url: string }> = [];
+    const fetcher = {
+      fetch: async (url: string) => {
+        calls.push({ url });
+        return new Response(JSON.stringify({ ok: false, error: "message receipt not found" }), { status: 404 });
+      },
+    } as unknown as Parameters<typeof chatAdapter>[0]["TELEGRAM_CONNECTOR"];
+    const adapter = chatAdapter({ TELEGRAM_CONNECTOR: fetcher, INTERNAL_TOKEN: "tok" });
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "gone",
+      edit: { messageId: "never-sent" },
+    });
+    spy.mockRestore();
+    expect(res.delivered).toBe(false);
+    expect(res.noop).toContain("not found");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ url: "https://connector-telegram/messages/never-sent" });
+  });
 });

@@ -79,16 +79,91 @@ export const TelegramMessage = z
     photo: z.array(TelegramPhotoSize).optional(),
     voice: TelegramVoice.optional(),
     document: TelegramDocument.optional(),
+    audio: z
+      .object({
+        file_id: z.string(),
+        file_unique_id: z.string(),
+        duration: z.number(),
+        performer: z.string().optional(),
+        title: z.string().optional(),
+        file_name: z.string().optional(),
+        mime_type: z.string().optional(),
+        file_size: z.number().optional(),
+      })
+      .passthrough()
+      .optional(),
+    video: z
+      .object({
+        file_id: z.string(),
+        file_unique_id: z.string(),
+        width: z.number(),
+        height: z.number(),
+        duration: z.number(),
+        file_name: z.string().optional(),
+        mime_type: z.string().optional(),
+        file_size: z.number().optional(),
+      })
+      .passthrough()
+      .optional(),
+    video_note: z
+      .object({
+        file_id: z.string(),
+        file_unique_id: z.string(),
+        length: z.number(),
+        duration: z.number(),
+        mime_type: z.string().optional(),
+        file_size: z.number().optional(),
+      })
+      .passthrough()
+      .optional(),
+    animation: z
+      .object({
+        file_id: z.string(),
+        file_unique_id: z.string(),
+        width: z.number(),
+        height: z.number(),
+        duration: z.number(),
+        file_name: z.string().optional(),
+        mime_type: z.string().optional(),
+        file_size: z.number().optional(),
+      })
+      .passthrough()
+      .optional(),
+    sticker: z
+      .object({
+        file_id: z.string(),
+        file_unique_id: z.string(),
+        type: z.string().optional(),
+        width: z.number().optional(),
+        height: z.number().optional(),
+        is_animated: z.boolean().optional(),
+        is_video: z.boolean().optional(),
+      })
+      .passthrough()
+      .optional(),
     media_group_id: z.string().optional(),
   })
   .passthrough();
 export type TelegramMessage = z.infer<typeof TelegramMessage>;
+
+export const TelegramCallbackQuery = z
+  .object({
+    id: z.string(),
+    from: TelegramUser,
+    /** `data` is required for buttons with `callback_data`; absent for url/web_app. */
+    data: z.string().optional(),
+    message: TelegramMessage.optional(),
+    chat_instance: z.string().optional(),
+  })
+  .passthrough();
+export type TelegramCallbackQuery = z.infer<typeof TelegramCallbackQuery>;
 
 export const TelegramUpdate = z
   .object({
     update_id: z.number(), // monotonic; resets to random after ~a week of silence
     message: TelegramMessage.optional(),
     edited_message: TelegramMessage.optional(),
+    callback_query: TelegramCallbackQuery.optional(),
   })
   .passthrough();
 export type TelegramUpdate = z.infer<typeof TelegramUpdate>;
@@ -118,14 +193,127 @@ export const TelegramWebhookInfo = z
 export type TelegramWebhookInfo = z.infer<typeof TelegramWebhookInfo>;
 
 /**
+ * Inline / reply keyboard markup (Tier 1, `connector-telegram-v1.md` §11.2).
+ * Built from the block config (rows of labelled buttons) and serialized to the
+ * provider's `reply_markup` on the way out. `.passthrough()` so new button
+ * kinds (e.g. `web_app`, `login_url`) keep working without schema churn.
+ */
+export const TelegramInlineButton = z
+  .object({
+    text: z.string(),
+    url: z.string().optional(),
+    callback_data: z.string().optional(),
+    web_app: z.record(z.unknown()).optional(),
+  })
+  .passthrough();
+export type TelegramInlineButton = z.infer<typeof TelegramInlineButton>;
+
+export const TelegramReplyButton = z
+  .object({
+    text: z.string(),
+    request_contact: z.boolean().optional(),
+    request_location: z.boolean().optional(),
+  })
+  .passthrough();
+export type TelegramReplyButton = z.infer<typeof TelegramReplyButton>;
+
+export const TelegramInlineKeyboard = z.object({
+  /** Distinguishes inline (buttons beneath the message) from reply keyboards. */
+  inline: z.literal(true),
+  /**
+   * May be empty: on an edit, `inline_keyboard: []` strips the message's
+   * buttons (the "consumed-once" pattern — a tapped Confirm can't be re-tapped).
+   */
+  rows: z.array(z.array(TelegramInlineButton)),
+  /** Passed straight to `InlineKeyboardMarkup.*` — never the reply-keyboard fields. */
+  options: z
+    .object({
+      resize: z.boolean().optional(),
+      one_time: z.boolean().optional(),
+      selective: z.boolean().optional(),
+    })
+    .optional(),
+});
+export type TelegramInlineKeyboard = z.infer<typeof TelegramInlineKeyboard>;
+
+export const TelegramReplyKeyboard = z.object({
+  inline: z.literal(false),
+  rows: z.array(z.array(TelegramReplyButton)).min(1),
+  /** Reply-keyboard controls: force a reply (ForceReply) or remove the keyboard. */
+  mode: z.enum(["markup", "force", "remove"]).default("markup"),
+  options: z
+    .object({
+      resize: z.boolean().optional(),
+      one_time: z.boolean().optional(),
+      selective: z.boolean().optional(),
+    })
+    .optional(),
+});
+export type TelegramReplyKeyboard = z.infer<typeof TelegramReplyKeyboard>;
+
+/** UTF-8 byte length without Node's Buffer (Workers: TextEncoder is provided). */
+function utf8Bytes(s: string): number {
+  return new TextEncoder().encode(s).byteLength;
+}
+
+/**
+ * Provider hard limits enforced up front so a bad keyboard 400s at `/send`
+ * (where the builder sees it) instead of retrying into the DLQ:
+ *   ≤ 100 buttons total, inline text 1–64 chars, `callback_data` ≤ 64 UTF-8
+ *   bytes, reply text 1–128 chars. Inline keyboards may be empty (`rows: []`) —
+ *   that's how an edit strips a consumed message's buttons.
+ */
+export const TelegramKeyboard = z
+  .discriminatedUnion("inline", [TelegramInlineKeyboard, TelegramReplyKeyboard])
+  .superRefine((kb, ctx) => {
+    if (kb.inline) {
+      const buttons = kb.rows.flat() as TelegramInlineButton[];
+      if (buttons.length > 100) {
+        ctx.addIssue({ code: "custom", path: ["rows"], message: `keyboard exceeds the 100-button limit (${buttons.length})` });
+      }
+      for (const b of buttons) {
+        if (b.text.length < 1 || b.text.length > 64) {
+          ctx.addIssue({ code: "custom", path: ["text"], message: `inline button text must be 1–64 chars (${b.text.length})` });
+        }
+        if (b.callback_data && utf8Bytes(b.callback_data) > 64) {
+          ctx.addIssue({ code: "custom", path: ["callback_data"], message: "inline button callback_data exceeds 64 bytes" });
+        }
+      }
+    } else {
+      const buttons = kb.rows.flat() as TelegramReplyButton[];
+      if (buttons.length > 100) {
+        ctx.addIssue({ code: "custom", path: ["rows"], message: `keyboard exceeds the 100-button limit (${buttons.length})` });
+      }
+      for (const b of buttons) {
+        if (b.text.length < 1 || b.text.length > 128) {
+          ctx.addIssue({ code: "custom", path: ["text"], message: `reply button text must be 1–128 chars (${b.text.length})` });
+        }
+      }
+    }
+  });
+export type TelegramKeyboard = z.infer<typeof TelegramKeyboard>;
+
+/**
  * Internal `/send` body accepted by `apps/connectors/telegram` from the engine
  * (`connector-telegram-v1.md` §6). `chat.sessionId` is the serialized chat id.
+ *
+ * `message.edit` and `message.delete` are mutually exclusive lifecycle actions
+ * (they target an already-sent message; `text`/`media` then act as the edit
+ * payload). `message.action` sends `sendChatAction` before the message so the
+ * client shows a typing indicator during long engine turns.
  */
 export const TelegramSendRequest = z.object({
   chat: z.object({
     connectionId: z.string(),
     sessionId: z.string(),
   }),
+  /**
+   * Engine's stable reference for this send. The connector stores an outbox
+   * receipt (`telegramMessageId`) under this id after delivery so the engine can
+   * later edit/delete that exact message without the user tapping it (the
+   * callback path already carries `messageRef.messageId`).
+   */
+  correlationId: z.string().optional(),
   message: z.object({
     text: z.string().default(""),
     parseMode: TelegramParseMode.optional(),
@@ -140,6 +328,31 @@ export const TelegramSendRequest = z.object({
         }),
       )
       .optional(),
+    keyboard: TelegramKeyboard.optional(),
+    /** Typing indicator via `sendChatAction` (Tier 1). */
+    action: z
+      .object({
+        type: z.literal("typing"),
+      })
+      .optional(),
+    /** Edit an already-sent message: `messageId` + the new payload. */
+    edit: z
+      .object({
+        messageId: z.number(),
+        /** Swap the media of an existing media message (editMessageMedia). */
+        replaceMedia: z
+          .object({
+            kind: z.string().optional(),
+            url: z.string(),
+            key: z.string().optional(),
+            contentType: z.string().optional(),
+            name: z.string().optional(),
+          })
+          .optional(),
+      })
+      .optional(),
+    /** Delete an already-sent message (Tier 1). */
+    delete: z.boolean().optional(),
   }),
 });
 export type TelegramSendRequest = z.infer<typeof TelegramSendRequest>;

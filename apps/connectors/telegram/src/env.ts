@@ -16,6 +16,8 @@
  *                    downloaded here under `telegram/<connectionId>/<file_unique_id>`
  *                    and served by the engine's `/media/{key}` proxy, so
  *                    attachment URLs stay relative and engine-consistent.
+ *                    Also hosts outbound message receipts under `outbox/<correlationId>`
+ *                    (see receipts.ts) — the engine's edit/delete correlation bridge.
  *   API            — service binding to the API Worker for connection + secret
  *                    resolution (`x-flenq-internal-token`-gated internal route).
  */

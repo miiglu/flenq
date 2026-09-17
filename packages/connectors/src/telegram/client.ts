@@ -11,6 +11,7 @@ import {
   TelegramUpdate,
   TelegramWebhookInfo,
   TelegramUser,
+  type TelegramKeyboard,
   type TelegramUploadInput,
 } from "./schemas";
 
@@ -79,6 +80,49 @@ export interface SendMessageOptions {
 
 export interface SendMediaOptions extends SendMessageOptions {
   caption?: string;
+}
+
+/** `sendChatAction` values (Tier 1 uses `typing`; the others are forward-proofed). */
+export type TelegramChatAction =
+  | "typing"
+  | "upload_photo"
+  | "record_video"
+  | "upload_video"
+  | "record_voice"
+  | "upload_voice"
+  | "upload_document"
+  | "choose_sticker"
+  | "find_location"
+  | "record_video_note"
+  | "upload_video_note";
+
+export interface EditMessageOptions {
+  parseMode?: TelegramParseMode;
+  replyMarkup?: unknown;
+}
+
+export interface EditMediaOptions extends EditMessageOptions {
+  caption?: string;
+}
+
+/**
+ * Serialize a `TelegramKeyboard` (the block-config shape) to the provider's
+ * `reply_markup`. Inline keyboards always produce `inline_keyboard`; reply
+ * keyboards control the on-screen keys (`keyboard`), force a reply (`force_reply`),
+ * or dismiss them (`remove_keyboard`) per `TelegramReplyKeyboard.mode`.
+ */
+export function keyboardToReplyMarkup(keyboard: TelegramKeyboard): Record<string, unknown> {
+  const rows = keyboard.rows.map((row) => row.map((b) => ({ ...b })));
+  if (keyboard.inline) return { inline_keyboard: rows };
+  const o = keyboard.options;
+  if (keyboard.mode === "force") return { force_reply: true, ...(o?.selective ? { selective: true } : {}) };
+  if (keyboard.mode === "remove") return { remove_keyboard: true, ...(o?.selective ? { selective: true } : {}) };
+  return {
+    keyboard: rows,
+    ...(o?.resize ? { resize_keyboard: true } : {}),
+    ...(o?.one_time ? { one_time_keyboard: true } : {}),
+    ...(o?.selective ? { selective: true } : {}),
+  };
 }
 
 export interface SetWebhookOptions {
@@ -222,6 +266,95 @@ export class TelegramClient {
 
   async sendDocument(chatId: string | number, document: TelegramUploadInput, opts: SendMediaOptions = {}): Promise<TelegramMessage> {
     return this.sendMedia<TelegramMessage>("sendDocument", "document", chatId, document, opts);
+  }
+
+  /** Native media sends (Tier 1, `connector-telegram-v1.md` §11.2). */
+  async sendAudio(chatId: string | number, audio: TelegramUploadInput, opts: SendMediaOptions = {}): Promise<TelegramMessage> {
+    return this.sendMedia<TelegramMessage>("sendAudio", "audio", chatId, audio, opts);
+  }
+
+  async sendVideo(chatId: string | number, video: TelegramUploadInput, opts: SendMediaOptions = {}): Promise<TelegramMessage> {
+    return this.sendMedia<TelegramMessage>("sendVideo", "video", chatId, video, opts);
+  }
+
+  async sendAnimation(chatId: string | number, animation: TelegramUploadInput, opts: SendMediaOptions = {}): Promise<TelegramMessage> {
+    return this.sendMedia<TelegramMessage>("sendAnimation", "animation", chatId, animation, opts);
+  }
+
+  async sendVideoNote(chatId: string | number, videoNote: TelegramUploadInput, opts: SendMediaOptions = {}): Promise<TelegramMessage> {
+    return this.sendMedia<TelegramMessage>("sendVideoNote", "video_note", chatId, videoNote, opts);
+  }
+
+  async sendSticker(chatId: string | number, sticker: TelegramUploadInput, opts: SendMediaOptions = {}): Promise<TelegramMessage> {
+    return this.sendMedia<TelegramMessage>("sendSticker", "sticker", chatId, sticker, opts);
+  }
+
+  /** Show a typing indicator while the engine thinks (Tier 1). */
+  async sendChatAction(chatId: string | number, action: TelegramChatAction): Promise<boolean> {
+    const result = await this.request("sendChatAction", { chat_id: chatId, action });
+    return result === true;
+  }
+
+  /** Acknowledge a callback query (button tap) — empty `ok` for v1. */
+  async answerCallbackQuery(callbackQueryId: string, opts: { text?: string; showAlert?: boolean } = {}): Promise<boolean> {
+    const params: Record<string, unknown> = { callback_query_id: callbackQueryId };
+    if (opts.text) params.text = opts.text;
+    if (opts.showAlert !== undefined) params.show_alert = opts.showAlert;
+    const result = await this.request("answerCallbackQuery", params);
+    return result === true;
+  }
+
+  /** Edit an already-sent text message (Tier 1 lifecycle, e.g. "Confirming… → Confirmed ✓"). */
+  async editMessageText(chatId: string | number, messageId: number, text: string, opts: EditMessageOptions = {}): Promise<TelegramMessage> {
+    const params: Record<string, unknown> = { chat_id: chatId, message_id: messageId, text };
+    if (opts.parseMode) params.parse_mode = opts.parseMode;
+    if (opts.replyMarkup) params.reply_markup = opts.replyMarkup;
+    return TelegramMessage.parse(await this.request("editMessageText", params));
+  }
+
+  /** Swap the media of an existing message (`type` is the Bot API media type). */
+  async editMessageMedia(
+    chatId: string | number,
+    messageId: number,
+    type: string,
+    media: TelegramUploadInput,
+    opts: EditMediaOptions = {},
+  ): Promise<TelegramMessage> {
+    if (typeof media === "string") {
+      const params: Record<string, unknown> = {
+        chat_id: chatId,
+        message_id: messageId,
+        media: {
+          type,
+          media,
+          ...(opts.caption ? { caption: opts.caption } : {}),
+          ...(opts.parseMode ? { parse_mode: opts.parseMode } : {}),
+        },
+      };
+      if (opts.replyMarkup) params.reply_markup = opts.replyMarkup;
+      return TelegramMessage.parse(await this.request("editMessageMedia", params));
+    }
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    form.set("message_id", String(messageId));
+    form.set(
+      "media",
+      JSON.stringify({
+        type,
+        media: `attach://${media.filename}`,
+        ...(opts.caption ? { caption: opts.caption } : {}),
+        ...(opts.parseMode ? { parse_mode: opts.parseMode } : {}),
+      }),
+    );
+    if (opts.replyMarkup) form.set("reply_markup", JSON.stringify(opts.replyMarkup));
+    form.set(media.filename, this.toBlob(media), media.filename);
+    return TelegramMessage.parse(await this.request("editMessageMedia", {}, { form }));
+  }
+
+  /** Delete an already-sent message (Tier 1 lifecycle). */
+  async deleteMessage(chatId: string | number, messageId: number): Promise<boolean> {
+    const result = await this.request("deleteMessage", { chat_id: chatId, message_id: messageId });
+    return result === true;
   }
 
   /**

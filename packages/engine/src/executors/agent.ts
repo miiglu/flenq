@@ -6,7 +6,7 @@ import { contextWindowFor, estimateTokens, OUTPUT_RESERVE_TOKENS, resolveMaxOutp
 import type { MemoryStore, MemoryTurn } from "../memory";
 import { resolveMemoryScope } from "../memory";
 import type { FunctionToolParam, MediaAttachment } from "@flenq/shared";
-import { getBlockType } from "@flenq/shared";
+import { getBlockType, resolveLoadedOptions } from "@flenq/shared";
 
 interface ToolDef {
   kind: "block" | "callable";
@@ -92,7 +92,7 @@ function sanitizeToolDescription(desc: string): string {
  * arguments a block like `browser` accepts (url, action, prompt, selector, …)
  * instead of a bare `- browser`. The model then emits well-formed `TOOL:` JSON.
  */
-export function blockToolSchema(type: string): FunctionToolParam[] {
+export function blockToolSchema(type: string, config?: Record<string, unknown>): FunctionToolParam[] {
   const block = getBlockType(type);
   if (!block) return [];
   const out: FunctionToolParam[] = [];
@@ -104,9 +104,17 @@ export function blockToolSchema(type: string): FunctionToolParam[] {
     const base = p.description ?? p.displayName;
     // Options are typed as opaque strings to the model, so the allowed values
     // must ride in the description or the model invents its own (e.g. a
-    // browser action that was never wired). Surface them explicitly.
-    const allowed =
-      p.type === "options" && p.options && p.options.length ? p.options.map((o) => o.value).join(", ") : "";
+    // browser action that was never wired, or an image-gen "model" that
+    // doesn't exist — exactly how the `AiError 5007: No such model
+    // stable-diffusion` runs started). Surface the catalog's CURRENT valid
+    // picks explicitly (static `options`, or a `loadOptionsMethod` list like
+    // the image-gen model picker — resolved against the tool's own config so
+    // the provider's list is the one shown).
+    let opts: { name: string; value: string }[] = [];
+    if (p.type === "options") {
+      opts = p.options && p.options.length ? p.options : resolveLoadedOptions(p.loadOptionsMethod, config);
+    }
+    const allowed = opts.map((o) => o.value).join(", ");
     const clean = sanitizeToolDescription(base);
     const desc = allowed ? `${clean} — one of: ${allowed}` : clean;
     out.push({ name: p.name, type: t, ...(desc ? { description: desc } : {}) });
@@ -132,7 +140,7 @@ function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef
   const map: Record<string, ToolDef> = {};
   for (const item of raw) {
     if (typeof item === "string") {
-      map[item] = { kind: "block", schema: blockToolSchema(item) };
+      map[item] = { kind: "block", schema: blockToolSchema(item, config) };
       continue;
     }
     if (item && typeof item === "object") {
@@ -157,8 +165,8 @@ function resolveToolMap(config: Record<string, unknown>): Record<string, ToolDef
         // tools, which are not catalog blocks) keeps its declared schema.
         schema: subFlow
           ? parseSchema(o.schema)
-          : blockToolSchema(name).length
-            ? blockToolSchema(name)
+          : blockToolSchema(name, blockConfig).length
+            ? blockToolSchema(name, blockConfig)
             : parseSchema(o.schema),
       };
     }

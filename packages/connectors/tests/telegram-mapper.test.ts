@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  telegramCallbackToInbound,
   telegramInboundRelevance,
   telegramPendingMediaOf,
   telegramSessionId,
@@ -16,9 +17,10 @@ const textMessage = {
 };
 
 describe("telegramUpdateKind", () => {
-  it("distinguishes message / edited_message / other", () => {
+  it("distinguishes message / edited_message / callback_query / other", () => {
     expect(telegramUpdateKind({ update_id: 1, message: textMessage })).toBe("message");
     expect(telegramUpdateKind({ update_id: 1, edited_message: textMessage })).toBe("edited_message");
+    expect(telegramUpdateKind({ update_id: 1, callback_query: { id: "cb", from: textMessage.from } })).toBe("callback_query");
     expect(telegramUpdateKind({ update_id: 1 })).toBe("other");
     expect(telegramUpdateKind({ update_id: 1, channel_post: {} } as never)).toBe("other");
   });
@@ -76,6 +78,47 @@ describe("telegramUpdateToInbound", () => {
 
   it("throws when the update carries no message", () => {
     expect(() => telegramUpdateToInbound({ update_id: 1 } as never, ctx)).toThrow(/no message/);
+  });
+});
+
+describe("telegramCallbackToInbound", () => {
+  const ctx = { connectionId: "conn-1", instanceId: "inst-abc" };
+  const callbackUpdate = {
+    update_id: 900,
+    callback_query: {
+      id: "cb-1",
+      from: { id: 1111, is_bot: false, first_name: "User", username: "user" },
+      data: "yes",
+      chat_instance: "ci-1",
+      message: { message_id: 1000, date: 1441645532, chat: { id: 1111, type: "private" }, text: "Pick an option" },
+    },
+  };
+
+  it("maps a button tap to a callback_query InboundEvent with structured payload", () => {
+    const event = telegramCallbackToInbound(callbackUpdate, ctx);
+    expect(event.event_id).toBe("tg:cb:900");
+    expect(event.instance_id).toBe("inst-abc");
+    expect(event.type).toBe("callback_query");
+    expect(event.channel).toBe("telegram");
+    expect(event.message?.session_id).toBe("tg:1111");
+    expect(event.message?.text).toBe("yes");
+    expect(event.payload).toMatchObject({
+      callbackQueryId: "cb-1",
+      data: "yes",
+      messageRef: { chatId: 1111, messageId: 1000 },
+      userId: 1111,
+    });
+  });
+
+  it("keeps the tapped button data as message text for text-aware blocks", () => {
+    const event = telegramCallbackToInbound(callbackUpdate, ctx);
+    expect(event.message?.text).toBe("yes");
+  });
+
+  it("throws when the callback has no source chat (message removed)", () => {
+    expect(() =>
+      telegramCallbackToInbound({ update_id: 1, callback_query: { id: "c", from: { id: 1, is_bot: false, first_name: "U" }, data: "x" } }, ctx),
+    ).toThrow(/no callback_query source chat/);
   });
 });
 
@@ -159,5 +202,27 @@ describe("telegramInboundRelevance", () => {
       message: { ...textMessage, text: undefined, voice: { file_id: "v", file_unique_id: "vu", duration: 1 } },
     });
     expect(r.relevant).toBe(true);
+  });
+
+  it("holds a callback_query with data and a source chat", () => {
+    const r = telegramInboundRelevance({
+      update_id: 1,
+      callback_query: {
+        id: "cb-1",
+        from: { id: 1111, is_bot: false, first_name: "User" },
+        data: "yes",
+        message: textMessage,
+      },
+    });
+    expect(r.relevant).toBe(true);
+    if (r.relevant) expect(r.kind).toBe("callback_query");
+  });
+
+  it("skips a callback_query whose message was removed (no source chat)", () => {
+    const r = telegramInboundRelevance({
+      update_id: 1,
+      callback_query: { id: "cb-2", from: { id: 1111, is_bot: false, first_name: "User" }, data: "yes" },
+    });
+    expect(r).toEqual({ relevant: false, reason: "callback_query has no source chat (message removed)" });
   });
 });
