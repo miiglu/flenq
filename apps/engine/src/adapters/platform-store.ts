@@ -183,7 +183,10 @@ export async function platformStoreSql(sql: SqlLike, req: StoreReq): Promise<Sto
   const { clause, params } = buildPlatformWhere(req.ownerId, req.tableName, req.where);
 
   if (req.operation === "insert") {
-    const json = JSON.stringify(req.values ?? {});
+    const values = { ...(req.values ?? {}) } as Record<string, unknown>;
+    const checked = applyRowConstraints(sql, req.ownerId, req.tableName, values);
+    if (!checked.ok) throw new Error(checked.error);
+    const json = JSON.stringify(checked.values);
     const size = byteLength(json);
     enforceQuota(sql, req.ownerId, quotaCap, size);
     const res = sql.exec(
@@ -194,7 +197,7 @@ export async function platformStoreSql(sql: SqlLike, req: StoreReq): Promise<Sto
     ).toArray();
     const id = res[0]?.id;
     addQuota(sql, req.ownerId, size);
-    return { id: id != null ? String(id) : undefined, affected: 1, storedRow: (req.values ?? {}) as Record<string, unknown> };
+    return { id: id != null ? String(id) : undefined, affected: 1, storedRow: checked.values };
   }
 
   const existing = sql
@@ -208,9 +211,13 @@ export async function platformStoreSql(sql: SqlLike, req: StoreReq): Promise<Sto
     return { affected: 1, storedRow: JSON.parse(existing[0].record_json) as Record<string, unknown> };
   }
 
-  // update: merge values into the stored JSON, re-check quota on the delta.
-  const prev = JSON.parse(existing[0].record_json);
-  const merged = JSON.stringify({ ...prev, ...(req.values as Record<string, unknown>) });
+  // update: merge values into the stored JSON, apply column constraints to the
+  // merged row (uniqueness excludes the row itself), then re-check quota delta.
+  const prev = JSON.parse(existing[0].record_json) as Record<string, unknown>;
+  const mergedRow = { ...prev, ...(req.values as Record<string, unknown>) };
+  const checked = applyRowConstraints(sql, req.ownerId, req.tableName, mergedRow, existing[0].id);
+  if (!checked.ok) throw new Error(checked.error);
+  const merged = JSON.stringify(checked.values);
   const newSize = byteLength(merged);
   enforceQuota(sql, req.ownerId, quotaCap, newSize - byteLength(existing[0].record_json));
   sql.exec(
@@ -219,7 +226,7 @@ export async function platformStoreSql(sql: SqlLike, req: StoreReq): Promise<Sto
     existing[0].id,
   );
   addQuota(sql, req.ownerId, newSize - byteLength(existing[0].record_json));
-  return { affected: 1, storedRow: JSON.parse(merged) as Record<string, unknown> };
+  return { affected: 1, storedRow: checked.values };
 }
 
 export async function platformQuerySql(sql: SqlLike, req: QueryReq): Promise<QueryResult> {
@@ -245,7 +252,14 @@ export type TableColumnType = (typeof TABLE_COLUMN_TYPES)[number];
 export interface TableColumn {
   name: string;
   type: TableColumnType;
+  /** NOT NULL — enforced at write time (flow + Database UI). */
   required?: boolean;
+  /** PRIMARY KEY — implies required + unique, uniqueness enforced at write time. */
+  primary?: boolean;
+  /** UNIQUE — uniqueness enforced at write time. */
+  unique?: boolean;
+  /** Literal default value applied when a row omits this column. */
+  default?: unknown;
 }
 export interface TableInfo {
   name: string;
@@ -283,9 +297,93 @@ export function validateColumns(input: unknown): TableColumn[] {
     seen.add(name);
     const type = (typeof c.type === "string" ? c.type : "text") as TableColumnType;
     if (!TABLE_COLUMN_TYPES.includes(type)) throw new Error(`Invalid column type: ${type}`);
-    columns.push({ name, type, required: c.required === true });
+    const primary = c.primary === true;
+    const unique = primary || c.unique === true;
+    const required = primary || c.required === true;
+    const entry: TableColumn = { name, type, required };
+    if (primary) entry.primary = true;
+    if (unique) entry.unique = true;
+    if (c.default !== undefined) entry.default = c.default;
+    columns.push(entry);
   }
   return columns;
+}
+
+const isEmptyValue = (v: unknown): boolean =>
+  v === null || v === undefined || v === "" || (typeof v === "string" && v.trim() === "");
+
+/** Load a table's defined columns (null when the table has no schema definition). */
+function loadTableColumns(sql: SqlLike, ownerId: string, tableName: string): TableColumn[] | null {
+  const rows = sql
+    .exec("SELECT columns_json FROM data_tables WHERE owner_id = ? AND table_name = ?", ownerId, tableName)
+    .toArray() as Array<{ columns_json: string }>;
+  return rows.length ? (JSON.parse(rows[0].columns_json) as TableColumn[]) : null;
+}
+
+/** Does any other row in `tableName` already carry `value` in `column`? */
+function columnValueTaken(
+  sql: SqlLike,
+  ownerId: string,
+  tableName: string,
+  column: string,
+  value: unknown,
+  excludeId?: unknown,
+): boolean {
+  const rows = (
+    excludeId === undefined
+      ? sql
+          .exec(
+            `SELECT id FROM data_records WHERE owner_id = ? AND table_name = ? AND json_extract(record_json, '$.${column}') = ? LIMIT 1`,
+            ownerId,
+            tableName,
+            value,
+          )
+          .toArray()
+      : sql
+          .exec(
+            `SELECT id FROM data_records WHERE owner_id = ? AND table_name = ? AND json_extract(record_json, '$.${column}') = ? AND id <> ? LIMIT 1`,
+            ownerId,
+            tableName,
+            value,
+            excludeId,
+          )
+          .toArray()
+  ) as Array<{ id: unknown }>;
+  return rows.length > 0;
+}
+
+/**
+ * Apply column constraints (NOT NULL, UNIQUE, PRIMARY KEY, DEFAULT) to the
+ * effective values BEFORE the row is written. `values` is the candidate row
+ * for an insert, or the full merged row for an update (excludeId set only on
+ * update, so uniqueness never sees the row itself). Returns the constrained
+ * values. No-op for tables without a schema definition (inferred tables stay
+ * free-form — backward compatible with flow-written records).
+ */
+function applyRowConstraints(
+  sql: SqlLike,
+  ownerId: string,
+  tableName: string,
+  values: Record<string, unknown>,
+  excludeId?: unknown,
+): { ok: true; values: Record<string, unknown> } | { ok: false; error: string } {
+  const columns = loadTableColumns(sql, ownerId, tableName);
+  if (!columns) return { ok: true, values };
+  for (const col of columns) {
+    const raw = values[col.name];
+    const present = raw !== undefined && !isEmptyValue(raw);
+    if (!present && col.default !== undefined) {
+      values[col.name] = col.default;
+    } else if (col.required && !present) {
+      return { ok: false, error: `Column "${col.name}" is required (NOT NULL)${col.primary ? " and is the PRIMARY KEY" : ""}` };
+    }
+    if ((col.unique || col.primary) && values[col.name] !== undefined && !isEmptyValue(values[col.name])) {
+      if (columnValueTaken(sql, ownerId, tableName, col.name, values[col.name], excludeId)) {
+        return { ok: false, error: `Column "${col.name}" must be unique — value already exists${col.primary ? " (PRIMARY KEY)" : ""}` };
+      }
+    }
+  }
+  return { ok: true, values };
 }
 
 /** Best-effort column inference from a sample of rows (for unstructured tables). */

@@ -6,6 +6,9 @@ export const tableColumnSchema = z.object({
   name: z.string().min(1).max(64),
   type: tableColumnTypeSchema.default("text"),
   required: z.boolean().optional(),
+  primary: z.boolean().optional(),
+  unique: z.boolean().optional(),
+  default: z.unknown().optional(),
 });
 
 export const createTableSchema = z.object({

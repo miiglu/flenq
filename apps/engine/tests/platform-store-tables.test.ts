@@ -146,4 +146,85 @@ describe("platform table definitions + schema browser (node:sqlite in-memory)", 
     expect(byName).toMatchObject({ name: "text", active: "boolean", score: "number", tags: "json", joined: "datetime" });
     expect(cols.map((c) => c.name)).toEqual(["active", "joined", "name", "score", "tags"]);
   });
+
+  it("validateColumns normalizes primary/unique/default and required implication", () => {
+    const cols = validateColumns([
+      { name: "email", type: "text", primary: true, default: "x" },
+      { name: "code", type: "text", unique: true },
+      { name: "age", type: "number", default: 0 },
+      { name: "meta", type: "json", default: {} },
+    ]);
+    expect(cols[0]).toEqual({ name: "email", type: "text", required: true, primary: true, unique: true, default: "x" });
+    expect(cols[1]).toEqual({ name: "code", type: "text", required: false, unique: true });
+    expect(cols[2]).toEqual({ name: "age", type: "number", required: false, default: 0 });
+    expect(cols[3]).toEqual({ name: "meta", type: "json", required: false, default: {} });
+    // primary implies required + unique
+    const pk = validateColumns([{ name: "id", type: "text", primary: true }]);
+    expect(pk[0].required).toBe(true);
+    expect(pk[0].unique).toBe(true);
+  });
+
+  it("enforces NOT NULL and applies DEFAULT on insert", async () => {
+    const sql = memStore();
+    createTableSql(sql, "o1", "t", [
+      { name: "email", type: "text", required: true },
+      { name: "status", type: "text", default: "open" },
+      { name: "score", type: "number", default: 0 },
+    ]);
+    // missing required -> throws
+    await expect(platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: {} })).rejects.toThrow(/required/i);
+    await expect(platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { email: "" } })).rejects.toThrow(/required/i);
+    await expect(platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { email: "   " } })).rejects.toThrow(/required/i);
+    // whitespace-only treated as empty
+    const ins = await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { email: "a@b.c" } });
+    expect(ins.storedRow).toMatchObject({ email: "a@b.c", status: "open", score: 0 });
+    const page = listRowsSql(sql, "o1", "t");
+    expect(page.rows[0].data).toMatchObject({ email: "a@b.c", status: "open", score: 0 });
+    // explicit value overrides default
+    const ins2 = await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { email: "b@b.c", status: "closed" } });
+    expect(ins2.storedRow).toMatchObject({ status: "closed" });
+  });
+
+  it("enforces UNIQUE and PRIMARY uniqueness on insert, leaves inferred tables free-form", async () => {
+    const sql = memStore();
+    createTableSql(sql, "o1", "t", [
+      { name: "code", type: "text", unique: true },
+      { name: "pk", type: "text", primary: true },
+    ]);
+    await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { code: "A", pk: "1" } });
+    await expect(platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { code: "A", pk: "2" } })).rejects.toThrow(/must be unique/i);
+    await expect(platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { code: "B", pk: "1" } })).rejects.toThrow(/PRIMARY KEY/i);
+    // inferred table (no definition) does not enforce
+    await platformStoreSql(sql, { ownerId: "o1", tableName: "free", operation: "insert", values: { code: "A" } });
+    await platformStoreSql(sql, { ownerId: "o1", tableName: "free", operation: "insert", values: { code: "A" } });
+    expect(listRowsSql(sql, "o1", "free").total).toBe(2);
+  });
+
+  it("enforces constraints on update (merged row, uniqueness excludes self, required)", async () => {
+    const sql = memStore();
+    createTableSql(sql, "o1", "t", [
+      { name: "email", type: "text", required: true },
+      { name: "code", type: "text", unique: true },
+      { name: "note", type: "text", default: "hi" },
+    ]);
+    const a = await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { email: "a@b.c", code: "A" } });
+    const b = await platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "insert", values: { email: "b@b.c", code: "B" } });
+    // updating B to A's code should fail (excludes self check)
+    await expect(
+      platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "update", where: JSON.stringify({ code: "B" }), values: { code: "A" } }),
+    ).rejects.toThrow(/must be unique/i);
+    // updating B's code to itself (no change) should succeed — self excluded
+    const updSelf = await platformStoreSql(sql, {
+      ownerId: "o1",
+      tableName: "t",
+      operation: "update",
+      where: JSON.stringify({ code: "B" }),
+      values: { note: "updated" },
+    });
+    expect(updSelf.storedRow).toMatchObject({ email: "b@b.c", code: "B", note: "updated" });
+    // updating to empty required should fail even though default not set for email
+    await expect(
+      platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "update", where: JSON.stringify({ code: "A" }), values: { email: "" } }),
+    ).rejects.toThrow(/required/i);
+  });
 });

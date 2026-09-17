@@ -21,6 +21,9 @@ const columnSchema = z.object({
   name: z.string(),
   type: z.enum(["text", "number", "boolean", "datetime", "json"]),
   required: z.boolean().optional(),
+  primary: z.boolean().optional(),
+  unique: z.boolean().optional(),
+  default: z.unknown().optional(),
 });
 
 const tableInfoSchema = z.object({

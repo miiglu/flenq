@@ -11,6 +11,16 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 > closed. Runtime (Phase B) is scoped as a **static-interpreter-first / Dynamic-Workers-hybrid**
 > design (see `docs/spec.md` §2).
 
+> **Active build (this session) — "Booking Concierge + Follow-up Engine"**: see
+> `docs/booking-concierge-followup-v1.md`. Current status: ✅ Tg Tier-1 buttons + callback
+> delivery verified end-to-end (webhook `allowed_updates` incl. `callback_query`); ✅ binding
+> discoverability fixed both layers (channel/listen-aware curated tree in `bindings.ts`;
+> `chatInputExecutor` channel pin from `nodeType` — engine **239/239**); 🔄 **Step 1** redesigned
+> booking-concierge flow (tap-switch → `payload.data`, flow-owned tap replies, buttons only on
+> OFFER) — 3 open decisions; ⬜ **Step 2** `Send to chat` (explicit chat target on outbound);
+> ⬜ **Step 3** reminder/follow-up agent + Function sub-flow; ⬜ SQL console / table-editor upgrade
+> for platform DBs (JSON record store, no raw SQL).
+
 ---
 
 ## 1. Blocks added / upgraded

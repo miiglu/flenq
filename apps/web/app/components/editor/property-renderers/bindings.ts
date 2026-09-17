@@ -33,6 +33,77 @@ const arr = (path: string, label: string, children: BindNode[] = []): BindNode =
 
 const field = (path: string, label: string): BindNode => ({ kind: "field", path, label });
 
+const MEDIA_TREE = arr("media[0]", "media[]", [
+  field("media[0].url", "url"),
+  field("media[0].kind", "kind"),
+  field("media[0].name", "name"),
+  field("media[0].contentType", "contentType"),
+]);
+
+const MESSAGE_TREE = obj("message", "message", [
+  ["message.session_id", "session_id"],
+  ["message.sender", "sender"],
+  ["message.sender_name", "sender_name"],
+  ["message.text", "text"],
+  ["message.channel", "channel"],
+  ["message.timestamp", "timestamp"],
+]);
+
+/**
+ * Curated tree for `wait_for_inbound` — the whole inbound event, shaped by the
+ * block's `listen` kind + `channel` so Telegram callback/message fields are
+ * pickable BEFORE any run. Live outputs still override once the block runs.
+ */
+function waitListenTree(cfg: Record<string, unknown>): BindNode[] {
+  const listen = typeof cfg.listen === "string" ? cfg.listen : "any";
+  const channel = typeof cfg.channel === "string" && cfg.channel !== "any" ? cfg.channel : undefined;
+  const isTelegram = channel === "telegram" || channel === undefined;
+
+  if (listen === "cron") {
+    return [field("type", "type"), field("timestamp", "timestamp"), field("payload", "payload")];
+  }
+  if (listen === "data_change") {
+    return [
+      obj("row", "row", [["row.id", "id"], ["row.name", "name"], ["row.value", "value"]]),
+      field("kind", "kind"),
+      field("table", "table"),
+    ];
+  }
+  if (listen === "webhook") {
+    return [field("type", "type"), field("channel", "channel"), field("payload", "payload"), field("timestamp", "timestamp")];
+  }
+
+  const tree: BindNode[] = [field("type", "type"), field("channel", "channel"), MESSAGE_TREE, MEDIA_TREE];
+  if (isTelegram) {
+    if (listen === "callback_query" || listen === "any") {
+      tree.push(
+        obj("payload", "payload", [
+          ["payload.callbackQueryId", "callbackQueryId"],
+          ["payload.data", "data"],
+          ["payload.userId", "userId"],
+        ]),
+        obj("payload.messageRef", "messageRef", [
+          ["payload.messageRef.chatId", "chatId"],
+          ["payload.messageRef.messageId", "messageId"],
+        ]),
+      );
+    } else {
+      tree.push(field("payload", "payload"));
+    }
+    tree.push(field("connectionId", "connectionId"));
+  } else {
+    tree.push(field("payload", "payload"));
+  }
+  tree.push(field("timestamp", "timestamp"), field("event_id", "event_id"));
+  return tree;
+}
+
+/** Curated tree for a block instance, honoring channel/listen config. */
+function treeForType(type: string, cfg: Record<string, unknown>): BindNode[] {
+  if (type === "wait_for_inbound") return waitListenTree(cfg);
+  return OUTPUT_TREES[type] ?? [];
+}
+
 /**
  * Curated output trees per block type — the 90% shapes. `path` is the full
  * dotted path the picker inserts (which the engine resolves deep). Unknown
@@ -258,8 +329,8 @@ export function computeBindSources(
       };
     }
 
-    const curated = OUTPUT_TREES[type] ?? [];
     const cfg = nodeConfig(node);
+    const curated = treeForType(type, cfg);
     const declared = cfg.declaredOutputs as unknown;
     let extra: BindNode[] = [];
     if (Array.isArray(declared)) {

@@ -68,37 +68,18 @@ export const TEMPLATES: Template[] = [
   },
   {
     id: "telegram-booking-concierge",
-    name: "Telegram Booking Concierge",
+    name: "Genzid Booking Concierge",
     business: "Telegram",
     description:
-      "Production-grade button lifecycle on Telegram (Tier 1 test canvas): the agent runs every turn with per-chat memory, proposes a slot, and attaches Confirm / Change time / Cancel buttons. Button taps wake the flow, route on the tapped code, and edit (or delete) the tapped message — stripped of its buttons — using callback messageRef, so confirm/change/cancel resolve a previous turn's message without any hardcoded text.",
+      "Genzid booking concierge. Text turns: the agent runs a warm, one-question-at-a-time conversation (chat memory), and when name + product + time are agreed it closes with its pitch plus a machine-only BOOKING:{...} JSON line that a script parses into the visible proposal — the agent keeps its voice, the flow owns the buttons, deterministic no-model write path. Buttons appear only on the proposal: Confirm / Change time / Cancel and a pre-confirm 'Price & plans' tier picker. Callback taps route on payload.data (never on text), the agent is skipped entirely, and the tapped message is edited (or deleted) via payload.messageRef with its buttons stripped. Every milestone is logged to the 'genzidlead' leads table (insert on offer, update on tier/confirm/cancel).",
     nodes: [
-      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 160 }, data: { label: "Telegram On", config: {} } },
-      { id: "n_wait1", type: "wait_for_inbound", position: { x: 260, y: 160 }, data: { label: "Current turn", config: { listen: "any" } } },
-      { id: "n_mem1", type: "memory", position: { x: 260, y: 0 }, data: { label: "Booking memory", config: { sessionKey: "session", maxTurns: 20, query: "", remember: "" } } },
-      {
-        id: "n_ag1",
-        type: "agent",
-        position: { x: 520, y: 160 },
-        data: {
-          label: "Booking Agent",
-          config: {
-            provider: "workers-ai",
-            model: "@cf/meta/llama-3.2-3b-instruct",
-            systemPrompt:
-              "You are the booking concierge. You manage one booking per conversation using the chat history as your source of truth. When the user asks to book: propose one specific slot and tell them to pick an action below. Button taps arrive to you as codes — confirm_booking means the user confirmed the offered slot, change_time means they want a different slot, cancel means no booking should be made. On confirm_booking: confirm the booking in one line, naming the slot you previously offered. On change_time: propose a different slot in one line. On cancel: acknowledge that nothing is booked. Otherwise answer the user's text directly. Reply in one short line; never mention the button codes.",
-            prompt: "{{ step.n_wait1.message.text }}",
-            tools: [],
-            maxSteps: 3,
-            memoryKey: "session",
-            retryCount: 1,
-          },
-        },
-      },
+      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 300 }, data: { label: "Telegram On", config: {} } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 240, y: 300 }, data: { label: "Current turn", config: { listen: "any" } } },
+      { id: "n_mem1", type: "memory", position: { x: 240, y: 40 }, data: { label: "Booking memory", config: { sessionKey: "session", maxTurns: 20, query: "", remember: "" } } },
       {
         id: "n_kind",
         type: "switch",
-        position: { x: 780, y: 160 },
+        position: { x: 480, y: 300 },
         data: {
           label: "Tap or text?",
           config: {
@@ -113,74 +94,322 @@ export const TEMPLATES: Template[] = [
         },
       },
       {
-        id: "n_msg_out",
-        type: "telegram_output",
-        position: { x: 1040, y: 80 },
+        id: "n_ag1",
+        type: "agent",
+        position: { x: 760, y: 220 },
         data: {
-          label: "Reply + options",
+          label: "Genzid Concierge",
           config: {
-            text: "{{ step.n_ag1.text }}",
+            provider: "workers-ai",
+            model: "@cf/meta/llama-3.2-3b-instruct",
+            systemPrompt:
+              "You are the sales concierge for Genzid Technologies — warm, persuasive and human. You run one conversation per chat, using the chat history as your source of truth. Drive a natural back-and-forth: greet the customer, then ask ONE question at a time — their name, the Genzid product they want a demo of, and a preferred meeting time. Answer their questions about products and pricing naturally, and keep them engaged.\n\nGenzid products (never offer anything outside this list): Automation Agent, AI Customer Support Copilot, Sales & Lead CRM, Analytics & Reporting Suite, Enterprise API Integration Platform. You have no calendar backend, so propose ONE specific near-future slot when you close.\n\nWhen all three (name, product, time) are agreed, reply with a short friendly closing pitch, and as the VERY LAST LINE of your message add a single machine-only JSON line exactly like:\nBOOKING:{\"name\":\"John\",\"product\":\"AI Customer Support Copilot\",\"time\":\"tomorrow at 2 PM\"}\nThat line is consumed by the system and hidden from the customer — never show it, never mention buttons, codes, markers, or that you are an AI. Emit the BOOKING line once per booking; if an offer was already made for the current slot, reply normally without repeating it. If history shows a confirmed booking, tell the customer it is set and offer to change the time or cancel.",
+            prompt: "{{ step.n_wait1.message.text }}",
+            tools: [],
+            maxSteps: 3,
+            memoryKey: "session",
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_offer",
+        type: "switch",
+        position: { x: 1000, y: 220 },
+        data: {
+          label: "Offer ready?",
+          config: {
+            cases: {
+              default: "default",
+              cases: [
+                { name: "offer", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_offer", leftValue: "{{ step.n_ag1.text }}", operator: { type: "string", operation: "contains" }, rightValue: "BOOKING:" }] } },
+              ],
+            },
+          },
+        },
+      },
+      { id: "n_reply", type: "telegram_output", position: { x: 1280, y: 140 }, data: { label: "Reply", config: { text: "{{ step.n_ag1.text }}", action: "typing", keyboard: { inline: true, rows: [] } } } },
+      {
+        id: "n_parse",
+        type: "run_code",
+        position: { x: 1260, y: 220 },
+        data: {
+          label: "Parse offer line",
+          config: {
+            code: "const lines = String({{ step.n_ag1.text }} ?? '').split('\\n');\nconst idx = lines.findIndex((l) => l.trim().startsWith('BOOKING:'));\nlet book = {};\ntry { book = JSON.parse(lines[idx].trim().replace(/^BOOKING:/, '')) || {}; } catch { book = {}; }\nconst pitch = lines.filter((_, i) => i !== idx).map((s) => s.trim()).filter(Boolean).join('\\n');\nconst name = String(book.name ?? '').trim();\nconst product = String(book.product ?? '').trim();\nconst time = String(book.time ?? '').trim();\nreturn {\n  name,\n  product,\n  time,\n  hasOffer: !!(name && product && time),\n  pitch,\n  message: pitch || ((name ? name + ', ' : '') + \"let's lock it in.\\n\\n📦 Product: \" + (product || 'TBD') + '\\n🗓 Meeting: ' + (time || 'TBD')),\n  ts: (globals && globals.ts) || null\n};",
+            timeoutMs: 5000,
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_prop",
+        type: "telegram_output",
+        position: { x: 1260, y: 360 },
+        data: {
+          label: "Proposal + buttons",
+          config: {
+            text: "{{ step.n_parse.message }}",
             action: "typing",
             keyboard: {
               inline: true,
-              rows: [[{ text: "Confirm booking", callback_data: "confirm_booking" }, { text: "Change time", callback_data: "change_time" }, { text: "Cancel", callback_data: "cancel" }]],
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "💰 Price & plans", callback_data: "price_plans" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
             },
+          },
+        },
+      },
+      {
+        id: "n_log_offer",
+        type: "data_store",
+        position: { x: 1260, y: 480 },
+        data: {
+          label: "Log offered",
+          config: {
+            operation: "insert",
+            connection: "genzidlead",
+            table: "leads",
+            values: {
+              chat_id: "{{ step.n_wait1.message.session_id }}",
+              customer_name: "{{ step.n_parse.name }}",
+              service: "{{ step.n_parse.product }}",
+              meeting_time: "{{ step.n_parse.time }}",
+              status: "offered",
+              budget_tier: "",
+              last_contact_at: "{{ step.n_parse.ts }}",
+            },
+            retryCount: 1,
           },
         },
       },
       {
         id: "n_tap",
         type: "switch",
-        position: { x: 780, y: 340 },
+        position: { x: 480, y: 620 },
         data: {
           label: "Which button?",
           config: {
             cases: {
-              default: "default",
+              default: "silent",
               cases: [
-                { name: "cancel", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_cancel", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "cancel" }] } },
+                { name: "confirm_booking", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_confirm", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "confirm_booking" }] } },
+                { name: "change_time", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_change", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "change_time" }] } },
+                { name: "cancel", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_cancel", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "cancel" }] } },
+                { name: "price_plans", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_price", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "price_plans" }] } },
+                { name: "tier_starter", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_st", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "tier_starter" }] } },
+                { name: "tier_growth", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_g", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "tier_growth" }] } },
+                { name: "tier_enterprise", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_e", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "tier_enterprise" }] } },
               ],
             },
           },
         },
       },
       {
-        id: "n_tap_out",
+        id: "n_conf_out",
         type: "telegram_output",
-        position: { x: 1040, y: 260 },
+        position: { x: 760, y: 500 },
         data: {
-          label: "Edit tapped message",
+          label: "Confirm edit",
           config: {
-            text: "{{ step.n_ag1.text }}",
-            action: "typing",
+            text: "✅ Confirmed!\n\nYour demo is booked with a Genzid specialist, who will message you here to prepare.\n\nReply here anytime to change or cancel.",
             editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
             keyboard: { inline: true, rows: [] },
           },
         },
       },
       {
-        id: "n_cancel_out",
-        type: "telegram_output",
-        position: { x: 1040, y: 400 },
+        id: "n_log_conf",
+        type: "data_store",
+        position: { x: 1000, y: 500 },
         data: {
-          label: "Delete tapped message",
+          label: "Log confirmed",
           config: {
-            text: "{{ step.n_ag1.text }}",
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { status: "confirmed", last_contact_at: "{{ globals.ts }}" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_chg_out",
+        type: "telegram_output",
+        position: { x: 760, y: 640 },
+        data: {
+          label: "Change edit",
+          config: {
+            text: "Sure — tell me the time that suits you best (e.g. \"2 PM Thursday\") and I'll re-propose your demo.",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: { inline: true, rows: [] },
+          },
+        },
+      },
+      {
+        id: "n_cxl_out",
+        type: "telegram_output",
+        position: { x: 760, y: 780 },
+        data: {
+          label: "Cancel delete",
+          config: {
+            text: "",
             deleteMessage: true,
             editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
           },
         },
       },
+      {
+        id: "n_log_cxl",
+        type: "data_store",
+        position: { x: 1000, y: 780 },
+        data: {
+          label: "Log cancelled",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { status: "no_booking", last_contact_at: "{{ globals.ts }}" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_price_out",
+        type: "telegram_output",
+        position: { x: 760, y: 920 },
+        data: {
+          label: "Price & plans",
+          config: {
+            text: "💰 Genzid pricing & plans\n\n🟢 Starter — Automation Agent for a single workflow\n🟡 Growth — AI Customer Support Copilot + Sales & Lead CRM\n🔵 Enterprise — Analytics & Reporting Suite + API Integration Platform\n\nPick a tier to lock it in:",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "🟢 Starter", callback_data: "tier_starter" }], [{ text: "🟡 Growth", callback_data: "tier_growth" }], [{ text: "🔵 Enterprise", callback_data: "tier_enterprise" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tier_st_out",
+        type: "telegram_output",
+        position: { x: 760, y: 1060 },
+        data: {
+          label: "Starter selected",
+          config: {
+            text: "Starter selected — Automation Agent for your first workflow.\n\nReady to book your demo?",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tier_st_log",
+        type: "data_store",
+        position: { x: 1000, y: 1060 },
+        data: {
+          label: "Log budget Starter",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { budget_tier: "Starter" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_tier_g_out",
+        type: "telegram_output",
+        position: { x: 760, y: 1180 },
+        data: {
+          label: "Growth selected",
+          config: {
+            text: "Growth selected — AI Customer Support Copilot + Sales & Lead CRM.\n\nReady to book your demo?",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tier_g_log",
+        type: "data_store",
+        position: { x: 1000, y: 1180 },
+        data: {
+          label: "Log budget Growth",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { budget_tier: "Growth" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_tier_e_out",
+        type: "telegram_output",
+        position: { x: 760, y: 1300 },
+        data: {
+          label: "Enterprise selected",
+          config: {
+            text: "Enterprise selected — Analytics & Reporting Suite + API Integration Platform.\n\nReady to book your demo?",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tier_e_log",
+        type: "data_store",
+        position: { x: 1000, y: 1300 },
+        data: {
+          label: "Log budget Enterprise",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { budget_tier: "Enterprise" },
+            retryCount: 1,
+          },
+        },
+      },
     ],
     edges: [
-      { id: "e1", source: "n_tg1", target: "n_wait1" },
-      { id: "e2", source: "n_wait1", target: "n_ag1" },
-      { id: "e3", source: "n_mem1", target: "n_ag1", targetHandle: "memory" },
-      { id: "e4", source: "n_ag1", target: "n_kind" },
-      { id: "e5", source: "n_kind", sourceHandle: "message", target: "n_msg_out" },
-      { id: "e6", source: "n_kind", sourceHandle: "callback_query", target: "n_tap" },
-      { id: "e7", source: "n_tap", sourceHandle: "default", target: "n_tap_out" },
-      { id: "e8", source: "n_tap", sourceHandle: "cancel", target: "n_cancel_out" },
+      { id: "g1", source: "n_tg1", target: "n_wait1" },
+      { id: "g2", source: "n_wait1", target: "n_kind" },
+      { id: "g3", source: "n_mem1", target: "n_ag1", targetHandle: "memory" },
+      { id: "g4", source: "n_kind", sourceHandle: "message", target: "n_ag1" },
+      { id: "g5", source: "n_ag1", target: "n_offer" },
+      { id: "g6", source: "n_offer", sourceHandle: "default", target: "n_reply" },
+      { id: "g7", source: "n_offer", sourceHandle: "offer", target: "n_parse" },
+      { id: "g8", source: "n_parse", target: "n_prop" },
+      { id: "g9", source: "n_prop", target: "n_log_offer" },
+      { id: "g10", source: "n_kind", sourceHandle: "callback_query", target: "n_tap" },
+      { id: "g11", source: "n_tap", sourceHandle: "confirm_booking", target: "n_conf_out" },
+      { id: "g12", source: "n_conf_out", target: "n_log_conf" },
+      { id: "g13", source: "n_tap", sourceHandle: "change_time", target: "n_chg_out" },
+      { id: "g14", source: "n_tap", sourceHandle: "cancel", target: "n_cxl_out" },
+      { id: "g15", source: "n_cxl_out", target: "n_log_cxl" },
+      { id: "g16", source: "n_tap", sourceHandle: "price_plans", target: "n_price_out" },
+      { id: "g17", source: "n_tap", sourceHandle: "tier_starter", target: "n_tier_st_out" },
+      { id: "g18", source: "n_tier_st_out", target: "n_tier_st_log" },
+      { id: "g19", source: "n_tap", sourceHandle: "tier_growth", target: "n_tier_g_out" },
+      { id: "g20", source: "n_tier_g_out", target: "n_tier_g_log" },
+      { id: "g21", source: "n_tap", sourceHandle: "tier_enterprise", target: "n_tier_e_out" },
+      { id: "g22", source: "n_tier_e_out", target: "n_tier_e_log" },
     ],
   },
   {

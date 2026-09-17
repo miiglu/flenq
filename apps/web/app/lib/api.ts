@@ -147,6 +147,9 @@ export interface TableColumn {
   name: string;
   type: TableColumnType;
   required?: boolean;
+  primary?: boolean;
+  unique?: boolean;
+  default?: unknown;
 }
 
 export interface DatabaseTableInfo {

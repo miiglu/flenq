@@ -77,6 +77,14 @@ function cellValue(v: unknown): string {
   return String(v);
 }
 
+/** Render a column's stored default as editable text in the schema modal. */
+function defaultDisplay(c: TableColumn): string {
+  const d = c.default;
+  if (d === null || d === undefined) return "";
+  if (typeof d === "object") return JSON.stringify(d);
+  return String(d);
+}
+
 function castColumn(v: string, type: TableColumnType): unknown {
   const t = v.trim();
   if (type === "number") {
@@ -116,7 +124,7 @@ export default function Database() {
   const [createOpen, setCreateOpen] = useState(false);
   const [createPreset, setCreatePreset] = useState<{ name: string; table: DatabaseTableInfo } | null>(null);
   const [createName, setCreateName] = useState("");
-  const [cols, setCols] = useState<TableColumn[]>([{ name: "", type: "text", required: false }]);
+  const [cols, setCols] = useState<TableColumn[]>([{ name: "", type: "text", required: false, primary: false, unique: false, default: "" }]);
 
   const [rowOpen, setRowOpen] = useState(false);
   const [rowValues, setRowValues] = useState<Record<string, string>>({});
@@ -210,8 +218,8 @@ export default function Database() {
     setCreateName(preset?.name ?? "");
     setCols(
       preset && preset.table.columns.length
-        ? preset.table.columns.map((c) => ({ ...c }))
-        : [{ name: "", type: "text", required: false }],
+        ? preset.table.columns.map((c) => ({ name: c.name, type: c.type, required: c.required ?? false, primary: c.primary ?? false, unique: c.unique ?? false, default: defaultDisplay(c) }))
+        : [{ name: "", type: "text", required: false, primary: false, unique: false, default: "" }],
     );
     setCreateOpen(true);
   }, []);
@@ -247,9 +255,33 @@ export default function Database() {
       setError("Table name must start with a letter or underscore, then letters/digits/underscores (max 64 chars).");
       return;
     }
-    const columns = cols
-      .filter((c) => c.name.trim())
-      .map((c) => ({ name: c.name.trim(), type: c.type, required: c.required }));
+    const columns: TableColumn[] = [];
+    for (const c of cols) {
+      const n = c.name.trim();
+      if (!n) continue;
+      const type = c.type;
+      const required = !!(c.required || c.primary);
+      const primary = !!c.primary;
+      const unique = !!(c.unique || primary);
+      // `c.default` is the raw string from the text field; cast to the column type
+      const rawDefault = typeof c.default === "string" ? c.default : defaultDisplay(c as TableColumn);
+      let def: unknown = undefined;
+      if (rawDefault.trim() !== "") {
+        try {
+          def = castColumn(rawDefault, type);
+        } catch (e) {
+          setError(`Default for "${n}" ${e instanceof Error ? e.message : "is invalid"}`);
+          return;
+        }
+        // castColumn returns undefined for empty number/json; treat that as "no default"
+        if (def === undefined) def = undefined;
+      }
+      const col: TableColumn = { name: n, type, required };
+      if (primary) col.primary = true;
+      if (unique) col.unique = true;
+      if (def !== undefined) col.default = def;
+      columns.push(col);
+    }
     if (columns.length === 0) {
       setError("Add at least one column.");
       return;
@@ -312,7 +344,17 @@ export default function Database() {
   }, []);
 
   const openRow = useCallback(() => {
-    setRowValues(Object.fromEntries(displayColumns.map((c) => [c.name, ""])));
+    const initial: Record<string, string> = {};
+    for (const c of displayColumns) {
+      const tc = c as TableColumn;
+      if (tc.default !== undefined && tc.default !== null) {
+        const s = defaultDisplay(tc);
+        initial[c.name] = s;
+      } else {
+        initial[c.name] = c.type === "boolean" ? "false" : "";
+      }
+    }
+    setRowValues(initial);
     setRowErrors({});
     setRowOpen(true);
   }, [displayColumns]);
@@ -322,8 +364,11 @@ export default function Database() {
     const values: Record<string, unknown> = {};
     const errs: Record<string, string> = {};
     for (const c of displayColumns) {
+      const tc = c as TableColumn;
       const raw = rowValues[c.name] ?? "";
-      if (c.required && raw.trim() === "") {
+      const hasDefault = tc.default !== undefined;
+      const isRequired = !!(tc.required || tc.primary);
+      if (isRequired && raw.trim() === "" && !hasDefault) {
         errs[c.name] = "Required";
         continue;
       }
@@ -506,12 +551,20 @@ export default function Database() {
                     {displayColumns.length > 0 ? (
                       <>
                         <div style={{ padding: "0.5rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-00)", display: "flex", flexWrap: "wrap", gap: "0.25rem" }}>
-                          {displayColumns.map((c) => (
-                            <Tag key={c.name} type={c.required ? "red" : "teal"} size="sm">
-                              {c.name} : {TYPE_LABEL[c.type]}
-                              {c.required ? " *" : ""}
-                            </Tag>
-                          ))}
+                          {displayColumns.map((c) => {
+                            const tc = c as TableColumn;
+                            const isPk = !!tc.primary;
+                            const isUq = !!(tc.unique || isPk);
+                            const isReq = !!(tc.required || isPk);
+                            return (
+                              <Tag key={c.name} type={isPk ? "purple" : isReq ? "red" : isUq ? "warm-gray" : "teal"} size="sm">
+                                {c.name} : {TYPE_LABEL[c.type]}
+                                {isPk ? " PK" : isUq ? " UQ" : ""}
+                                {isReq && !isPk ? " *" : ""}
+                                {tc.default !== undefined ? ` = ${String(defaultDisplay(tc)).slice(0, 20)}` : ""}
+                              </Tag>
+                            );
+                          })}
                         </div>
                         <div style={{ overflowX: "auto" }}>
                           {detailLoading ? (
@@ -593,36 +646,85 @@ export default function Database() {
           <TextInput id="table-name" labelText="Table name" value={createName} disabled={!!createPreset} onChange={(e) => setCreateName(e.target.value)} placeholder="users, orders, tickets…" />
           <div>
             <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: "0 0 0.5rem" }}>Columns</p>
+            <p style={{ fontSize: "0.6875rem", color: "var(--cds-text-secondary)", margin: "0 0 0.75rem" }}>
+              Required = NOT NULL, Primary = PK (implies Required + Unique), Unique enforces no duplicates, Default fills when empty.
+            </p>
             <Stack gap={3}>
               {cols.map((c, idx) => (
-                <div key={idx} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 150px 120px 40px", gap: "0.5rem", alignItems: "flex-end" }}>
-                  <TextInput
-                    id={`col-name-${idx}`}
-                    labelText={idx === 0 ? "Column name" : ""}
-                    value={c.name}
-                    placeholder="column"
-                    invalid={!!colNameErrs[idx]}
-                    invalidText={colNameErrs[idx]}
-                    onChange={(e) => setColAt(idx, { name: e.target.value })}
-                  />
-                  <Dropdown
-                    id={`col-type-${idx}`}
-                    titleText=""
-                    label={TYPE_LABEL[c.type]}
-                    items={(Object.keys(TYPE_LABEL) as TableColumnType[]).map((t) => ({ id: t, text: TYPE_LABEL[t] }))}
-                    itemToString={(i) => (i ? i.text : "")}
-                    selectedItem={{ id: c.type, text: TYPE_LABEL[c.type] }}
-                    onChange={({ selectedItem }) => {
-                      if (selectedItem?.id) setColAt(idx, { type: selectedItem.id as TableColumnType });
-                    }}
-                    size="sm"
-                  />
-                  <Checkbox id={`col-required-${idx}`} labelText="Required" checked={c.required ?? false} onChange={(e) => setColAt(idx, { required: e.target.checked })} />
-                  <Button kind="ghost" size="sm" renderIcon={TrashCan} iconDescription="Remove column" hasIconOnly disabled={cols.length <= 1} onClick={() => setCols((prev) => prev.filter((_, i) => i !== idx))} />
+                <div key={idx} style={{ border: "1px solid var(--cds-border-subtle-00)", borderRadius: 6, padding: "0.75rem", background: "var(--cds-layer-01)" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 140px 40px", gap: "0.5rem", alignItems: "flex-end" }}>
+                    <TextInput
+                      id={`col-name-${idx}`}
+                      labelText={idx === 0 ? "Column name" : ""}
+                      value={c.name}
+                      placeholder="column"
+                      invalid={!!colNameErrs[idx]}
+                      invalidText={colNameErrs[idx]}
+                      onChange={(e) => setColAt(idx, { name: e.target.value })}
+                    />
+                    <Dropdown
+                      id={`col-type-${idx}`}
+                      titleText={idx === 0 ? "Type" : ""}
+                      label={TYPE_LABEL[c.type]}
+                      items={(Object.keys(TYPE_LABEL) as TableColumnType[]).map((t) => ({ id: t, text: TYPE_LABEL[t] }))}
+                      itemToString={(i) => (i ? i.text : "")}
+                      selectedItem={{ id: c.type, text: TYPE_LABEL[c.type] }}
+                      onChange={({ selectedItem }) => {
+                        if (selectedItem?.id) setColAt(idx, { type: selectedItem.id as TableColumnType });
+                      }}
+                      size="sm"
+                    />
+                    <Button kind="ghost" size="sm" renderIcon={TrashCan} iconDescription="Remove column" hasIconOnly disabled={cols.length <= 1} onClick={() => setCols((prev) => prev.filter((_, i) => i !== idx))} />
+                  </div>
+                  <div style={{ display: "flex", gap: "1rem", alignItems: "flex-start", marginTop: "0.75rem", flexWrap: "wrap" }}>
+                    <Checkbox
+                      id={`col-required-${idx}`}
+                      labelText="Required"
+                      checked={!!(c.required || c.primary)}
+                      disabled={!!c.primary}
+                      onChange={(e) => setColAt(idx, { required: e.target.checked })}
+                    />
+                    <Checkbox
+                      id={`col-primary-${idx}`}
+                      labelText="Primary"
+                      checked={!!c.primary}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setColAt(idx, { primary: checked, required: checked ? true : c.required, unique: checked ? true : c.unique });
+                      }}
+                    />
+                    <Checkbox
+                      id={`col-unique-${idx}`}
+                      labelText="Unique"
+                      checked={!!(c.unique || c.primary)}
+                      disabled={!!c.primary}
+                      onChange={(e) => setColAt(idx, { unique: e.target.checked })}
+                    />
+                    <div style={{ flex: 1, minWidth: 140 }}>
+                      <TextInput
+                        id={`col-default-${idx}`}
+                        labelText=""
+                        placeholder={
+                          c.type === "number"
+                            ? "default: 0"
+                            : c.type === "boolean"
+                              ? "default: false"
+                              : c.type === "json"
+                                ? "default: {}"
+                                : c.type === "datetime"
+                                  ? "default: 2024-01-01T00:00:00Z"
+                                  : "default value"
+                        }
+                        value={typeof c.default === "string" ? (c.default as string) : defaultDisplay(c as TableColumn)}
+                        onChange={(e) => setColAt(idx, { default: e.target.value })}
+                        size="sm"
+                      />
+                    </div>
+                  </div>
                 </div>
               ))}
             </Stack>
-            <Button kind="tertiary" size="sm" renderIcon={Add} style={{ marginTop: "0.5rem" }} onClick={() => setCols((prev) => [...prev, { name: "", type: "text", required: false }])}>
+            <Button kind="tertiary" size="sm" renderIcon={Add} style={{ marginTop: "0.5rem" }} onClick={() => setCols((prev) => [...prev, { name: "", type: "text", required: false, primary: false, unique: false, default: "" }])}>
               Add column
             </Button>
           </div>
@@ -640,30 +742,53 @@ export default function Database() {
       >
         {selectionError && <InlineNotification kind="error" title="Invalid value" subtitle={selectionError} lowContrast />}
         <Stack gap={4}>
-          {displayColumns.map((c) =>
-            c.type === "boolean" ? (
-              <Dropdown
-                key={c.name}
-                id={`row-${c.name}`}
-                titleText={`${c.name}${c.required ? " *" : ""}`}
-                label={rowValues[c.name] === "true" ? "true" : "false"}
-                items={[{ id: "true", text: "true" }, { id: "false", text: "false" }]}
-                itemToString={(i) => (i ? i.text : "")}
-                selectedItem={{ id: rowValues[c.name] === "true" ? "true" : "false", text: rowValues[c.name] === "true" ? "true" : "false" }}
-                onChange={({ selectedItem }) => setRowValues((prev) => ({ ...prev, [c.name]: selectedItem?.id ?? "" }))}
-                size="sm"
-              />
+          {displayColumns.map((c) => {
+            const tc = c as TableColumn;
+            const isPk = !!tc.primary;
+            const isReq = !!(tc.required || isPk);
+            const hasDef = tc.default !== undefined;
+            const suffix = `${isPk ? " (PK)" : tc.unique ? " (UQ)" : ""}${isReq ? " *" : ""}${hasDef ? ` [default: ${defaultDisplay(tc)}]` : ""}`;
+            const invalid = rowErrors[c.name];
+            return c.type === "boolean" ? (
+              <div key={c.name}>
+                <Dropdown
+                  id={`row-${c.name}`}
+                  titleText={`${c.name}${suffix}`}
+                  label={rowValues[c.name] === "true" ? "true" : "false"}
+                  items={[{ id: "true", text: "true" }, { id: "false", text: "false" }]}
+                  itemToString={(i) => (i ? i.text : "")}
+                  selectedItem={{ id: rowValues[c.name] === "true" ? "true" : "false", text: rowValues[c.name] === "true" ? "true" : "false" }}
+                  onChange={({ selectedItem }) => setRowValues((prev) => ({ ...prev, [c.name]: selectedItem?.id ?? "" }))}
+                  size="sm"
+                  invalid={!!invalid}
+                  invalidText={invalid}
+                />
+                {hasDef && <p style={{ fontSize: "0.6875rem", color: "var(--cds-text-secondary)", marginTop: 2 }}>Default: {defaultDisplay(tc)} — leave as is to use default</p>}
+              </div>
             ) : (
-              <TextInput
-                key={c.name}
-                id={`row-${c.name}`}
-                labelText={`${c.name}${c.required ? " *" : ""}`}
-                placeholder={c.type === "number" ? "42" : c.type === "datetime" ? "2024-01-01T12:00:00" : c.type === "json" ? "{ }" : "value"}
-                value={rowValues[c.name] ?? ""}
-                onChange={(e) => setRowValues((prev) => ({ ...prev, [c.name]: e.target.value }))}
-              />
-            ),
-          )}
+              <div key={c.name}>
+                <TextInput
+                  id={`row-${c.name}`}
+                  labelText={`${c.name}${suffix}`}
+                  placeholder={
+                    hasDef
+                      ? `default: ${defaultDisplay(tc)}`
+                      : c.type === "number"
+                        ? "42"
+                        : c.type === "datetime"
+                          ? "2024-01-01T12:00:00"
+                          : c.type === "json"
+                            ? "{ }"
+                            : "value"
+                  }
+                  value={rowValues[c.name] ?? ""}
+                  onChange={(e) => setRowValues((prev) => ({ ...prev, [c.name]: e.target.value }))}
+                  invalid={!!invalid}
+                  invalidText={invalid}
+                />
+              </div>
+            );
+          })}
         </Stack>
       </Modal>
 

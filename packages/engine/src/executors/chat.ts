@@ -52,7 +52,12 @@ export interface ChatAdapter {
  */
 export const chatInputExecutor: Executor = async (input: ExecutorInput): Promise<Record<string, unknown>> => {
   return runExecutor(input, async (config) => {
-    const channel = (input.input?.channel as string | undefined) ?? field<string>(config, "channel", "web-chat");
+    // Inbound event's channel wins (real runs); then the block's pinned type
+    // (telegram_input never falls back to web-chat — the visible bug on test
+    // runs via /test-node, where there's no inbound event); then config.
+    const pinnedChannel =
+      input.nodeType === "telegram_input" || input.nodeType === "telegram_output" ? "telegram" : undefined;
+    const channel = (input.input?.channel as string | undefined) ?? pinnedChannel ?? field<string>(config, "channel", "web-chat");
     // Inbound from ChatSession DO is InboundEvent { message:{text, media}, payload, ... } or {text} or {message:string}
     const raw = (input.input?.message ?? input.input?.text ?? input.input?.payload ?? input.config.message) as unknown;
     let message: string | undefined;
