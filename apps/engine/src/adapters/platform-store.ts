@@ -260,6 +260,8 @@ export interface TableColumn {
   unique?: boolean;
   /** Literal default value applied when a row omits this column. */
   default?: unknown;
+  /** Indexed — creates a SQLite json_extract index for fast WHERE filtering. */
+  indexed?: boolean;
 }
 export interface TableInfo {
   name: string;
@@ -300,13 +302,36 @@ export function validateColumns(input: unknown): TableColumn[] {
     const primary = c.primary === true;
     const unique = primary || c.unique === true;
     const required = primary || c.required === true;
+    const indexed = c.indexed === true;
     const entry: TableColumn = { name, type, required };
     if (primary) entry.primary = true;
     if (unique) entry.unique = true;
+    if (indexed) entry.indexed = true;
     if (c.default !== undefined) entry.default = c.default;
     columns.push(entry);
   }
   return columns;
+}
+
+function indexName(tableName: string, columnName: string): string {
+  return `idx_${tableName}_${columnName}`;
+}
+
+function syncColumnIndexes(sql: SqlLike, tableName: string, columns: TableColumn[]): void {
+  for (const col of columns) {
+    const name = indexName(tableName, col.name);
+    if (col.indexed) {
+      // Expression index on the JSON field, scoped by owner_id+table_name for the common filtered query
+      sql.exec(`CREATE INDEX IF NOT EXISTS "${name}" ON data_records(owner_id, table_name, json_extract(record_json, '$.${col.name}'))`);
+    } else {
+      // Remove index if it was previously created and user unchecked it (also handles re-definition)
+      try {
+        sql.exec(`DROP INDEX IF EXISTS "${name}"`);
+      } catch {
+        // older SQLite without IF EXISTS on DROP INDEX - ignore
+      }
+    }
+  }
 }
 
 const isEmptyValue = (v: unknown): boolean =>
@@ -458,6 +483,17 @@ export function createTableSql(sql: SqlLike, ownerId: string, tableName: string,
   ensureSchemaSql(sql);
   const name = validateTableName(tableName);
   const cols = validateColumns(columns);
+  // capture previous indexed columns to clean up removed indexes on re-definition
+  const prev = (() => {
+    try {
+      const r = sql
+        .exec("SELECT columns_json FROM data_tables WHERE owner_id = ? AND table_name = ?", ownerId, name)
+        .toArray() as Array<{ columns_json: string }>;
+      return r.length ? (JSON.parse(r[0].columns_json) as TableColumn[]) : [];
+    } catch {
+      return [];
+    }
+  })();
   sql.exec(
     `INSERT INTO data_tables (owner_id, table_name, columns_json) VALUES (?, ?, ?)
      ON CONFLICT(owner_id, table_name) DO UPDATE SET columns_json = excluded.columns_json, updated_at = datetime('now')`,
@@ -465,6 +501,16 @@ export function createTableSql(sql: SqlLike, ownerId: string, tableName: string,
     name,
     JSON.stringify(cols),
   );
+  // sync indexes: create for newly indexed, drop for un-indexed or removed columns
+  const nextByName = new Map(cols.map((c) => [c.name, c]));
+  for (const p of prev) {
+    if (p.indexed && !nextByName.get(p.name)?.indexed) {
+      try {
+        sql.exec(`DROP INDEX IF EXISTS "${indexName(name, p.name)}"`);
+      } catch {}
+    }
+  }
+  syncColumnIndexes(sql, name, cols);
   const created = getTableSql(sql, ownerId, name);
   if (!created) throw new Error("table create failed");
   return created;
@@ -474,6 +520,24 @@ export function createTableSql(sql: SqlLike, ownerId: string, tableName: string,
 export function dropTableSql(sql: SqlLike, ownerId: string, tableName: string): { ok: true; removed: number } {
   ensureSchemaSql(sql);
   const name = validateTableName(tableName);
+  // drop per-column indexes for this table (best-effort)
+  const prev = (() => {
+    try {
+      const r = sql
+        .exec("SELECT columns_json FROM data_tables WHERE owner_id = ? AND table_name = ?", ownerId, name)
+        .toArray() as Array<{ columns_json: string }>;
+      return r.length ? (JSON.parse(r[0].columns_json) as TableColumn[]) : [];
+    } catch {
+      return [];
+    }
+  })();
+  for (const c of prev) {
+    if (c.indexed) {
+      try {
+        sql.exec(`DROP INDEX IF EXISTS "${indexName(name, c.name)}"`);
+      } catch {}
+    }
+  }
   sql.exec("DELETE FROM data_tables WHERE owner_id = ? AND table_name = ?", ownerId, name);
   const rows = sql
     .exec("SELECT record_json FROM data_records WHERE owner_id = ? AND table_name = ?", ownerId, name)
@@ -536,4 +600,313 @@ export function deleteRowSql(
   sql.exec("DELETE FROM data_records WHERE owner_id = ? AND table_name = ? AND id = ?", ownerId, tableName, id);
   addQuota(sql, ownerId, -byteLength(found[0].record_json));
   return { affected: 1 };
+}
+
+// ── SQL console (proper SQL, scoped per owner) ───────────────────────────
+
+function stripQuotes(s: string): string {
+  const t = s.trim();
+  if ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith('"') && t.endsWith('"')) || (t.startsWith("`") && t.endsWith("`"))) {
+    return t.slice(1, -1).replace(/''/g, "'").replace(/""/g, '"');
+  }
+  return t;
+}
+
+function parseSqlValue(raw: string): unknown {
+  const t = raw.trim();
+  if (/^NULL$/i.test(t)) return null;
+  if (/^TRUE$/i.test(t)) return true;
+  if (/^FALSE$/i.test(t)) return false;
+  if ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith('"') && t.endsWith('"'))) {
+    return stripQuotes(t);
+  }
+  if (t.startsWith("{") || t.startsWith("[")) {
+    try {
+      return JSON.parse(t);
+    } catch {
+      return stripQuotes(t);
+    }
+  }
+  const n = Number(t);
+  if (!Number.isNaN(n) && t !== "") return n;
+  return stripQuotes(t);
+}
+
+function sqlTypeToColumnType(t: string): TableColumnType {
+  const u = t.toUpperCase();
+  if (["TEXT", "VARCHAR", "CHAR", "CLOB"].some((k) => u.includes(k))) return "text";
+  if (["INT", "INTEGER", "NUMBER", "REAL", "FLOAT", "DOUBLE", "NUMERIC", "DECIMAL"].some((k) => u.includes(k))) return "number";
+  if (["BOOL", "BOOLEAN"].some((k) => u.includes(k))) return "boolean";
+  if (["DATETIME", "DATE", "TIMESTAMP", "TIME"].some((k) => u.includes(k))) return "datetime";
+  if (["JSON"].some((k) => u.includes(k))) return "json";
+  return "text";
+}
+
+function splitTopLevel(s: string, sep = ","): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let inS = false;
+  let inD = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "'" && !inD) {
+      if (s[i + 1] === "'") {
+        cur += "''";
+        i++;
+        continue;
+      }
+      inS = !inS;
+    } else if (ch === '"' && !inS) {
+      inD = !inD;
+    }
+    if (!inS && !inD) {
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      else if (ch === sep && depth === 0) {
+        out.push(cur.trim());
+        cur = "";
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function parseCreateTableColumns(defs: string): TableColumn[] {
+  const parts = splitTopLevel(defs, ",");
+  const cols: TableColumn[] = [];
+  for (const part of parts) {
+    const p = part.trim();
+    if (!p) continue;
+    // table-level constraints: INDEX(col), UNIQUE(col), PRIMARY KEY(col) — handle as indexed/unique
+    const idxM = p.match(/^INDEX\s*\(\s*["`']?(\w+)["`']?\s*\)$/i);
+    if (idxM) {
+      const c = cols.find((x) => x.name === idxM[1]);
+      if (c) c.indexed = true;
+      continue;
+    }
+    const uniqM = p.match(/^UNIQUE\s*\(\s*["`']?(\w+)["`']?\s*\)$/i);
+    if (uniqM) {
+      const c = cols.find((x) => x.name === uniqM[1]);
+      if (c) c.unique = true;
+      continue;
+    }
+    // normal column
+    const m = p.match(/^["`']?(\w+)["`']?\s+(\w+)(.*)$/s);
+    if (!m) continue;
+    const name = m[1];
+    const typeRaw = m[2];
+    const rest = (m[3] ?? "").toUpperCase();
+    const type = sqlTypeToColumnType(typeRaw);
+    const primary = /PRIMARY\s+KEY/.test(rest);
+    const unique = primary || /UNIQUE/.test(rest);
+    const required = primary || /NOT\s+NULL/.test(rest);
+    const indexed = /INDEXED/.test(rest) || /\bINDEX\b/.test(rest);
+    let def: unknown = undefined;
+    const defM = p.match(/DEFAULT\s+(.+)$/i);
+    if (defM) {
+      let raw = defM[1].trim().replace(/,.*$/, "").trim();
+      // strip trailing constraint keywords after default value
+      raw = raw.replace(/\s+(PRIMARY|UNIQUE|NOT|INDEXED|INDEX).*/i, "").trim();
+      def = parseSqlValue(raw);
+    }
+    const col: TableColumn = { name, type, required };
+    if (primary) col.primary = true;
+    if (unique) col.unique = true;
+    if (indexed) col.indexed = true;
+    if (def !== undefined) col.default = def;
+    cols.push(col);
+  }
+  return cols;
+}
+
+function parseWhereToJson(where: string | undefined): string | undefined {
+  if (!where) return undefined;
+  const w = where.trim();
+  if (!w) return undefined;
+  if (w.startsWith("{")) return w;
+  // simple AND of col = value
+  const obj: Record<string, unknown> = {};
+  const conds = w.split(/\s+AND\s+/i);
+  for (const c of conds) {
+    const m = c.trim().match(/^["`']?(\w+)["`']?\s*=\s*(.+)$/);
+    if (!m) throw new Error(`Unsupported WHERE condition: ${c} (only col = value AND ... supported)`);
+    const k = m[1];
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`Invalid filter field: ${k}`);
+    obj[k] = parseSqlValue(m[2].trim());
+  }
+  return JSON.stringify(obj);
+}
+
+function parseColumnsList(s: string): string | undefined {
+  const t = s.trim();
+  if (t === "*") return undefined;
+  return t;
+}
+
+/** Execute one SQL statement from the console, scoped to `ownerId`. Supports a
+ *  small production-grade dialect for logical tables stored as JSON:
+ *  CREATE TABLE, DROP TABLE, CREATE INDEX, DROP INDEX, INSERT, SELECT, UPDATE, DELETE.
+ *  All operations are owner-scoped and quota-aware; raw sql.exec is never exposed. */
+export async function executeSqlConsole(
+  sql: SqlLike,
+  ownerId: string,
+  rawSql: string,
+): Promise<{ ok: true; result?: unknown; rows?: unknown[]; columns?: string[] } | { ok: false; error: string }> {
+  ensureSchemaSql(sql);
+  let s = rawSql.trim();
+  if (!s) return { ok: false, error: "Empty SQL" };
+  // single statement only
+  s = s.replace(/;\s*$/, "").trim();
+  if (s.includes(";")) return { ok: false, error: "Only one statement per execution (remove extra ';')" };
+
+  try {
+    // CREATE TABLE
+    if (/^CREATE\s+TABLE/i.test(s)) {
+      const m = s.match(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`']?(\w+)["`']?\s*\((.*)\)\s*$/is);
+      if (!m) throw new Error("Invalid CREATE TABLE syntax. Example: CREATE TABLE leads (chat_id TEXT PRIMARY KEY, status TEXT DEFAULT 'open' INDEXED)");
+      const table = validateTableName(m[1]);
+      const cols = parseCreateTableColumns(m[2]);
+      if (!cols.length) throw new Error("CREATE TABLE needs at least one column");
+      const info = createTableSql(sql, ownerId, table, cols);
+      return { ok: true, result: info };
+    }
+    // DROP TABLE
+    if (/^DROP\s+TABLE/i.test(s)) {
+      const m = s.match(/^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?["`']?(\w+)["`']?\s*$/i);
+      if (!m) throw new Error("Invalid DROP TABLE syntax. Example: DROP TABLE leads");
+      const table = validateTableName(m[1]);
+      const res = dropTableSql(sql, ownerId, table);
+      return { ok: true, result: res };
+    }
+    // CREATE INDEX
+    if (/^CREATE\s+INDEX/i.test(s)) {
+      const m = s.match(/^CREATE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"?(\w+)"?\s+)?ON\s+["`']?(\w+)["`']?\s*\(\s*["`']?(\w+)["`']?\s*\)/i);
+      if (!m) throw new Error("Invalid CREATE INDEX syntax. Example: CREATE INDEX idx_leads_status ON leads(status) or CREATE INDEX ON leads(status)");
+      const table = validateTableName(m[2]);
+      const col = validateTableName(m[3]);
+      const info = getTableSql(sql, ownerId, table);
+      if (!info || !info.defined) throw new Error(`Table not found: ${table} (create it first)`);
+      const cols = info.columns.map((c) => (c.name === col ? { ...c, indexed: true } : c));
+      if (!cols.some((c) => c.name === col)) throw new Error(`Column not found: ${col}`);
+      const updated = createTableSql(sql, ownerId, table, cols);
+      return { ok: true, result: updated };
+    }
+    // DROP INDEX
+    if (/^DROP\s+INDEX/i.test(s)) {
+      // supports DROP INDEX idx_name  or DROP INDEX ON table(col) or DROP INDEX idx_table_col
+      const onM = s.match(/^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?ON\s+["`']?(\w+)["`']?\s*\(\s*["`']?(\w+)["`']?\s*\)/i);
+      if (onM) {
+        const table = validateTableName(onM[1]);
+        const col = validateTableName(onM[2]);
+        const info = getTableSql(sql, ownerId, table);
+        if (!info || !info.defined) throw new Error(`Table not found: ${table}`);
+        const cols = info.columns.map((c) => (c.name === col ? { ...c, indexed: undefined } : c));
+        const updated = createTableSql(sql, ownerId, table, cols.map(({ indexed, ...rest }) => (indexed ? { ...rest, indexed } : rest)));
+        // also drop the physical index
+        try {
+          sql.exec(`DROP INDEX IF EXISTS "${indexName(table, col)}"`);
+        } catch {}
+        return { ok: true, result: updated };
+      }
+      const m = s.match(/^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?["`']?(\w+)["`']?\s*$/i);
+      if (!m) throw new Error("Invalid DROP INDEX syntax. Example: DROP INDEX idx_leads_status or DROP INDEX ON leads(status)");
+      const idx = m[1];
+      // idx_table_col format
+      const parts = idx.replace(/^idx_/, "").split("_");
+      if (parts.length >= 2) {
+        const col = parts.pop() as string;
+        const table = parts.join("_");
+        try {
+          validateTableName(table);
+          validateTableName(col);
+          const info = getTableSql(sql, ownerId, table);
+          if (info?.defined) {
+            const cols = info.columns.map((c) => (c.name === col ? { ...c, indexed: undefined } : c));
+            createTableSql(
+              sql,
+              ownerId,
+              table,
+              cols.map(({ indexed, ...rest }) => (indexed ? { ...rest, indexed: true } : rest)),
+            );
+          }
+        } catch {}
+      }
+      try {
+        sql.exec(`DROP INDEX IF EXISTS "${idx}"`);
+      } catch {}
+      return { ok: true, result: { dropped: idx } };
+    }
+    // SELECT
+    if (/^SELECT\s+/i.test(s)) {
+      const m = s.match(/^SELECT\s+(.+?)\s+FROM\s+["`']?(\w+)["`']?(?:\s+WHERE\s+(.+?))?(?:\s+LIMIT\s+(\d+))?\s*$/is);
+      if (!m) throw new Error("Invalid SELECT syntax. Example: SELECT * FROM leads WHERE status = 'open' LIMIT 50");
+      const colsRaw = m[1].trim();
+      const table = validateTableName(m[2]);
+      const whereRaw = m[3]?.trim();
+      const limit = m[4] ? Number(m[4]) : 50;
+      const where = parseWhereToJson(whereRaw);
+      const columns = parseColumnsList(colsRaw);
+      const res = await platformQuerySql(sql, { ownerId, tableName: table, where, columns, limit });
+      return { ok: true, rows: res.rows as unknown[], columns: columns ? columns.split(",").map((c) => c.trim()) : undefined };
+    }
+    // INSERT
+    if (/^INSERT\s+INTO/i.test(s)) {
+      const m = s.match(/^INSERT\s+INTO\s+["`']?(\w+)["`']?\s*(?:\(\s*([^)]+)\s*\))?\s*VALUES\s*\(\s*(.*)\s*\)\s*$/is);
+      if (!m) throw new Error("Invalid INSERT syntax. Example: INSERT INTO leads (chat_id, status) VALUES ('tg:1', 'open') or INSERT INTO leads VALUES ('{\"chat_id\":\"tg:1\"}')");
+      const table = validateTableName(m[1]);
+      const colsPart = m[2]?.trim();
+      const valsPart = m[3].trim();
+      let values: Record<string, unknown>;
+      if (colsPart) {
+        const cols = splitTopLevel(colsPart, ",").map((c) => validateTableName(stripQuotes(c.trim())));
+        const vals = splitTopLevel(valsPart, ",");
+        if (cols.length !== vals.length) throw new Error(`Column count (${cols.length}) != value count (${vals.length})`);
+        values = {};
+        for (let i = 0; i < cols.length; i++) values[cols[i]] = parseSqlValue(vals[i]);
+      } else {
+        // single JSON value form: VALUES ('{...}')
+        const v = parseSqlValue(valsPart);
+        if (v && typeof v === "object" && !Array.isArray(v)) values = v as Record<string, unknown>;
+        else throw new Error("INSERT without column list expects a single JSON object value, e.g. VALUES ('{\"chat_id\":\"tg:1\"}')");
+      }
+      const res = await platformStoreSql(sql, { ownerId, tableName: table, operation: "insert", values });
+      return { ok: true, result: res };
+    }
+    // UPDATE
+    if (/^UPDATE\s+/i.test(s)) {
+      const m = s.match(/^UPDATE\s+["`']?(\w+)["`']?\s+SET\s+(.+?)(?:\s+WHERE\s+(.+?))?\s*$/is);
+      if (!m) throw new Error("Invalid UPDATE syntax. Example: UPDATE leads SET status = 'closed' WHERE chat_id = 'tg:1'");
+      const table = validateTableName(m[1]);
+      const setRaw = m[2].trim();
+      const whereRaw = m[3]?.trim();
+      const values: Record<string, unknown> = {};
+      for (const pair of splitTopLevel(setRaw, ",")) {
+        const pm = pair.trim().match(/^["`']?(\w+)["`']?\s*=\s*(.+)$/);
+        if (!pm) throw new Error(`Invalid SET clause: ${pair}`);
+        values[validateTableName(pm[1])] = parseSqlValue(pm[2].trim());
+      }
+      const where = parseWhereToJson(whereRaw);
+      const res = await platformStoreSql(sql, { ownerId, tableName: table, operation: "update", where, values });
+      return { ok: true, result: res };
+    }
+    // DELETE
+    if (/^DELETE\s+FROM/i.test(s)) {
+      const m = s.match(/^DELETE\s+FROM\s+["`']?(\w+)["`']?(?:\s+WHERE\s+(.+?))?\s*$/is);
+      if (!m) throw new Error("Invalid DELETE syntax. Example: DELETE FROM leads WHERE chat_id = 'tg:1'");
+      const table = validateTableName(m[1]);
+      const whereRaw = m[2]?.trim();
+      if (!whereRaw) throw new Error("DELETE requires a WHERE clause (use id or field = value) for safety");
+      const where = parseWhereToJson(whereRaw);
+      const res = await platformStoreSql(sql, { ownerId, tableName: table, operation: "delete", where });
+      return { ok: true, result: res };
+    }
+
+    return { ok: false, error: "Unsupported SQL. Supported: CREATE TABLE, DROP TABLE, CREATE INDEX, DROP INDEX, SELECT, INSERT, UPDATE, DELETE" };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }

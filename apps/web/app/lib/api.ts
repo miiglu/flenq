@@ -150,6 +150,7 @@ export interface TableColumn {
   primary?: boolean;
   unique?: boolean;
   default?: unknown;
+  indexed?: boolean;
 }
 
 export interface DatabaseTableInfo {
@@ -210,6 +211,26 @@ export function deleteTableRow(connectionId: string, table: string, rowId: strin
     `/database/${encodeURIComponent(connectionId)}/tables/${encodeURIComponent(table)}/rows/${encodeURIComponent(rowId)}`,
     { method: "DELETE" },
   );
+}
+
+export function queryDatabaseTable(
+  connectionId: string,
+  payload: { table: string; where?: string; columns?: string; limit?: number },
+) {
+  return apiFetch<{ rows: unknown[] }>(`/database/${encodeURIComponent(connectionId)}/query`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sqlConsole(
+  connectionId: string,
+  sql: string,
+) {
+  return apiFetch<{ ok: boolean; rows?: unknown[]; result?: unknown; error?: string }>(`/database/${encodeURIComponent(connectionId)}/sql`, {
+    method: "POST",
+    body: JSON.stringify({ sql }),
+  });
 }
 
 export interface CreateInstanceInput {

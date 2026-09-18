@@ -563,21 +563,55 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
       log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
       return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
     }
-    const m = url.pathname.match(/^\/internal\/database\/tables(?:\/([^/]+))?(?:\/rows(?:\/([^/]+))?)?$/);
-    if (!m) {
-      return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { "content-type": "application/json" } });
-    }
     const ownerId = url.searchParams.get("owner_id");
     if (!ownerId) return new Response(JSON.stringify({ error: "owner_id required" }), { status: 400, headers: { "content-type": "application/json" } });
     if (!env.DATA_STORE) return new Response(JSON.stringify({ error: "DATA_STORE not configured" }), { status: 501, headers: { "content-type": "application/json" } });
-
-    const table = m[1] ? decodeURIComponent(m[1]) : undefined;
-    const rowId = m[2] ? decodeURIComponent(m[2]) : undefined;
-    const isRowsList = url.pathname.endsWith("/rows");
     const connection = url.searchParams.get("connection");
     const scopeKey = connection && connection !== "platform" ? `${ownerId}:${connection}` : ownerId;
     const stub = env.DATA_STORE.get(env.DATA_STORE.idFromName(scopeKey));
     const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
+
+    // Query console — scoped SELECT over JSON records (no raw SQL). Safe: owner_id + table_name
+    // are always bound, `where` goes through buildPlatformWhere allow-list, `columns` is split allow-list.
+    if (url.pathname === "/internal/database/query" && request.method === "POST") {
+      try {
+        const body = (await request.json().catch(() => ({}))) as { table?: unknown; tableName?: unknown; where?: unknown; columns?: unknown; limit?: unknown };
+        const tableName = String(body.tableName ?? body.table ?? "").trim();
+        if (!tableName) return json({ error: "table is required" }, 400);
+        const where = body.where !== undefined && body.where !== null && String(body.where).trim() !== "" ? String(typeof body.where === "string" ? body.where : JSON.stringify(body.where)) : undefined;
+        const columns = body.columns !== undefined && body.columns !== null && String(body.columns).trim() !== "" ? String(body.columns) : undefined;
+        const limit = body.limit !== undefined ? Math.min(Math.max(Number(body.limit) || 50, 1), 1000) : 50;
+        return json(await stub.query({ ownerId, tableName, where, columns, limit }));
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        log.warn("internal.database.query.failed", "platform database query failed", { ownerId, error: msg });
+        return json({ error: msg }, 400);
+      }
+    }
+
+    // Proper SQL console — CREATE / DROP / SELECT / INSERT / UPDATE / DELETE scoped per owner
+    if (url.pathname === "/internal/database/sql" && request.method === "POST") {
+      try {
+        const body = (await request.json().catch(() => ({}))) as { sql?: unknown };
+        const sqlText = String(body.sql ?? "").trim();
+        if (!sqlText) return json({ error: "sql is required" }, 400);
+        const res = await (stub as unknown as { sqlConsole: (req: { ownerId: string; sql: string }) => Promise<unknown> }).sqlConsole({ ownerId, sql: sqlText });
+        return json(res);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        log.warn("internal.database.sql.failed", "platform database sql failed", { ownerId, error: msg });
+        return json({ error: msg }, 400);
+      }
+    }
+
+    const m = url.pathname.match(/^\/internal\/database\/tables(?:\/([^/]+))?(?:\/rows(?:\/([^/]+))?)?$/);
+    if (!m) {
+      return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { "content-type": "application/json" } });
+    }
+
+    const table = m[1] ? decodeURIComponent(m[1]) : undefined;
+    const rowId = m[2] ? decodeURIComponent(m[2]) : undefined;
+    const isRowsList = url.pathname.endsWith("/rows");
 
     try {
       if (request.method === "GET" && !table) {

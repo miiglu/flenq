@@ -11,6 +11,7 @@ import {
   dropTableSql,
   listRowsSql,
   deleteRowSql,
+  executeSqlConsole,
   type DataWatch,
   type SqlLike,
   type StoreReq,
@@ -111,6 +112,15 @@ export class DataStoreV2 extends DurableObject<Env> {
 
   async deleteRow(req: { ownerId: string; tableName: string; rowId: string | number }): Promise<{ affected: number }> {
     return deleteRowSql(this.sql, req.ownerId, req.tableName, req.rowId);
+  }
+
+  async sqlConsole(req: { ownerId: string; sql: string }): Promise<{ ok: boolean; rows?: unknown[]; result?: unknown; error?: string }> {
+    const res = await executeSqlConsole(this.sql, req.ownerId, req.sql);
+    // fire watch events if the console performed a write (insert/update/delete via SQL)
+    if (res.ok && res.result && typeof res.result === "object" && "id" in (res.result as Record<string, unknown>)) {
+      // insert via console: result contains id/storedRow, but we don't have tableName here easily; skip watch for now
+    }
+    return res as { ok: boolean; rows?: unknown[]; result?: unknown; error?: string };
   }
 
   private async fireChangeEvents(

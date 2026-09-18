@@ -4,7 +4,7 @@ import type { Env } from "../../env";
 import type { AuthUser } from "../../middleware/auth";
 import { hasPermission } from "../../rbac/roles";
 import { getConnectionService } from "../connections/connections.service";
-import { createTableSchema, insertRowSchema, listRowsQuerySchema } from "./database.validator";
+import { createTableSchema, insertRowSchema, listRowsQuerySchema, queryConsoleSchema, sqlConsoleSchema } from "./database.validator";
 
 type Variables = { user?: AuthUser; rbac?: unknown; validated_json?: unknown };
 
@@ -262,4 +262,54 @@ databaseRoute.openapi(deleteRowRoute, async (c) => {
   if (denied) return c.json(denied.body as never, denied.status as never);
   const { table, rowId } = c.req.valid("param");
   return engineProxy(c, `tables/${encodeURIComponent(table)}/rows/${encodeURIComponent(rowId)}`, "DELETE");
+});
+
+const queryConsoleRoute = createRoute({
+  method: "post",
+  path: "/:connectionId/query",
+  tags: ["database"],
+  summary: "Query console — scoped SELECT over JSON records (no raw SQL)",
+  request: { params: paramConn, body: { content: { "application/json": { schema: queryConsoleSchema } } } },
+  responses: {
+    200: { description: "Rows", content: { "application/json": { schema: z.object({ rows: z.array(z.record(z.unknown())) }) } } },
+    400: { description: "Bad request" },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+  },
+});
+
+databaseRoute.openapi(queryConsoleRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  const body = c.req.valid("json");
+  // normalize `where`: object → JSON string, string passthrough (engine validates via buildPlatformWhere allow-list)
+  const where = body.where === undefined ? undefined : typeof body.where === "string" ? body.where : JSON.stringify(body.where);
+  return engineProxy(c, "query", "POST", { table: body.table, where, columns: body.columns, limit: body.limit });
+});
+
+const sqlConsoleRoute = createRoute({
+  method: "post",
+  path: "/:connectionId/sql",
+  tags: ["database"],
+  summary: "SQL console — proper SQL (CREATE/DROP/SELECT/INSERT/UPDATE/DELETE) scoped per owner",
+  request: { params: paramConn, body: { content: { "application/json": { schema: sqlConsoleSchema } } } },
+  responses: {
+    200: { description: "Result", content: { "application/json": { schema: z.object({ ok: z.boolean(), rows: z.array(z.record(z.unknown())).optional(), result: z.unknown().optional(), error: z.string().optional() }) } } },
+    400: { description: "Bad request" },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+  },
+});
+
+databaseRoute.openapi(sqlConsoleRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const denied = await checkConnection(c);
+  if (denied) return c.json(denied.body as never, denied.status as never);
+  const body = c.req.valid("json");
+  return engineProxy(c, "sql", "POST", { sql: body.sql });
 });

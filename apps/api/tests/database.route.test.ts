@@ -68,9 +68,18 @@ describe("databaseRoute (platform database browser facade)", () => {
   it("404s a connection owned by someone else without calling the engine", async () => {
     connService.getConnectionService.mockResolvedValue(null);
     const { call, engineFetch } = makeApp(async () => jsonRes({}), { user: USER });
-    const res = await call("/database/other/tables");
+    const res = await call("/database/bad id/tables");
     expect(res.status).toBe(404);
     expect(engineFetch).not.toHaveBeenCalled();
+  });
+
+  it("allows a logical platform database without a stored connection (per-project shard)", async () => {
+    connService.getConnectionService.mockResolvedValue(null);
+    const { call, engineFetch } = makeApp(async () => jsonRes({ tables: [] }), { user: USER });
+    const res = await call("/database/genzidlead/tables");
+    expect(res.status).toBe(200);
+    expect(engineFetch).toHaveBeenCalled();
+    expect(String(engineFetch.mock.calls[0][0])).toContain("connection=genzidlead");
   });
 
   it("rejects non-platform BYOD connections (use Settings for those)", async () => {

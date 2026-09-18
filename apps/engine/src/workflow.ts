@@ -51,10 +51,42 @@ function flowStreamingEnabled(graph: Record<string, unknown>): boolean {
   return true;
 }
 
-/** Message payload sent by the queue consumer to resume an instance. */
+/**
+ * Resume payload. Two producers send it, with different shapes that `run()`
+ * must tell apart:
+ *
+ *  1. `/instances` deploy/resume delivery: `{ event_id, channel: "resume",
+ *     payload: <initialInput>, timestamp }` — the actual run input lives under
+ *     `payload`.
+ *  2. The inbound queue consumer: the FULL event envelope it built from an
+ *     InboundEvent, e.g. `{ event_id, type, channel, message, payload,
+ *     connectionId, timestamp }` — here `payload` is the connector's *inner*
+ *     callback/webhook payload, and the whole envelope IS the run input.
+ */
 interface InboundResume {
   event_id?: string;
+  channel?: string;
+  type?: string;
+  message?: Record<string, unknown>;
   payload?: Record<string, unknown>;
+  connectionId?: string;
+  timestamp?: string;
+}
+
+/**
+ * Resolve the run input for a turn from the resume envelope parked by
+ * `collect-inbound`. Two producers send different shapes (see InboundResume):
+ * a deploy `/instances` delivery wraps the actual input under `payload` with
+ * `channel: "resume"`, while the queue consumer delivers the FULL event
+ * envelope directly — where `payload` is only the connector's inner
+ * callback/webhook payload. Unwrapping `.payload` blindly flattens
+ * `callback_query` events into `{callbackQueryId, data, messageRef, userId}`,
+ * which drops `type`, `channel`, `message`, and `connectionId` from every
+ * downstream node and template. Detect the wrapper explicitly instead.
+ */
+export function resolveRunInput(resumed: InboundResume | undefined): Record<string, unknown> {
+  if (!resumed) return {};
+  return resumed.channel === "resume" ? (resumed.payload ?? {}) : (resumed as unknown as Record<string, unknown>);
 }
 
 export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
@@ -129,7 +161,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
       // Run the graph for the initial deploy turn and for every resumed inbound
       // that passes the listen gate. Idle re-parks (timeout) skip the turn.
-      const input = (resumed?.payload ?? resumed ?? {}) as Record<string, unknown>;
+      const input = resolveRunInput(resumed);
       if (first || resumed) {
         const graph = await currentGraph();
         // The Wait / Listen block's `hold` overrides the internal park timeout

@@ -13,6 +13,7 @@ import {
   inferColumns,
   validateTableName,
   validateColumns,
+  executeSqlConsole,
 } from "../src/adapters/platform-store";
 
 function memStore(): SqlLike {
@@ -226,5 +227,106 @@ describe("platform table definitions + schema browser (node:sqlite in-memory)", 
     await expect(
       platformStoreSql(sql, { ownerId: "o1", tableName: "t", operation: "update", where: JSON.stringify({ code: "A" }), values: { email: "" } }),
     ).rejects.toThrow(/required/i);
+  });
+
+  it("validateColumns and createTableSql handle indexed flag and sync sqlite expression indexes", () => {
+    const sql = memStore();
+    const cols = validateColumns([
+      { name: "email", type: "text", indexed: true },
+      { name: "status", type: "text" },
+    ]);
+    expect(cols[0]).toMatchObject({ name: "email", indexed: true });
+    expect(cols[1].indexed).toBeUndefined();
+    const info = createTableSql(sql, "o1", "t", cols);
+    expect(info.columns[0].indexed).toBe(true);
+    // verify sqlite index exists in sqlite_master (expression index on json_extract)
+    const idxRows = sql.exec("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='data_records'").toArray() as Array<{ name: string }>;
+    expect(idxRows.map((r) => r.name)).toContain("idx_t_email");
+    // re-define without indexed should drop it
+    createTableSql(sql, "o1", "t", [{ name: "email", type: "text" }]);
+    const after = sql.exec("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='data_records'").toArray() as Array<{ name: string }>;
+    expect(after.map((r) => r.name)).not.toContain("idx_t_email");
+  });
+
+  describe("SQL console (executeSqlConsole — sqliteDO, scoped per owner, quota-aware)", () => {
+    it("CREATE TABLE via SQL with PRIMARY KEY / NOT NULL / UNIQUE / DEFAULT / INDEXED", async () => {
+      const sql = memStore();
+      const res = await executeSqlConsole(sql, "o1", "CREATE TABLE leads (chat_id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, status TEXT DEFAULT 'open' INDEXED, score NUMBER DEFAULT 0)");
+      expect(res.ok).toBe(true);
+      const info = getTableSql(sql, "o1", "leads");
+      expect(info?.columns).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "chat_id", primary: true, required: true, unique: true }),
+          expect.objectContaining({ name: "email", required: true, unique: true }),
+          expect.objectContaining({ name: "status", default: "open", indexed: true }),
+          expect.objectContaining({ name: "score", default: 0 }),
+        ]),
+      );
+      const idx = sql.exec("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_leads_status'").toArray();
+      expect(idx.length).toBe(1);
+    });
+
+    it("SELECT / INSERT / UPDATE / DELETE via SQL are owner-scoped and enforce constraints", async () => {
+      const sql = memStore();
+      await executeSqlConsole(sql, "o1", "CREATE TABLE t (code TEXT UNIQUE, note TEXT)");
+      const ins = await executeSqlConsole(sql, "o1", "INSERT INTO t (code, note) VALUES ('A', 'hi')");
+      expect(ins.ok).toBe(true);
+      // unique violation via SQL should be surfaced as ok:false
+      const dup = await executeSqlConsole(sql, "o1", "INSERT INTO t (code, note) VALUES ('A', 'dup')");
+      expect(dup.ok).toBe(false);
+      expect((dup as { error: string }).error).toMatch(/unique/i);
+      // SELECT filtered
+      const sel = await executeSqlConsole(sql, "o1", "SELECT * FROM t WHERE code = 'A' LIMIT 10");
+      expect(sel.ok).toBe(true);
+      expect((sel as { rows: unknown[] }).rows).toHaveLength(1);
+      // isolation: other owner cannot see it
+      const selOther = await executeSqlConsole(sql, "o2", "SELECT * FROM t WHERE code = 'A'");
+      expect((selOther as { rows: unknown[] }).rows).toHaveLength(0);
+      // UPDATE
+      const upd = await executeSqlConsole(sql, "o1", "UPDATE t SET note = 'updated' WHERE code = 'A'");
+      expect(upd.ok).toBe(true);
+      const sel2 = await executeSqlConsole(sql, "o1", "SELECT note FROM t WHERE code = 'A'");
+      expect((sel2 as { rows: unknown[] }).rows[0]).toMatchObject({ note: "updated" });
+      // DELETE requires WHERE
+      const delNoWhere = await executeSqlConsole(sql, "o1", "DELETE FROM t");
+      expect(delNoWhere.ok).toBe(false);
+      const del = await executeSqlConsole(sql, "o1", "DELETE FROM t WHERE code = 'A'");
+      expect(del.ok).toBe(true);
+      expect(listRowsSql(sql, "o1", "t").total).toBe(0);
+    });
+
+    it("CREATE INDEX / DROP INDEX via SQL toggles indexed flag (both modal and console)", async () => {
+      const sql = memStore();
+      await executeSqlConsole(sql, "o1", "CREATE TABLE t (status TEXT, email TEXT)");
+      expect(getTableSql(sql, "o1", "t")?.columns.find((c) => c.name === "status")?.indexed).toBeUndefined();
+      const add = await executeSqlConsole(sql, "o1", "CREATE INDEX ON t(status)");
+      expect(add.ok).toBe(true);
+      expect(getTableSql(sql, "o1", "t")?.columns.find((c) => c.name === "status")?.indexed).toBe(true);
+      const also = await executeSqlConsole(sql, "o1", "CREATE INDEX idx_t_email ON t(email)");
+      expect(getTableSql(sql, "o1", "t")?.columns.find((c) => c.name === "email")?.indexed).toBe(true);
+      const drop = await executeSqlConsole(sql, "o1", "DROP INDEX ON t(status)");
+      expect(drop.ok).toBe(true);
+      expect(getTableSql(sql, "o1", "t")?.columns.find((c) => c.name === "status")?.indexed).toBeUndefined();
+    });
+
+    it("rejects multiple statements and unsupported SQL", async () => {
+      const sql = memStore();
+      const multi = await executeSqlConsole(sql, "o1", "SELECT * FROM t; SELECT * FROM t");
+      expect(multi.ok).toBe(false);
+      expect((multi as { error: string }).error).toMatch(/Only one statement/i);
+      const bad = await executeSqlConsole(sql, "o1", "VACUUM");
+      expect(bad.ok).toBe(false);
+    });
+
+    it("DROP TABLE via SQL removes definition, rows and its indexes", async () => {
+      const sql = memStore();
+      await executeSqlConsole(sql, "o1", "CREATE TABLE t (a TEXT INDEXED)");
+      await executeSqlConsole(sql, "o1", "INSERT INTO t (a) VALUES ('1')");
+      const drop = await executeSqlConsole(sql, "o1", "DROP TABLE t");
+      expect(drop.ok).toBe(true);
+      expect(getTableSql(sql, "o1", "t")).toBeNull();
+      const idx = sql.exec("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_t_a'").toArray();
+      expect(idx.length).toBe(0);
+    });
   });
 });

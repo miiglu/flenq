@@ -29,6 +29,7 @@ import {
   insertTableRow,
   deleteTableRow,
 } from "~/lib/api";
+import { SqlConsole } from "~/components/database/SqlConsole";
 import type { ConnectionRecord, DatabaseTableInfo, TableColumn, TableColumnType, TableRowRecord } from "~/lib/api";
 import { buildExportContent, downloadFile, fetchAllRows } from "~/lib/export";
 import type { ExportFormat } from "~/lib/export";
@@ -111,6 +112,7 @@ export default function Database() {
 
   const [conns, setConns] = useState<{ id: string; name: string }[]>([]);
   const [connId, setConnId] = useState("platform");
+  const [newDbName, setNewDbName] = useState("");
   const [tables, setTables] = useState<DatabaseTableInfo[]>([]);
   const [tablesLoading, setTablesLoading] = useState(true);
   const [selected, setSelected] = useState<DatabaseTableInfo | null>(null);
@@ -206,6 +208,20 @@ export default function Database() {
     [loadRows],
   );
 
+  const handleSqlMutated = useCallback(() => {
+    void refreshTables().then((next) => {
+      if (selected) {
+        const still = next.find((t) => t.name === selected.name);
+        if (still) void loadRows(still, offset);
+        else {
+          setSelected(null);
+          setRows([]);
+          setTotal(0);
+        }
+      }
+    });
+  }, [refreshTables, selected, loadRows, offset]);
+
   const displayColumns = useMemo<TableColumn[]>(() => {
     if (selected?.defined && selected.columns.length) return selected.columns;
     if (!rows.length) return [];
@@ -218,8 +234,8 @@ export default function Database() {
     setCreateName(preset?.name ?? "");
     setCols(
       preset && preset.table.columns.length
-        ? preset.table.columns.map((c) => ({ name: c.name, type: c.type, required: c.required ?? false, primary: c.primary ?? false, unique: c.unique ?? false, default: defaultDisplay(c) }))
-        : [{ name: "", type: "text", required: false, primary: false, unique: false, default: "" }],
+        ? preset.table.columns.map((c) => ({ name: c.name, type: c.type, required: c.required ?? false, primary: c.primary ?? false, unique: c.unique ?? false, indexed: c.indexed ?? false, default: defaultDisplay(c) }))
+        : [{ name: "", type: "text", required: false, primary: false, unique: false, indexed: false, default: "" }],
     );
     setCreateOpen(true);
   }, []);
@@ -263,6 +279,7 @@ export default function Database() {
       const required = !!(c.required || c.primary);
       const primary = !!c.primary;
       const unique = !!(c.unique || primary);
+      const indexed = !!c.indexed;
       // `c.default` is the raw string from the text field; cast to the column type
       const rawDefault = typeof c.default === "string" ? c.default : defaultDisplay(c as TableColumn);
       let def: unknown = undefined;
@@ -279,6 +296,7 @@ export default function Database() {
       const col: TableColumn = { name: n, type, required };
       if (primary) col.primary = true;
       if (unique) col.unique = true;
+      if (indexed) col.indexed = true;
       if (def !== undefined) col.default = def;
       columns.push(col);
     }
@@ -461,6 +479,32 @@ export default function Database() {
                 size="sm"
                 style={{ maxWidth: 320 }}
               />
+              <div style={{ display: "flex", gap: "0.5rem", alignItems: "flex-end" }}>
+                <TextInput
+                  id="new-db"
+                  labelText=""
+                  placeholder="new_database"
+                  value={newDbName}
+                  onChange={(e) => setNewDbName(e.target.value)}
+                  size="sm"
+                  style={{ maxWidth: 200 }}
+                />
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  disabled={!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(newDbName.trim()) || conns.some((c) => c.id === newDbName.trim())}
+                  onClick={() => {
+                    const n = newDbName.trim();
+                    if (n) {
+                      setConns((prev) => [...prev, { id: n, name: n }]);
+                      setConnId(n);
+                      setNewDbName("");
+                    }
+                  }}
+                >
+                  Add database
+                </Button>
+              </div>
             </Stack>
 
             {tablesLoading ? (
@@ -556,10 +600,12 @@ export default function Database() {
                             const isPk = !!tc.primary;
                             const isUq = !!(tc.unique || isPk);
                             const isReq = !!(tc.required || isPk);
+                            const isIdx = !!tc.indexed;
                             return (
-                              <Tag key={c.name} type={isPk ? "purple" : isReq ? "red" : isUq ? "warm-gray" : "teal"} size="sm">
+                              <Tag key={c.name} type={isPk ? "purple" : isReq ? "red" : isUq ? "warm-gray" : isIdx ? "blue" : "teal"} size="sm">
                                 {c.name} : {TYPE_LABEL[c.type]}
                                 {isPk ? " PK" : isUq ? " UQ" : ""}
+                                {isIdx ? " IDX" : ""}
                                 {isReq && !isPk ? " *" : ""}
                                 {tc.default !== undefined ? ` = ${String(defaultDisplay(tc)).slice(0, 20)}` : ""}
                               </Tag>
@@ -629,6 +675,15 @@ export default function Database() {
                 )}
               </div>
             )}
+
+            {!tablesLoading && (
+              <SqlConsole
+                connectionId={connId}
+                connectionName={conns.find((c) => c.id === connId)?.name ?? connId}
+                tables={tables}
+                onMutated={handleSqlMutated}
+              />
+            )}
           </Stack>
         </div>
       </main>
@@ -647,7 +702,7 @@ export default function Database() {
           <div>
             <p style={{ fontSize: "0.75rem", fontWeight: 600, margin: "0 0 0.5rem" }}>Columns</p>
             <p style={{ fontSize: "0.6875rem", color: "var(--cds-text-secondary)", margin: "0 0 0.75rem" }}>
-              Required = NOT NULL, Primary = PK (implies Required + Unique), Unique enforces no duplicates, Default fills when empty.
+              Required = NOT NULL, Primary = PK (implies Required + Unique), Unique enforces no duplicates, Indexed = fast WHERE, Default fills when empty.
             </p>
             <Stack gap={3}>
               {cols.map((c, idx) => (
@@ -700,6 +755,12 @@ export default function Database() {
                       disabled={!!c.primary}
                       onChange={(e) => setColAt(idx, { unique: e.target.checked })}
                     />
+                    <Checkbox
+                      id={`col-indexed-${idx}`}
+                      labelText="Indexed"
+                      checked={!!c.indexed}
+                      onChange={(e) => setColAt(idx, { indexed: e.target.checked })}
+                    />
                     <div style={{ flex: 1, minWidth: 140 }}>
                       <TextInput
                         id={`col-default-${idx}`}
@@ -724,7 +785,7 @@ export default function Database() {
                 </div>
               ))}
             </Stack>
-            <Button kind="tertiary" size="sm" renderIcon={Add} style={{ marginTop: "0.5rem" }} onClick={() => setCols((prev) => [...prev, { name: "", type: "text", required: false, primary: false, unique: false, default: "" }])}>
+            <Button kind="tertiary" size="sm" renderIcon={Add} style={{ marginTop: "0.5rem" }} onClick={() => setCols((prev) => [...prev, { name: "", type: "text", required: false, primary: false, unique: false, indexed: false, default: "" }])}>
               Add column
             </Button>
           </div>
