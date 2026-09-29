@@ -761,6 +761,7 @@ export default function Editor() {
   const [validation, setValidation] = useState<{ ok: boolean; error?: string } | null>(null);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(true);
+  const [inspectorLocked, setInspectorLocked] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<"props" | "functions" | "scripts" | "chat">("props");
 
   const hasWebChat = useMemo(
@@ -797,9 +798,10 @@ export default function Editor() {
   );
 
   // Auto-show inspector when a block is selected (initially closed on page load)
+  // Skipped when inspector is locked (user dragged a block but wants rod to stay collapsed)
   useEffect(() => {
-    if (selectedId) setInspectorCollapsed(false);
-  }, [selectedId]);
+    if (selectedId && !inspectorLocked) setInspectorCollapsed(false);
+  }, [selectedId, inspectorLocked]);
 
   // Do not auto-switch to chat on selection — let explicit Open Chat / FAB / tab click drive it.
   // Keeps the rod defaulting to Properties (props) on load. Chat is available but not pre-selected.
@@ -1776,6 +1778,7 @@ export default function Editor() {
               onNodesChange={setRfNodes}
               onEdgesChange={setRfEdges}
               onSelectionChange={setSelectedId}
+              onNodeDoubleClick={(id) => { setInspectorLocked(false); setSelectedId(id); }}
               onAdd={handleAddBlock}
               onTestNode={handleTestNode}
               focusRequest={focusRequest}
@@ -1783,6 +1786,7 @@ export default function Editor() {
 
             <InspectorShell
               collapsed={inspectorCollapsed}
+              locked={inspectorLocked}
               tab={inspectorTab}
               node={selectedNode}
               bindSources={bindSources}
@@ -1795,6 +1799,7 @@ export default function Editor() {
               livePageUrl={chatPageUrl}
               onCollapse={() => setInspectorCollapsed(true)}
               onExpand={() => setInspectorCollapsed(false)}
+              onToggleLock={() => setInspectorLocked((v) => !v)}
               onTabChange={setInspectorTab}
               onTest={handleTestNode}
               onEditFunction={handleEditFunction}

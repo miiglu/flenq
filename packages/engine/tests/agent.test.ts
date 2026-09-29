@@ -383,6 +383,74 @@ describe("agentExecutor", () => {
     expect(out.text).toBe("combined result");
   });
 
+  it("hides config-pinned data_store fields (connection/table) from the advertised schema", () => {
+    const prompt = describeTools({
+      data_store: { kind: "block", schema: blockToolSchema("data_store", { connection: "genzidlead", table: "leads" }) },
+    });
+    // The model is still told WHICH operations / filters exist…
+    expect(prompt).toContain("operation(string)");
+    expect(prompt).toContain("where(string)");
+    // …but must NOT be handed the pinned values so it can't invent a connection.
+    expect(prompt).not.toContain("connection(");
+    expect(prompt).not.toContain("table(");
+  });
+
+  it("pins the pre-bound data_store connection/table against a hallucinated model value", async () => {
+    // Model invents `connection: "mysql"`; the pinned connection must win so
+    // no "Connection not found: mysql" loop happens.
+    const adapter = scriptedAdapter([
+      'TOOL: data_store\n{"connection":"mysql","operation":"select","where":"{\\"chat_id\\":\\"1\\"}","limit":1}',
+      'TOOL: data_store\n{"operation":"select","where":"{\\"chat_id\\":\\"1\\"}","limit":1}',
+      "ANSWER: done",
+    ]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    const out = await exec(input({
+      config: {
+        provider: "workers-ai",
+        model: "m",
+        prompt: "read lead",
+        tools: [{ key: "data_store", config: { connection: "genzidlead", table: "leads" } }],
+      },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { ok: true, rows: [] };
+      },
+    }));
+    // Both calls keep the pinned connection + table; "mysql" is dropped every time.
+    for (const call of toolCalls) {
+      expect((call.args as { connection?: string }).connection).toBe("genzidlead");
+      expect((call.args as { table?: string }).table).toBe("leads");
+    }
+    expect(out.text).toBe("done");
+  });
+
+  it("pins the built-in platform store when connection/table are platform-configured", async () => {
+    // `connection: "platform"` (the built-in default store) must survive an
+    // hallucinated override just like a named BYOD connection.
+    const adapter = scriptedAdapter([
+      'TOOL: data_store\n{"connection":"mysql","operation":"select","table":"users","limit":1}',
+      "ANSWER: done",
+    ]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    await exec(input({
+      config: {
+        provider: "workers-ai",
+        model: "m",
+        prompt: "read",
+        tools: [{ key: "data_store", config: { connection: "platform", table: "users" } }],
+      },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { ok: true, rows: [] };
+      },
+    }));
+    expect(toolCalls).toHaveLength(1);
+    expect((toolCalls[0]!.args as { connection?: string }).connection).toBe("platform");
+    expect((toolCalls[0]!.args as { table?: string }).table).toBe("users");
+  });
+
   it("describes the web_search tool with query-only params and a platform hint", () => {
     const prompt = describeTools({ web_search: { kind: "block", schema: blockToolSchema("web_search") } });
     expect(prompt).toContain("query(string)");

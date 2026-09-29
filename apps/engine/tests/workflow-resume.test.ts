@@ -19,7 +19,7 @@ describe("resolveRunInput (InboundResume envelope shapes)", () => {
     const envelope = {
       event_id: "ev-1",
       type: "message",
-      channel: "telegram",
+      channel: "tel egram",
       message: { session_id: "tg:5999874045", text: "hi" },
       payload: undefined,
       connectionId: "c43809be-6bf4-48a9-8709-d4352d8573a6",

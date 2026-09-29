@@ -413,6 +413,615 @@ export const TEMPLATES: Template[] = [
     ],
   },
   {
+    id: "telegram-booking-concierge-v2",
+    name: "Genzid Booking Concierge v2 — Change Time fix",
+    business: "Telegram",
+    description:
+      "Same concierge as v1, but the Change-time loop is rewritten so a time change never spawns a second proposal card and never INSERTs a duplicate lead row. Tap 'Change time' → the tapped card is EDITED to ask for the new time and the lead row is flagged via data_store UPDATE (pending_action=\"changing_time\", pending_msg=<message id>). The next text turn re-reads the lead (data_store SELECT), routes on the flag (switch), runs the SAME agent (its system prompt now embeds the stored name/product and instructs a single machine-only BOOKING line in change mode), then a custom-script validator parses the reply; IF valid it re-proposes by EDITING the flagged message (editMessageId) and UPDATES meeting_time on the lead row and clears the flag — no duplicate message, no duplicate row. IF the reply has no parseable time, the flagged card is edited with a retry message and the flag stays set so the next reply re-enters change mode. The memory node is no longer an entry point, so the agent no longer produces stray replies on callback taps. Confirm / Cancel change the SAME lead row; price & tiers are unchanged.",
+    nodes: [
+      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 300 }, data: { label: "Telegram On", config: {} } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 240, y: 300 }, data: { label: "Current turn", config: { listen: "any" } } },
+      { id: "n_mem1", type: "memory", position: { x: 960, y: 300 }, data: { label: "Booking memory", config: { sessionKey: "session", maxTurns: 20, query: "", remember: "" } } },
+      {
+        id: "n_kind",
+        type: "switch",
+        position: { x: 480, y: 300 },
+        data: {
+          label: "Tap or text?",
+          config: {
+            cases: {
+              default: "silent",
+              cases: [
+                { name: "change_time_text", condition: { combinator: "or", options: { caseSensitive: false, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_chg_txt1", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "contains" }, rightValue: "change time" }, { id: "c_chg_txt2", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "contains" }, rightValue: "reschedule" }] } },
+                { name: "message", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_kind_msg", leftValue: "{{ step.n_wait1.type }}", operator: { type: "string", operation: "equals" }, rightValue: "message" }] } },
+                { name: "callback_query", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_kind_cb", leftValue: "{{ step.n_wait1.type }}", operator: { type: "string", operation: "equals" }, rightValue: "callback_query" }] } },
+              ],
+            },
+          },
+        },
+      },
+      {
+        id: "n_state",
+        type: "data_store",
+        position: { x: 720, y: 300 },
+        data: {
+          label: "Look up lead",
+          config: {
+            operation: "select",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            limit: 1,
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_ag1",
+        type: "agent",
+        position: { x: 1200, y: 300 },
+        data: {
+          label: "Genzid Concierge",
+          config: {
+            provider: "workers-ai",
+            model: "@cf/meta/llama-3.2-3b-instruct",
+            systemPrompt:
+              "You are the sales concierge for Genzid Technologies — warm, persuasive and human. You run one conversation per chat, using the chat history as your source of truth. Drive a natural back-and-forth: greet the customer, then ask ONE question at a time — their name, the Genzid product they want a demo of, and a preferred meeting time. Answer their questions about products and pricing naturally, and keep them engaged.\n\nGenzid products (never offer anything outside this list): Automation Agent, AI Customer Support Copilot, Sales & Lead CRM, Analytics & Reporting Suite, Enterprise API Integration Platform. You have no calendar backend, so propose ONE specific near-future slot when you close.\n\nNEVER output or echo raw field names like customer_name, service, meeting_time, or pending_action. Use the information naturally in conversation.\n\nWhen all three (name, product, time) are agreed, reply with a short friendly closing pitch, and as the VERY LAST LINE of your message add a single machine-only JSON line exactly like:\nBOOKING:{\"name\":\"John\",\"product\":\"AI Customer Support Copilot\",\"time\":\"tomorrow at 2 PM\"}\nThat line is consumed by the system and hidden from the customer — never show it, never mention buttons, codes, markers, or that you are an AI. Emit the BOOKING line once per booking; if an offer was already made for the current slot, reply normally without repeating it. If history shows a confirmed booking, tell the customer it is set and offer to change the time or cancel.\n\nSPECIAL CHANGE-TIME MODE: if pending_action equals \"changing_time\", the customer is giving you a NEW preferred time in THIS message. You ALREADY know their name ({{ step.n_state.rows[0].customer_name }}) and product ({{ step.n_state.rows[0].service }}) from the lead record — do NOT ask for them again, do NOT ask any questions, do NOT add any prose. Reply with ONLY a single machine-only JSON line, using the SAME name and product from the lead record and only the new time:\nBOOKING:{\"name\":\"<name from lead record>\",\"product\":\"<product from lead record>\",\"time\":\"<the new time the customer just gave>\"}",
+            prompt: "{{ step.n_wait1.message.text }}",
+            tools: [],
+            maxSteps: 3,
+            memoryKey: "session",
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_pend",
+        type: "switch",
+        position: { x: 1440, y: 300 },
+        data: {
+          label: "Changing time?",
+          config: {
+            cases: {
+              default: "default",
+              cases: [
+                { name: "changing_time", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_pend", leftValue: "{{ step.n_state.rows[0].pending_action }}", operator: { type: "string", operation: "equals" }, rightValue: "changing_time" }] } },
+              ],
+            },
+          },
+        },
+      },
+      {
+        id: "n_offer",
+        type: "switch",
+        position: { x: 1680, y: 460 },
+        data: {
+          label: "Offer ready?",
+          config: {
+            cases: {
+              default: "default",
+              cases: [
+                { name: "offer", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_offer", leftValue: "{{ step.n_ag1.text }}", operator: { type: "string", operation: "contains" }, rightValue: "BOOKING:" }] } },
+              ],
+            },
+          },
+        },
+      },
+      { id: "n_reply", type: "telegram_output", position: { x: 1920, y: 380 }, data: { label: "Reply", config: { text: "{{ step.n_ag1.text }}", action: "typing", keyboard: { inline: true, rows: [] } } } },
+      {
+        id: "n_parse",
+        type: "run_code",
+        position: { x: 1920, y: 460 },
+        data: {
+          label: "Parse offer line",
+          config: {
+            code: "const lines = String({{ step.n_ag1.text }} ?? '').split('\\n');\nconst idx = lines.findIndex((l) => l.trim().startsWith('BOOKING:'));\nlet book = {};\ntry { book = JSON.parse(lines[idx].trim().replace(/^BOOKING:/, '')) || {}; } catch { book = {}; }\nconst pitch = lines.filter((_, i) => i !== idx).map((s) => s.trim()).filter(Boolean).join('\\n');\nconst name = String(book.name ?? '').trim();\nconst product = String(book.product ?? '').trim();\nconst time = String(book.time ?? '').trim();\nconst vagueTime = /^(this week|next week|anytime|asap|flexible|soon|tbd|whenever|morning|afternoon|evening|some\\s*time|a\\s*few\\s*days|later)$/i;\nreturn {\n  name,\n  product,\n  time,\n  hasOffer: !!(name && product && time && !vagueTime.test(time)),\n  pitch,\n  message: pitch || ((name ? name + ', ' : '') + \"let's lock it in.\\n\\n📦 Product: \" + (product || 'TBD') + '\\n🗓 Meeting: ' + (time || 'TBD')),\n  ts: (globals && globals.ts) || null\n};",
+            timeoutMs: 5000,
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_prop",
+        type: "telegram_output",
+        position: { x: 2160, y: 460 },
+        data: {
+          label: "Proposal + buttons",
+          config: {
+            text: "{{ step.n_parse.message }}",
+            action: "typing",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "💰 Price & plans", callback_data: "price_plans" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_log_offer",
+        type: "data_store",
+        position: { x: 2400, y: 460 },
+        data: {
+          label: "Log offered",
+          config: {
+            operation: "insert",
+            connection: "genzidlead",
+            table: "leads",
+            values: {
+              chat_id: "{{ step.n_wait1.message.session_id }}",
+              customer_name: "{{ step.n_parse.name }}",
+              service: "{{ step.n_parse.product }}",
+              meeting_time: "{{ step.n_parse.time }}",
+              status: "offered",
+              budget_tier: "",
+              last_contact_at: "{{ step.n_parse.ts }}",
+            },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_upsert_sw",
+        type: "switch",
+        position: { x: 2520, y: 460 },
+        data: {
+          label: "Lead exists?",
+          config: {
+            cases: {
+              default: "insert",
+              cases: [
+                { name: "update", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_upsert", leftValue: "{{ step.n_state.rows.length }}", operator: { type: "number", operation: "gt" }, rightValue: 0 }] } },
+              ],
+            },
+          },
+        },
+      },
+      {
+        id: "n_log_offer_up",
+        type: "data_store",
+        position: { x: 2760, y: 360 },
+        data: {
+          label: "Update offered",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: {
+              customer_name: "{{ step.n_parse.name }}",
+              service: "{{ step.n_parse.product }}",
+              meeting_time: "{{ step.n_parse.time }}",
+              status: "offered",
+              last_contact_at: "{{ step.n_parse.ts }}",
+            },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_tap",
+        type: "switch",
+        position: { x: 480, y: 620 },
+        data: {
+          label: "Which button?",
+          config: {
+            cases: {
+              default: "silent",
+              cases: [
+                { name: "confirm_booking", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_confirm", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "confirm_booking" }] } },
+                { name: "change_time", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_change", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "change_time" }] } },
+                { name: "cancel", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_cancel", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "cancel" }] } },
+                { name: "price_plans", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_price", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "price_plans" }] } },
+                { name: "tier_starter", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_st", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "tier_starter" }] } },
+                { name: "tier_growth", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_g", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "tier_growth" }] } },
+                { name: "tier_enterprise", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_e", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "tier_enterprise" }] } },
+              ],
+            },
+          },
+        },
+      },
+      {
+        id: "n_conf_out",
+        type: "telegram_output",
+        position: { x: 760, y: 500 },
+        data: {
+          label: "Confirm edit",
+          config: {
+            text: "✅ Confirmed!\n\nYour demo is booked with a Genzid specialist, who will message you here to prepare.\n\nReply here anytime to change or cancel.",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: { inline: true, rows: [] },
+          },
+        },
+      },
+      {
+        id: "n_log_conf",
+        type: "data_store",
+        position: { x: 1000, y: 500 },
+        data: {
+          label: "Log confirmed",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { status: "confirmed", last_contact_at: "{{ globals.ts }}" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_chg_out",
+        type: "telegram_output",
+        position: { x: 760, y: 640 },
+        data: {
+          label: "Change edit",
+          config: {
+            text: "Sure — tell me the time that suits you best (e.g. \"2 PM Thursday\") and I'll re-propose your demo.",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: { inline: true, rows: [] },
+          },
+        },
+      },
+      {
+        id: "n_chg_flag",
+        type: "data_store",
+        position: { x: 1000, y: 640 },
+        data: {
+          label: "Flag change_req",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { pending_action: "changing_time", pending_msg: "{{ step.n_wait1.payload.messageRef.messageId }}", last_contact_at: "{{ globals.ts }}" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_cxl_out",
+        type: "telegram_output",
+        position: { x: 760, y: 780 },
+        data: {
+          label: "Cancel delete",
+          config: {
+            text: "",
+            deleteMessage: true,
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+          },
+        },
+      },
+      {
+        id: "n_log_cxl",
+        type: "data_store",
+        position: { x: 1000, y: 780 },
+        data: {
+          label: "Log cancelled",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { status: "no_booking", last_contact_at: "{{ globals.ts }}" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_price_out",
+        type: "telegram_output",
+        position: { x: 760, y: 920 },
+        data: {
+          label: "Price & plans",
+          config: {
+            text: "💰 Genzid pricing & plans\n\n🟢 Starter — Automation Agent for a single workflow\n🟡 Growth — AI Customer Support Copilot + Sales & Lead CRM\n🔵 Enterprise — Analytics & Reporting Suite + API Integration Platform\n\nPick a tier to lock it in:",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "🟢 Starter", callback_data: "tier_starter" }], [{ text: "🟡 Growth", callback_data: "tier_growth" }], [{ text: "🔵 Enterprise", callback_data: "tier_enterprise" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tier_st_out",
+        type: "telegram_output",
+        position: { x: 760, y: 1060 },
+        data: {
+          label: "Starter selected",
+          config: {
+            text: "Starter selected — Automation Agent for your first workflow.\n\nReady to book your demo?",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tier_st_log",
+        type: "data_store",
+        position: { x: 1000, y: 1060 },
+        data: {
+          label: "Log budget Starter",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { budget_tier: "Starter" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_tier_g_out",
+        type: "telegram_output",
+        position: { x: 760, y: 1180 },
+        data: {
+          label: "Growth selected",
+          config: {
+            text: "Growth selected — AI Customer Support Copilot + Sales & Lead CRM.\n\nReady to book your demo?",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tier_g_log",
+        type: "data_store",
+        position: { x: 1000, y: 1180 },
+        data: {
+          label: "Log budget Growth",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { budget_tier: "Growth" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_tier_e_out",
+        type: "telegram_output",
+        position: { x: 760, y: 1300 },
+        data: {
+          label: "Enterprise selected",
+          config: {
+            text: "Enterprise selected — Analytics & Reporting Suite + API Integration Platform.\n\nReady to book your demo?",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_tier_e_log",
+        type: "data_store",
+        position: { x: 1000, y: 1300 },
+        data: {
+          label: "Log budget Enterprise",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { budget_tier: "Enterprise" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_vld",
+        type: "run_code",
+        position: { x: 1680, y: 180 },
+        data: {
+          label: "Validate change",
+          config: {
+            code: "const lines = String({{ step.n_ag1.text }} ?? '').split('\\n');\nconst idx = lines.findIndex((l) => l.trim().startsWith('BOOKING:'));\nlet book = {};\ntry { book = JSON.parse(idx >= 0 ? lines[idx].trim().replace(/^BOOKING:/, '') : '{}') || {}; } catch { book = {}; }\nconst stored = ({{ step.n_state.rows }} || [])[0] || {};\nconst name = String(book.name ?? stored.customer_name ?? '').trim();\nconst product = String(book.product ?? stored.service ?? '').trim();\nconst time = String(book.time ?? '').trim();\nconst ok = (name && product && time) ? 1 : 0;\nconst firstName = name.split(/\\s+/)[0] || name;\nconst message = ok ? (firstName + ', shall I move your ' + product + ' demo to ' + time + '?') : `Hmm, I didn't catch a clear time — try something like \"2 PM Thursday\".`;\nreturn { name, product, time, ok, message, pendingMsg: String(stored.pending_msg ?? ''), ts: (globals && globals.ts) || null };",
+            timeoutMs: 5000,
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_vld_sw",
+        type: "switch",
+        position: { x: 1920, y: 180 },
+        data: {
+          label: "Valid time?",
+          config: {
+            cases: {
+              default: "default",
+              cases: [
+                { name: "ok", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_vok", leftValue: "{{ step.n_vld.ok }}", operator: { type: "number", operation: "equals" }, rightValue: 1 }] } },
+              ],
+            },
+          },
+        },
+      },
+      {
+        id: "n_reprop",
+        type: "telegram_output",
+        position: { x: 2160, y: 100 },
+        data: {
+          label: "Re-propose (edit)",
+          config: {
+            text: "{{ step.n_vld.message }}",
+            action: "typing",
+            editMessageId: "{{ step.n_vld.pendingMsg }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "💰 Price & plans", callback_data: "price_plans" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+      {
+        id: "n_upd_chg",
+        type: "data_store",
+        position: { x: 2400, y: 100 },
+        data: {
+          label: "Update lead time",
+          config: {
+            operation: "update",
+            connection: "genzidlead",
+            table: "leads",
+            where: '{"chat_id":"{{ step.n_wait1.message.session_id }}"}',
+            values: { meeting_time: "{{ step.n_vld.time }}", status: "offered", pending_action: "", last_contact_at: "{{ globals.ts }}" },
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_chg_fb",
+        type: "telegram_output",
+        position: { x: 2160, y: 260 },
+        data: {
+          label: "Ask again (edit)",
+          config: {
+            text: "{{ step.n_vld.message }}",
+            action: "typing",
+            editMessageId: "{{ step.n_vld.pendingMsg }}",
+            keyboard: { inline: true, rows: [] },
+          },
+        },
+      },
+    ],
+    edges: [
+      { id: "v2g1", source: "n_tg1", target: "n_wait1" },
+      { id: "v2g2", source: "n_wait1", target: "n_kind" },
+      { id: "v2g3", source: "n_kind", sourceHandle: "message", target: "n_state" },
+      { id: "v2g32", source: "n_kind", sourceHandle: "change_time_text", target: "n_chg_out" },
+      { id: "v2g4", source: "n_state", target: "n_mem1" },
+      { id: "v2g5", source: "n_state", target: "n_ag1" },
+      { id: "v2g6", source: "n_mem1", target: "n_ag1", targetHandle: "memory" },
+      { id: "v2g7", source: "n_ag1", target: "n_pend" },
+      { id: "v2g8", source: "n_pend", sourceHandle: "default", target: "n_offer" },
+      { id: "v2g9", source: "n_pend", sourceHandle: "changing_time", target: "n_vld" },
+      { id: "v2g10", source: "n_offer", sourceHandle: "default", target: "n_reply" },
+      { id: "v2g11", source: "n_offer", sourceHandle: "offer", target: "n_parse" },
+      { id: "v2g12", source: "n_parse", target: "n_prop" },
+      { id: "v2g13", source: "n_prop", target: "n_upsert_sw" },
+      { id: "v2g33", source: "n_upsert_sw", sourceHandle: "insert", target: "n_log_offer" },
+      { id: "v2g34", source: "n_upsert_sw", sourceHandle: "update", target: "n_log_offer_up" },
+      { id: "v2g14", source: "n_kind", sourceHandle: "callback_query", target: "n_tap" },
+      { id: "v2g15", source: "n_tap", sourceHandle: "confirm_booking", target: "n_conf_out" },
+      { id: "v2g16", source: "n_conf_out", target: "n_log_conf" },
+      { id: "v2g17", source: "n_tap", sourceHandle: "change_time", target: "n_chg_out" },
+      { id: "v2g18", source: "n_chg_out", target: "n_chg_flag" },
+      { id: "v2g19", source: "n_tap", sourceHandle: "cancel", target: "n_cxl_out" },
+      { id: "v2g20", source: "n_cxl_out", target: "n_log_cxl" },
+      { id: "v2g21", source: "n_tap", sourceHandle: "price_plans", target: "n_price_out" },
+      { id: "v2g22", source: "n_tap", sourceHandle: "tier_starter", target: "n_tier_st_out" },
+      { id: "v2g23", source: "n_tier_st_out", target: "n_tier_st_log" },
+      { id: "v2g24", source: "n_tap", sourceHandle: "tier_growth", target: "n_tier_g_out" },
+      { id: "v2g25", source: "n_tier_g_out", target: "n_tier_g_log" },
+      { id: "v2g26", source: "n_tap", sourceHandle: "tier_enterprise", target: "n_tier_e_out" },
+      { id: "v2g27", source: "n_tier_e_out", target: "n_tier_e_log" },
+      { id: "v2g28", source: "n_vld", target: "n_vld_sw" },
+      { id: "v2g29", source: "n_vld_sw", sourceHandle: "ok", target: "n_reprop" },
+      { id: "v2g30", source: "n_reprop", target: "n_upd_chg" },
+      { id: "v2g31", source: "n_vld_sw", sourceHandle: "default", target: "n_chg_fb" },
+    ],
+  },
+  {
+    id: "telegram-booking-concierge-v3",
+    name: "Genzid Booking Concierge v3 — Tool Agent",
+    business: "Telegram",
+    description:
+      "Minimal graph: the agent itself owns the database. The agent is given the data_store block as a tool (bound to the leads table), so it reads the lead row, detects change_time, validates the parsed time, INSERTs an offered row, and UPDATEs meeting_time / status / pending_action on its own between replies — no SELECT/UPDATE/validator/switch nodes on the canvas. The Telegram mapper already turns button taps into message.text, so one agent handles text AND taps; change-time re-proposals send a new card (this version trades edit-in-place for graph simplicity). A single switch (n_offer) routes to the plain reply or the proposal-with-buttons card, and that card's editMessageId is bound to the tapped message so confirm/change/cancel reply in place.",
+    nodes: [
+      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 300 }, data: { label: "Telegram On", config: {} } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 240, y: 300 }, data: { label: "Current turn", config: { listen: "any" } } },
+      { id: "n_mem1", type: "memory", position: { x: 480, y: 300 }, data: { label: "Booking memory", config: { sessionKey: "session", maxTurns: 20, query: "", remember: "" } } },
+      {
+        id: "n_ag1",
+        type: "agent",
+        position: { x: 720, y: 300 },
+        data: {
+          label: "Concierge (owns DB)",
+          config: {
+            provider: "workers-ai",
+            model: "@cf/mistralai/mistral-small-3.1-24b-instruct",
+            systemPrompt:
+              "You are the sales concierge for Genzid Technologies — warm, persuasive and human. You drive the conversation: greet the customer, then ask ONE question at a time — their name, the Genzid product they want a demo of, and a preferred meeting time. Genzid products (never offer anything outside this list): Automation Agent, AI Customer Support Copilot, Sales & Lead CRM, Analytics & Reporting Suite, Enterprise API Integration Platform.\n\nYou have one tool: `data_store`, already bound to the `leads` table. THE CHAT ID FOR THIS CONVERSATION IS {{ step.n_wait1.message.session_id }}. Always include it in the `where` filter of every call. Columns: chat_id, customer_name, service, meeting_time, status, budget_tier, pending_action, pending_msg, last_contact_at. Pass `where` as a JSON string (e.g. {\"chat_id\":\"<CHAT ID>\"}) and `values` as a JSON object. Prefer UPDATING an existing row over INSERTING a second one.\n\nWorkflow:\n1. At the start of every conversation, call data_store (operation \"select\", where {\"chat_id\":\"<CHAT ID>\"}, limit 1) to read the lead row.\n2. If the incoming message is exactly \"change_time\": call data_store UPDATE setting pending_action to \"changing_time\" for this chat, then reply briefly: \"Sure — tell me the time that suits you best (e.g. \\\"2 PM Thursday\\\") and I'll re-propose your demo.\" Do NOT add a BOOKING line.\n3. If you just received a fresh time and pending_action is \"changing_time\": you already know their name and product from the lead — do NOT ask again. Call data_store UPDATE setting meeting_time to the new time, status to \"offered\", pending_action to \"\" for this chat, then reply with the pitch ending in the BOOKING line.\n4. If the incoming message is exactly \"confirm_booking\": call data_store UPDATE setting status to \"confirmed\" and last_contact_at to now, then reply only: \"✅ Confirmed! Your demo is booked with a Genzid specialist, who will message you here to prepare. Reply here anytime to change or cancel.\" No BOOKING line.\n5. If the incoming message is exactly \"cancel\": call data_store UPDATE setting status to \"no_booking\", reply briefly that the booking is cancelled. No BOOKING line.\n6. If the incoming message is exactly \"price_plans\" or a tier key: reply with the plans — Starter: Automation Agent for a single workflow; Growth: AI Customer Support Copilot + Sales & Lead CRM; Enterprise: Analytics & Reporting Suite + API Integration Platform. No BOOKING line.\n7. Otherwise (normal flow): when you know name, product, and time — if a lead row already exists, call data_store UPDATE (customer_name, service, meeting_time, status \"offered\", last_contact_at); if no row exists, call data_store INSERT (chat_id, customer_name, service, meeting_time, status \"offered\", last_contact_at). Then write your pitch and, as the VERY LAST LINE, add exactly: BOOKING:{\"name\":\"...\",\"product\":\"...\",\"time\":\"...\"}. That line is consumed by the system and hidden from the customer — never mention buttons, codes, markers, or that you are an AI. Emit the BOOKING line ONCE per booking.",
+            prompt: "{{ step.n_wait1.message.text }}",
+            tools: [{ key: "data_store", config: { connection: "genzidlead", table: "leads" } }],
+            maxSteps: 6,
+            memoryKey: "session",
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_offer",
+        type: "switch",
+        position: { x: 960, y: 300 },
+        data: {
+          label: "Offer ready?",
+          config: {
+            cases: {
+              default: "default",
+              cases: [
+                { name: "offer", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "v3c_offer", leftValue: "{{ step.n_ag1.text }}", operator: { type: "string", operation: "contains" }, rightValue: "BOOKING:" }] } },
+              ],
+            },
+          },
+        },
+      },
+      { id: "n_reply", type: "telegram_output", position: { x: 1220, y: 380 }, data: { label: "Reply (edit if tap)", config: { text: "{{ step.n_ag1.text }}", action: "typing", editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}", keyboard: { inline: true, rows: [] } } } },
+      {
+        id: "n_parse",
+        type: "run_code",
+        position: { x: 1240, y: 220 },
+        data: {
+          label: "Parse offer line",
+          config: {
+            code: "const lines = String({{ step.n_ag1.text }} ?? '').split('\\n');\nconst idx = lines.findIndex((l) => l.trim().startsWith('BOOKING:'));\nlet book = {};\ntry { book = JSON.parse(idx >= 0 ? lines[idx].trim().replace(/^BOOKING:/, '') : '{}') || {}; } catch { book = {}; }\nconst pitch = lines.filter((_, i) => i !== idx).map((s) => s.trim()).filter(Boolean).join('\\n');\nconst name = String(book.name ?? '').trim();\nconst product = String(book.product ?? '').trim();\nconst time = String(book.time ?? '').trim();\nreturn {\n  name,\n  product,\n  time,\n  hasOffer: !!(name && product && time),\n  pitch,\n  message: pitch || ((name ? name + ', ' : '') + \"let's lock it in.\\n\\n📦 Product: \" + (product || 'TBD') + '\\n🗓 Meeting: ' + (time || 'TBD')),\n  ts: (globals && globals.ts) || null\n};",
+            timeoutMs: 5000,
+            retryCount: 1,
+          },
+        },
+      },
+      {
+        id: "n_prop",
+        type: "telegram_output",
+        position: { x: 1500, y: 220 },
+        data: {
+          label: "Proposal + buttons",
+          config: {
+            text: "{{ step.n_parse.message }}",
+            action: "typing",
+            editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
+            keyboard: {
+              inline: true,
+              rows: [[{ text: "✅ Confirm booking", callback_data: "confirm_booking" }], [{ text: "🕐 Change time", callback_data: "change_time" }], [{ text: "💰 Price & plans", callback_data: "price_plans" }], [{ text: "❌ Cancel", callback_data: "cancel" }]],
+            },
+          },
+        },
+      },
+    ],
+    edges: [
+      { id: "v3g1", source: "n_tg1", target: "n_wait1" },
+      { id: "v3g2", source: "n_wait1", target: "n_ag1" },
+      { id: "v3g3", source: "n_wait1", target: "n_mem1" },
+      { id: "v3g4", source: "n_mem1", target: "n_ag1", targetHandle: "memory" },
+      { id: "v3g5", source: "n_ag1", target: "n_offer" },
+      { id: "v3g6", source: "n_offer", sourceHandle: "default", target: "n_reply" },
+      { id: "v3g7", source: "n_offer", sourceHandle: "offer", target: "n_parse" },
+      { id: "v3g8", source: "n_parse", target: "n_prop" },
+    ]
+  },
+  {
     id: "content-digest",
     name: "Content Digest",
     business: "Media / Blog",

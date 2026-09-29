@@ -75,6 +75,7 @@ export function FlowCanvas({
   onNodesChange,
   onEdgesChange,
   onSelectionChange,
+  onNodeDoubleClick,
   onAdd,
   edgeExec,
   onTestNode,
@@ -85,6 +86,7 @@ export function FlowCanvas({
   onNodesChange?: (nodes: Node[] | ((prev: Node[]) => Node[])) => void;
   onEdgesChange?: (edges: Edge[] | ((prev: Edge[]) => Edge[])) => void;
   onSelectionChange?: (nodeId: string | null) => void;
+  onNodeDoubleClick?: (nodeId: string) => void;
   onAdd?: (type: string, initialConfig?: Record<string, unknown>) => void;
   /** Per-edge execution state: "active" = token traveling, "done" = traveled. */
   edgeExec?: Record<string, "active" | "done">;
@@ -144,6 +146,11 @@ export function FlowCanvas({
   const onSelection = useCallback(
     ({ nodes: sel }: { nodes: Node[] }) => onSelectionChange?.(sel[0]?.id ?? null),
     [onSelectionChange],
+  );
+
+  const handleNodeDoubleClick = useCallback(
+    (_e: React.MouseEvent, node: Node) => onNodeDoubleClick?.(node.id),
+    [onNodeDoubleClick],
   );
 
   // ── Right-click / kebab context menu (Delete, Duplicate) ──────────────────
@@ -285,6 +292,7 @@ export function FlowCanvas({
           onConnect={onConnect}
           onReconnect={onReconnect}
           onSelectionChange={onSelection}
+          onNodeDoubleClick={handleNodeDoubleClick}
           onNodeContextMenu={onNodeContextMenu}
           onDragOver={onDragOver}
           onDrop={onDrop}
@@ -294,7 +302,7 @@ export function FlowCanvas({
           onError={onFlowError}
           style={{ width: "100%", height: "100%", background: "var(--cds-background)" }}
         >
-          <FocusController request={focusRequest} />
+          <FocusController request={focusRequest ?? null} />
           <Background gap={16} size={1} color="var(--cds-border-subtle-01)" />
           <Controls
             style={

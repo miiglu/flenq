@@ -45,6 +45,12 @@ const TOOL_PROP_DENYLIST = new Set(["retryCount", "retryDelay", "retryBackoff", 
  *  (DuckDuckGo scrape / engine credentials). The model is only allowed to pick
  *  query + tuning knobs — provider, keys, CX and endpoint are runtime concerns. */
 const WEB_SEARCH_MODEL_PROPS = new Set(["query", "count", "language"]);
+/** For the agent's `data_store` tool, `connection` and `table` are identity
+ *  fields pinned in the Inspector (they select WHICH database/table runs), so
+ *  they must never be authored by the model — a hallucinated `connection:
+ *  "mysql"` (or a column rename) would override the pin and fail the call. The
+ *  model only authors the operation + its payload, never the target identity. */
+const DATA_STORE_MODEL_PROPS = new Set(["operation", "columns", "where", "values", "sql", "limit"]);
 /** Property shape → function-param type the ReAct model passes as JSON args. */
 const TOOL_PROP_TYPE: Record<string, FunctionToolParam["type"]> = {
   string: "string",
@@ -99,6 +105,7 @@ export function blockToolSchema(type: string, config?: Record<string, unknown>):
   for (const p of block.properties) {
     if (TOOL_PROP_DENYLIST.has(p.name)) continue;
     if (type === "web_search" && !WEB_SEARCH_MODEL_PROPS.has(p.name)) continue;
+    if (type === "data_store" && !DATA_STORE_MODEL_PROPS.has(p.name)) continue;
     const t = TOOL_PROP_TYPE[p.type];
     if (!t) continue;
     const base = p.description ?? p.displayName;
@@ -227,6 +234,16 @@ function webSearchToolConfig(args: Record<string, unknown>, defaults?: Record<st
     delete cfg.cx;
     delete cfg.endpoint;
   }
+  return cfg;
+}
+
+function dataStoreToolConfig(args: Record<string, unknown>, defaults?: Record<string, unknown>): Record<string, unknown> {
+  // Model args drive the operation payload; the connection/table identity
+  // comes from the Inspector config pin and can never be overridden by a
+  // model-supplied value (e.g. a guessed `connection: "mysql"`).
+  const cfg: Record<string, unknown> = { ...args };
+  cfg.connection = defaults?.connection;
+  cfg.table = defaults?.table;
   return cfg;
 }
 
@@ -1069,7 +1086,9 @@ export const agentExecutor = (
                           ? { ...base, ...imageGenToolConfig(config, provider, args) }
                           : name === "web_search"
                             ? { ...base, ...webSearchToolConfig(args, { provider: base.provider }) }
-                            : { ...base, ...args },
+                            : name === "data_store"
+                              ? { ...base, ...dataStoreToolConfig(args, base) }
+                              : { ...base, ...args },
                       )
                     : {};
                 }

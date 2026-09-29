@@ -626,7 +626,7 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
         if (!info) return json({ error: "Table not found" }, 404);
         return json(info);
       }
-      if (request.method === "DELETE" && table && !isRowsList) {
+      if (request.method === "DELETE" && table && !isRowsList && !rowId) {
         return json(await stub.dropTable({ ownerId, tableName: table }));
       }
       if (request.method === "GET" && table && isRowsList) {
