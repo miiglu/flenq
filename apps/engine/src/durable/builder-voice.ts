@@ -151,12 +151,24 @@ class NarrationPipe implements AsyncIterable<string> {
 
   /** Terminate the stream. `tail` is appended verbatim when the turn produced
    *  no live narration (one-shot text); when it was already delivered live the
-   *  caller passes "" and nothing is re-sent — the answer is read exactly once. */
+   *  caller passes "" and nothing is re-sent — the answer is read exactly once.
+   *  A tail that restates text this pipe already delivered is also dropped, so
+   *  no caller path can ever double-speak content that streamed live. */
   finish(tail: string): void {
     if (this.closedAt) return;
-    if (tail && this.emitted.length < 20_000) this.chunks.push(tail);
+    if (tail && this.emitted.length < 20_000 && !this.alreadyDelivered(tail)) {
+      this.chunks.push(tail);
+    }
     this.closedAt = "done";
     this.wake();
+  }
+
+  private alreadyDelivered(tail: string): boolean {
+    if (!this.emitted) return false;
+    const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+    const e = norm(this.emitted);
+    const t = norm(tail);
+    return !!t && e.includes(t);
   }
 
   private wake(): void {
@@ -589,7 +601,11 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
     const now = Date.now();
     const prev = this.lastUtterance.get(conn.id);
     this.lastUtterance.set(conn.id, { text: t, at: now });
-    if (prev && prev.text === t && now - prev.at < 3000) {
+    // Compare normalized (case + trailing punctuation): the STT re-finalization
+    // isn't byte-identical — one final may carry a period the other doesn't —
+    // and an exact-only match lets the duplicate run the whole turn twice.
+    const norm = (s: string) => s.toLowerCase().replace(/[.!?;,:\s]+$/, "");
+    if (prev && norm(prev.text) === norm(t) && now - prev.at < 3000) {
       if (this.lastUtterance.size > 64) {
         for (const [id, r] of this.lastUtterance) {
           if (now - r.at > 10000) this.lastUtterance.delete(id);
@@ -694,7 +710,15 @@ export class BuilderVoiceSession extends VoiceAgent<Env> {
         },
         runTool: (name, args) => this.runGraphTool(name, args, scope, transcript),
       });
-      filter.flush((s) => pipe.push(stripSpeechGlyphs(s)));
+      filter.flush((s) => {
+        // The flush callback is also live narration: single-paragraph replies
+        // contain no newline, so `push` never fires and the entire answer sits
+        // in the filter's pending buffer until here. Without setting the flag
+        // the final `pipe.finish(spoken)` would re-send the same text — the
+        // voice speaking (and the transcript showing) the reply twice.
+        if (s) narrationSpoken = true;
+        pipe.push(stripSpeechGlyphs(s));
+      });
       if (context.signal.aborted) {
         // Barge-in: never speak a synthesized wrap-up on top of the user's
         // interruption — but DO persist what the tools already completed and
