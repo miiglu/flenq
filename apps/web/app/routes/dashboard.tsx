@@ -204,6 +204,7 @@ export default function Dashboard() {
                           <TableToolbarSearch onChange={(e) => setQuery((e.target as HTMLInputElement).value ?? "")} placeholder="Search flows" />
                         </TableToolbarContent>
                       </TableToolbar>
+                      <div style={{ overflowX: "auto" }}>
                       <Table {...getTableProps()}>
                         <TableHead>
                           <TableRow>
@@ -273,6 +274,7 @@ export default function Dashboard() {
                           )}
                         </TableBody>
                       </Table>
+                      </div>
                     </TableContainer>
                   )}
                 </DataTable>

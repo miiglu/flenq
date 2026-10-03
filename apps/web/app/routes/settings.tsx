@@ -255,6 +255,7 @@ export default function Settings() {
                         <DataTable rows={conns.map((c) => ({ id: c.id, name: c.name, type: c.type, created: c.createdAt?.slice(0, 10) ?? "" })) as never} headers={connHeaders as never} isSortable>
                           {({ rows: trows, getTableProps, getHeaderProps, getRowProps }) => (
                             <TableContainer title="" description="">
+                              <div style={{ overflowX: "auto" }}>
                               <Table {...getTableProps()}>
                                 <TableHead>
                                   <TableRow>
@@ -295,6 +296,7 @@ export default function Settings() {
                                   )}
                                 </TableBody>
                               </Table>
+                              </div>
                             </TableContainer>
                           )}
                         </DataTable>
@@ -332,6 +334,7 @@ export default function Settings() {
                       >
                         {({ rows: trows, getTableProps, getHeaderProps, getRowProps }) => (
                           <TableContainer title="" description="">
+                            <div style={{ overflowX: "auto" }}>
                             <Table {...getTableProps()}>
                               <TableHead>
                                 <TableRow>
@@ -394,6 +397,7 @@ export default function Settings() {
                                 )}
                               </TableBody>
                             </Table>
+                            </div>
                           </TableContainer>
                         )}
                       </DataTable>

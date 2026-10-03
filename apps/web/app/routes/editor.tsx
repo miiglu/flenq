@@ -57,6 +57,7 @@ export default function Editor() {
   const [isEditingDirty, setIsEditingDirty] = useState(false);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
   const [pendingNavigation, setPendingNavigation] = useState<"new" | "load" | "back" | "template" | null>(null);
+  const [isSmallScreen, setIsSmallScreen] = useState(false);
   const [pendingLoadId, setPendingLoadId] = useState<string | null>(null);
   const pendingTemplateRef = useRef<Template | null>(null);
   const [mainFlowSnapshot, setMainFlowSnapshot] = useState<{ nodes: Node[]; edges: Edge[] } | null>(null);
@@ -1493,6 +1494,44 @@ export default function Editor() {
       execQueue.current = [];
     };
   }, [runInstanceId, pumpExecQueue, applyExecJournal]);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const onChange = () => setIsSmallScreen(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  if (isSmallScreen) {
+    return (
+      <Theme theme={theme}>
+        <div
+          style={{
+            minHeight: "100dvh",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "1.5rem",
+            background: "var(--cds-background)",
+          }}
+        >
+          <div style={{ textAlign: "center", maxWidth: 420 }}>
+            <h1 style={{ fontSize: "1.6rem", fontWeight: 700, marginBottom: "0.75rem" }}>Continue on desktop</h1>
+            <p style={{ color: "var(--cds-text-secondary)", lineHeight: 1.6, marginBottom: "1.5rem" }}>
+              The Flenq canvas is built for a bigger screen. Open Flenq on your computer to build, edit and watch your flows.
+            </p>
+            <div style={{ display: "flex", gap: "0.75rem", justifyContent: "center", flexWrap: "wrap" }}>
+              <Button onClick={() => navigate("/dashboard")}>Back to dashboard</Button>
+              <Button kind="secondary" onClick={() => navigate("/")}>
+                Back to home
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Theme>
+    );
+  }
 
   return (
     <Theme theme={theme}>
