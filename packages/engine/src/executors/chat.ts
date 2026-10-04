@@ -4,6 +4,36 @@ import { kindFor, type MediaAttachment } from "@flenq/shared";
 
 /** Chat boundary (spec §C — Langflow conversation baseline). */
 export type ChatMedia = MediaAttachment;
+/** Tier 2 (telegram §11.3) structured send shapes — mirror the connector schema. */
+export interface ChatPoll {
+  question: string;
+  options: string[];
+  isQuiz?: boolean;
+  allowsMultipleAnswers?: boolean;
+  openPeriod?: number;
+  isAnonymous?: boolean;
+}
+export interface ChatContact {
+  phoneNumber: string;
+  firstName: string;
+  lastName?: string;
+  vcard?: string;
+}
+export interface ChatLocation {
+  latitude: number;
+  longitude: number;
+  horizontalAccuracy?: number;
+  livePeriod?: number;
+  heading?: number;
+}
+export interface ChatVenue {
+  latitude: number;
+  longitude: number;
+  title: string;
+  address: string;
+  foursquareId?: string;
+  googlePlaceId?: string;
+}
 export interface ChatAdapter {
   send(params: {
     channel: string;
@@ -33,6 +63,20 @@ export interface ChatAdapter {
     };
     /** Tier 1 (telegram): delete an already-sent message. */
     delete?: boolean;
+    /** Tier 2 (telegram): send a poll / contact / location / venue instead of
+     *  the text/media path (connector dispatches on presence, §11.3). */
+    poll?: ChatPoll;
+    contact?: ChatContact;
+    location?: ChatLocation;
+    venue?: ChatVenue;
+    /** Tier 2 (telegram): pin the delivered message (pinChatMessage). */
+    pin?: boolean;
+    /** Tier 2 (telegram): forward the delivered message onward (chat id or @username). */
+    forwardTo?: string;
+    /** Tier 2 (telegram): reply to a specific prior message id. */
+    replyTo?: number;
+    /** Tier 2 (telegram): deliver media[] as one album (sendMediaGroup). */
+    mediaGroup?: boolean;
   }): Promise<{ messageId: string; delivered?: boolean; noop?: string }>;
   /**
    * Push a progressive/live event (status, stream delta, etc.) to the session's
@@ -130,6 +174,25 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined, opts?: { ch
       const editMessageId =
         typeof editMessageIdRaw === "string" && /^\d+$/.test(editMessageIdRaw) ? Number(editMessageIdRaw) : editMessageIdRaw;
       const deleteMessage = field<boolean | undefined>(config, "deleteMessage", undefined);
+      // Tier 2 structured kinds (§11.3): `kind` selects WHICH config field is
+      // sent — presence of that payload makes the connector dispatch
+      // sendPoll/sendContact/sendLocation/sendVenue instead of text/media.
+      const kind = field<string>(config, "kind", "text");
+      const asObject = (name: string): Record<string, unknown> | undefined => {
+        const v = field<unknown>(config, name, undefined);
+        return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+      };
+      const pollConfig = kind === "poll" ? asObject("pollConfig") : undefined;
+      const contactConfig = kind === "contact" ? asObject("contactConfig") : undefined;
+      const locationConfig = kind === "location" ? asObject("locationConfig") : undefined;
+      const venueConfig = kind === "venue" ? asObject("venueConfig") : undefined;
+      // Post-send / reply ops (message-level, ride the same envelope).
+      const pinMessage = field<boolean | undefined>(config, "pinMessage", undefined);
+      const forwardTo = field<string | undefined>(config, "forwardTo", undefined);
+      const replyToRaw = field<string | number | undefined>(config, "replyToMessageId", undefined);
+      const replyTo =
+        typeof replyToRaw === "string" && /^\d+$/.test(replyToRaw) ? Number(replyToRaw) : replyToRaw;
+      const mediaGroup = field<boolean | undefined>(config, "mediaGroup", undefined);
       const out = await adapter.send({
         channel,
         sessionId,
@@ -141,6 +204,14 @@ export const chatOutputExecutor = (adapter: ChatAdapter | undefined, opts?: { ch
         ...(action === "typing" ? { action: { type: "typing" } } : {}),
         ...(editMessageId !== undefined && editMessageId !== "" ? { edit: { messageId: editMessageId } } : {}),
         ...(deleteMessage ? { delete: true } : {}),
+        ...(pollConfig ? { poll: pollConfig as unknown as ChatPoll } : {}),
+        ...(contactConfig ? { contact: contactConfig as unknown as ChatContact } : {}),
+        ...(locationConfig ? { location: locationConfig as unknown as ChatLocation } : {}),
+        ...(venueConfig ? { venue: venueConfig as unknown as ChatVenue } : {}),
+        ...(pinMessage ? { pin: true } : {}),
+        ...(forwardTo ? { forwardTo } : {}),
+        ...(typeof replyTo === "number" ? { replyTo } : {}),
+        ...(mediaGroup ? { mediaGroup: true } : {}),
       });
       return { channel, ...out, media: media ?? [], ...(stoppedByUser ? { stoppedByUser: true } : {}) };
     });

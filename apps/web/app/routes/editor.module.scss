@@ -4,16 +4,23 @@
   display: flex;
   flex-direction: column;
   height: 100vh;
-  overflow: hidden;
+  // clip, not hidden: these boxes must never become scroll containers. With
+  // `hidden` the browser scrolls them when a focused control (a toggle deep in
+  // a tall inspector) sits outside the visible box, which pushes the whole
+  // editor up and cuts off the tops of the block palette and inspector.
+  overflow: clip;
   background: var(--cds-background);
   color: var(--cds-text-primary);
 }
 
 .content {
   flex: 1;
+  // Without min-height: 0 this flex item refuses to shrink below its content,
+  // so a tall inspector (telegram_output) grows the page instead of scrolling.
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: clip;
   margin-top: 3rem; // offset for fixed Header (3rem)
   position: relative;
 }
@@ -21,7 +28,8 @@
 .main {
   display: flex;
   flex: 1;
-  overflow: hidden;
+  min-height: 0;
+  overflow: clip;
 }
 
 .statusBar {

@@ -42,8 +42,10 @@ function parseSchema(raw: unknown): FunctionToolParam[] {
  *  — asking it for `apiKey`/`cx` is how "missing api key" loops start. */
 const TOOL_PROP_DENYLIST = new Set(["retryCount", "retryDelay", "retryBackoff", "declaredOutputs", "apiKey", "cx"]);
 /** The agent's `web_search` tool always runs on the managed platform backend
- *  (DuckDuckGo scrape / engine credentials). The model is only allowed to pick
- *  query + tuning knobs — provider, keys, CX and endpoint are runtime concerns. */
+ *  (Cloudflare Web Search via the engine's AI Gateway; legacy keyless
+ *  fallbacks behind it). The model is only allowed to pick query + tuning
+ *  knobs — provider, sub-provider, keys, alias, CX and endpoint are runtime
+ *  concerns. */
 const WEB_SEARCH_MODEL_PROPS = new Set(["query", "count", "language"]);
 /** For the agent's `data_store` tool, `connection` and `table` are identity
  *  fields pinned in the Inspector (they select WHICH database/table runs), so
@@ -221,8 +223,10 @@ function imageGenProviderFor(model: string): string {
  * Effective config for the agent's `web_search` tool. The model is never allowed
  * to pick a provider or author search-engine keys (its schema only exposes
  * query/count/language): every agent search runs on the managed `platform`
- * backend (keyless DuckDuckGo by default, engine Google CSE if configured) — so
- * "missing api key" loops simply can't happen.
+ * backend (Cloudflare Web Search by default, engine Google CSE / DuckDuckGo
+ * behind it) — so "missing api key" loops simply can't happen. The sub-provider
+ * and BYOK alias are pinned from the tool's own Inspector config, like the
+ * provider — never taken from model args.
  */
 function webSearchToolConfig(args: Record<string, unknown>, defaults?: Record<string, unknown>): Record<string, unknown> {
   const cfg: Record<string, unknown> = { ...args };
@@ -234,6 +238,10 @@ function webSearchToolConfig(args: Record<string, unknown>, defaults?: Record<st
     delete cfg.cx;
     delete cfg.endpoint;
   }
+  if (defaults?.searchProvider) cfg.searchProvider = defaults.searchProvider;
+  else delete cfg.searchProvider;
+  if (defaults?.byokAlias) cfg.byokAlias = defaults.byokAlias;
+  else delete cfg.byokAlias;
   return cfg;
 }
 
@@ -1085,7 +1093,7 @@ export const agentExecutor = (
                         name === "image_gen"
                           ? { ...base, ...imageGenToolConfig(config, provider, args) }
                           : name === "web_search"
-                            ? { ...base, ...webSearchToolConfig(args, { provider: base.provider }) }
+                            ? { ...base, ...webSearchToolConfig(args, { provider: base.provider, searchProvider: base.searchProvider, byokAlias: base.byokAlias }) }
                             : name === "data_store"
                               ? { ...base, ...dataStoreToolConfig(args, base) }
                               : { ...base, ...args },

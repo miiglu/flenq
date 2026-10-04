@@ -64,9 +64,18 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
   }
   if (node.type === "web_search") {
     const provider = (cfg.provider as string) ?? "platform";
+    const endpoint = typeof cfg.endpoint === "string" ? (cfg.endpoint as string).trim() : "";
+    const unlocked = cfg.unlockProviders === true;
     if (provider === "platform" && propName === "apiKey") return false;
     if (provider !== "google" && propName === "cx") return false;
-    if (provider !== "platform" && propName === "endpoint") return false;
+    // Managed search needs no key of any kind, and the engine pick (Ceramic /
+    // Exa / Linkup) stays on the engine side — the gateway decides which one
+    // answers. Neither knob belongs on the panel.
+    if (propName === "byokAlias" || propName === "searchProvider") return false;
+    // SearXNG self-host is an advanced override: only with BYO unlocked or an
+    // endpoint already set — otherwise Platform just shows the managed engine.
+    if ((propName === "endpoint" || propName === "noticeSearxng") && !endpoint && !unlocked) return false;
+    if (provider !== "platform" && propName === "noticeSearxng") return false;
   }
   if (node.type === "ai" || node.type === "agent") {
     const provider = (cfg.provider as string) ?? "workers-ai";
@@ -87,6 +96,15 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
         if (!byokVision) return false;
       }
     }
+  }
+  if (node.type === "telegram_output") {
+    // Only the config matching the chosen Reply type shows, so no unused
+    // (or internal-looking) config sits on the panel.
+    const kind = (cfg.kind as string) ?? "text";
+    if (kind !== "poll" && propName === "pollConfig") return false;
+    if (kind !== "contact" && propName === "contactConfig") return false;
+    if (kind !== "location" && propName === "locationConfig") return false;
+    if (kind !== "venue" && propName === "venueConfig") return false;
   }
   if (node.type === "media") {
     const operation = (cfg.operation as string) ?? "put";
@@ -326,6 +344,7 @@ export function PropertyInspector({
                       onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
                       nodeId={node.id}
                       config={node.config}
+                      blockType={node.type}
                       bindSources={bindSources}
                       functionsRefreshKey={functionsRefreshKey}
                       flowId={flowId ?? flowIdFromContext()}

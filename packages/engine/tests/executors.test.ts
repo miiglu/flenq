@@ -848,4 +848,78 @@ describe("webSearchExecutor", () => {
     const results = out.results as Array<{ title: string; url: string }>;
     expect(results[0]).toEqual({ title: "S", url: "https://s.com", snippet: "C" });
   });
+
+  it("uses the injected Cloudflare Web Search for the platform provider", async () => {
+    const calls: unknown[] = [];
+    const fakeFetch = (async () => {
+      throw new Error("fetch must not run when websearch answers");
+    }) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch, {
+      websearch: async (req) => {
+        calls.push(req);
+        return { items: [{ url: "https://c.com", title: "C", description: "D" }] };
+      },
+    })(input({ config: { provider: "platform", query: "cats", count: 3 } }));
+    expect(out.error).toBeUndefined();
+    const results = out.results as Array<{ title: string; url: string; snippet: string }>;
+    expect(results).toEqual([{ title: "C", url: "https://c.com", snippet: "D" }]);
+    // Managed default: Exa sub-provider, no BYOK alias.
+    expect(calls).toEqual([{ query: "cats", provider: "exa", limit: 3 }]);
+  });
+
+  it("passes searchProvider/byokAlias through and clamps the limit to 10", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const out = await webSearchExecutor(undefined, {
+      websearch: async (req) => {
+        calls.push(req);
+        return { items: [] };
+      },
+    })(input({ config: { query: "cats", count: 50, searchProvider: "ceramic", byokAlias: "default" } }));
+    expect(calls).toEqual([{ query: "cats", provider: "ceramic", limit: 10, byokAlias: "default" }]);
+    expect(out.results).toEqual([]);
+  });
+
+  it("an explicit SearXNG endpoint wins over the injected websearch", async () => {
+    let usedWebsearch = false;
+    const fakeFetch = (async (url: string) => {
+      expect(url).toContain("format=json");
+      return { ok: true, json: async () => ({ results: [{ title: "S", url: "https://s.com", content: "C" }] }) };
+    }) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch, {
+      websearch: async () => {
+        usedWebsearch = true;
+        return { items: [] };
+      },
+    })(input({ config: { query: "cats", endpoint: "https://sx.example.com/search" } }));
+    expect(usedWebsearch).toBe(false);
+    expect((out.results as unknown[]).length).toBe(1);
+  });
+
+  it("falls back to the legacy chain when websearch fails without a BYOK alias", async () => {
+    const fakeFetch = (async () => ({
+      ok: true,
+      json: async () => ({ items: [{ title: "G", link: "https://g.com", snippet: "S" }] }),
+    })) as unknown as typeof fetch;
+    const out = await webSearchExecutor(fakeFetch, {
+      managedGoogle: { key: "k", cx: "cx" },
+      websearch: async () => {
+        throw new Error("no gateway credits");
+      },
+    })(input({ config: { query: "cats" } }));
+    const results = out.results as Array<{ url: string }>;
+    expect(results[0]?.url).toBe("https://g.com");
+  });
+
+  it("surfaces websearch errors when an explicit BYOK alias is set", async () => {
+    const fakeFetch = (async () => {
+      throw new Error("fetch must not run");
+    }) as unknown as typeof fetch;
+    await expect(
+      webSearchExecutor(fakeFetch, {
+        websearch: async () => {
+          throw new Error("web search 400: alias missing");
+        },
+      })(input({ config: { query: "cats", byokAlias: "default" } })),
+    ).rejects.toThrow("web search 400");
+  });
 });

@@ -228,3 +228,114 @@ describe("TelegramSendRequest", () => {
     expect(body.message.keyboard?.inline).toBe(true);
   });
 });
+describe("TelegramUpdate Tier 2", () => {
+  it("parses a poll_answer vote (user / voter_chat / option_ids)", () => {
+    const update = TelegramUpdate.parse({
+      update_id: 10010,
+      poll_answer: {
+        poll_id: "p-1",
+        user: { id: 1111, is_bot: false, first_name: "User" },
+        option_ids: [0, 2],
+      },
+    });
+    expect(update.poll_answer?.poll_id).toBe("p-1");
+    expect(update.poll_answer?.option_ids).toEqual([0, 2]);
+    expect(update.message).toBeUndefined();
+  });
+
+  it("parses a poll state refresh (results)", () => {
+    const update = TelegramUpdate.parse({
+      update_id: 10011,
+      poll: {
+        id: "p-1",
+        question: "Q",
+        options: [
+          { text: "a", voter_count: 3 },
+          { text: "b", voter_count: 1 },
+        ],
+        total_voter_count: 4,
+        is_closed: true,
+        is_anonymous: false,
+        type: "regular",
+        allows_multiple_answers: false,
+      },
+    });
+    expect(update.poll?.is_closed).toBe(true);
+    expect(update.poll?.total_voter_count).toBe(4);
+  });
+
+  it("parses contact / location / venue on a message", () => {
+    const update = TelegramUpdate.parse({
+      update_id: 10012,
+      message: {
+        ...textMessage,
+        text: undefined,
+        contact: { phone_number: "+1555", first_name: "Ada" },
+      },
+    });
+    expect(update.message?.contact?.phone_number).toBe("+1555");
+
+    const geo = TelegramUpdate.parse({
+      update_id: 10013,
+      message: { ...textMessage, text: undefined, location: { latitude: 51.5, longitude: -0.12 } },
+    });
+    expect(geo.message?.location?.latitude).toBe(51.5);
+
+    const place = TelegramUpdate.parse({
+      update_id: 10014,
+      message: {
+        ...textMessage,
+        text: undefined,
+        venue: { location: { latitude: 51.5, longitude: -0.12 }, title: "Palace", address: "Westminster" },
+      },
+    });
+    expect(place.message?.venue?.title).toBe("Palace");
+  });
+});
+
+describe("TelegramSendRequest Tier 2", () => {
+  const chat = { connectionId: "c1", sessionId: "tg:42" };
+
+  it("accepts poll / contact / location / venue configs on /send", () => {
+    const parsed = TelegramSendRequest.parse({
+      chat,
+      message: {
+        text: "",
+        poll: { question: "Lunch?", options: ["Pizza", "Sushi"], isAnonymous: false, openPeriod: 300 },
+        contact: { phoneNumber: "+1555", firstName: "Ada" },
+        location: { latitude: 51.5, longitude: -0.12, livePeriod: 300 },
+        venue: { latitude: 51.5, longitude: -0.12, title: "Palace", address: "Westminster" },
+      },
+    });
+    expect(parsed.message.poll).toMatchObject({ question: "Lunch?", options: ["Pizza", "Sushi"] });
+    expect(parsed.message.contact?.firstName).toBe("Ada");
+    expect(parsed.message.location?.latitude).toBe(51.5);
+    expect(parsed.message.venue?.title).toBe("Palace");
+  });
+
+  it("accepts pin / forwardTo / replyTo / mediaGroup on /send", () => {
+    const parsed = TelegramSendRequest.parse({
+      chat,
+      message: { text: "hi", pin: true, forwardTo: "@archive", replyTo: 55, mediaGroup: true },
+    });
+    expect(parsed.message.pin).toBe(true);
+    expect(parsed.message.forwardTo).toBe("@archive");
+    expect(parsed.message.replyTo).toBe(55);
+    expect(parsed.message.mediaGroup).toBe(true);
+  });
+
+  it("rejects a poll with fewer than 2 options", () => {
+    expect(() =>
+      TelegramSendRequest.parse({ chat, message: { text: "", poll: { question: "Q", options: ["only"] } } }),
+    ).toThrow();
+  });
+
+  it("rejects out-of-range geo coordinates", () => {
+    expect(() =>
+      TelegramSendRequest.parse({ chat, message: { text: "", location: { latitude: 91, longitude: 0 } } }),
+    ).toThrow();
+    expect(() =>
+      TelegramSendRequest.parse({ chat, message: { text: "", location: { latitude: 0, longitude: -181 } } }),
+    ).toThrow();
+  });
+});

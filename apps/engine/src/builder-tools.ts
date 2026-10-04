@@ -747,6 +747,21 @@ const STRUCTURE_HINTS: Record<string, string> = {
   datetime: "an epoch-milliseconds number since Unix epoch",
 };
 
+/** Per-property object shapes for Telegram Out config fields (voice + text
+ *  builders pass these to set_prop so a whole valid object lands first try). */
+const OBJECT_PROP_HINTS: Record<string, string> = {
+  keyboard:
+    '{"inline":true,"rows":[[{"text":"Yes","callback_data":"yes"}]]} — rows is an array of button rows (≤100 buttons, text 1–64 chars, callback_data ≤64 bytes); inline buttons may carry callback_data or url and their taps arrive as callback_query events. Reply keyboards use {"inline":false,"rows":[[{"text":"Hi"}]],"mode":"markup"|"force"|"remove"}. On an edit, {"inline":true,"rows":[]} strips the buttons.',
+  pollConfig:
+    '{"question":"Lunch?","options":["Pizza","Sushi"],"isAnonymous":false} — options is 2–10 strings; optional isQuiz, allowsMultipleAnswers, openPeriod (seconds, 5–86400). Only used when Reply type = Send poll; votes arrive as poll_answer events.',
+  contactConfig:
+    '{"phoneNumber":"+15551234567","firstName":"Ada"} — optional lastName, vcard. Only used when Reply type = Send contact.',
+  locationConfig:
+    '{"latitude":51.5007,"longitude":-0.1246} — optional horizontalAccuracy, livePeriod (seconds, 60–86400), heading (1–360). Only used when Reply type = Send location.',
+  venueConfig:
+    '{"latitude":51.5007,"longitude":-0.1246,"title":"Buckingham Palace","address":"Westminster, London"} — optional foursquareId, googlePlaceId. Only used when Reply type = Send venue.',
+};
+
 /** Read-only snapshot of the current graph for the model's context (`get_graph`
  *  and the system prompt digest). Config values are compacted (not truncated
  *  crudely) so the model can see which properties exist and what they hold —
@@ -802,18 +817,21 @@ export function graphDigest(graph: FlowGraph): unknown {
         .map((p) => ({ name: p.name, value: (n.config[p.name] as string).slice(0, MAX_CODE_CHARS) }));
       // Structured properties get grammar guidance so set_prop writes land valid.
       const structureHints = (block?.properties ?? [])
-        .filter((p) => p.type === "filter" || p.type === "switch" || p.type === "datetime")
-        .map((p) => ({ name: p.name, use: STRUCTURE_HINTS[p.type] }));
+        .filter((p) => p.type === "filter" || p.type === "switch" || p.type === "datetime" || p.name in OBJECT_PROP_HINTS)
+        .map((p) => ({ name: p.name, use: STRUCTURE_HINTS[p.type] ?? OBJECT_PROP_HINTS[p.name] }));
       // collection-typed config arrays (e.g. an agent's tools) render their FULL
       // item list so the model can extend or replace without unseen-truncation
       // clobbering it. Strings join inline; objects summarize to name(subflow).
       const collectionProps = new Set(
         (block?.properties ?? []).filter((p) => p.type === "collection").map((p) => p.name),
       );
-      // filter/switch condition trees render their full JSON (bounded ~1.5 KB)
-      // so the model can mirror an existing rule instead of guessing a shape.
+      // filter/switch condition trees and Telegram Out object configs render
+      // their full JSON (bounded ~1.5 KB) so the model can mirror an existing
+      // rule/keyboard instead of guessing a shape.
       const shapeProps = new Set(
-        (block?.properties ?? []).filter((p) => p.type === "filter" || p.type === "switch" || p.type === "datetime").map((p) => p.name),
+        (block?.properties ?? [])
+          .filter((p) => p.type === "filter" || p.type === "switch" || p.type === "datetime" || p.name in OBJECT_PROP_HINTS)
+          .map((p) => p.name),
       );
       const config = Object.fromEntries(
         Object.entries(n.config ?? {}).map(([k, v]) => {
@@ -909,7 +927,7 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   {
     name: "add_node",
     description:
-      `Add a new block to the canvas. Available block types: ${KNOWN_BLOCK_TYPES}. label names the block. Blocks are AUTO-PLACED to keep the flow readable and tiling left→right: source blocks (no inputs) stack in the left-hand column; everything else continues downstream to the right of the rightmost block with a small vertical cascade. Express architectural intent with near + where instead of pixel coordinates: near a block (id or label) + where one of right|below|above|left pins the new block to that side of it — use below for each branch off a decision/switch, right to chain downstream, above for a parallel track. x/y are last resort and rarely needed. After adding, always follow up with connect to wire it into the flow. Quick guide: trigger_scheduler/trigger_http_webhook/trigger_data_change/wait_for_inbound are sources (no inputs) that fire the flow; wait_for_inbound ("Wait / Listen") holds until an event arrives (chat message, webhook, approval) and exposes it downstream; trigger_data_change ("Data change") fires when a row is added/edited/removed in a connected table; delay just pauses a fixed time; chat_input captures a chat message (outputs message/media); chat_output sends a reply; memory is the shared conversation store (outputs history/count); data_store ("Store / Query") reads/writes a connected database (select/insert/update/delete/query — its "connection" property is a database name from Settings); run_code/browser/http_request/web_search do the work; ai/vision/image_gen/agent are the model blocks.`,
+      `Add a new block to the canvas. Available block types: ${KNOWN_BLOCK_TYPES}. label names the block. Blocks are AUTO-PLACED to keep the flow readable and tiling left→right: source blocks (no inputs) stack in the left-hand column; everything else continues downstream to the right of the rightmost block with a small vertical cascade. Express architectural intent with near + where instead of pixel coordinates: near a block (id or label) + where one of right|below|above|left pins the new block to that side of it — use below for each branch off a decision/switch, right to chain downstream, above for a parallel track. x/y are last resort and rarely needed. After adding, always follow up with connect to wire it into the flow. Quick guide: trigger_scheduler/trigger_http_webhook/trigger_data_change/wait_for_inbound are sources (no inputs) that fire the flow; wait_for_inbound ("Wait / Listen") holds until an event arrives (chat message, button tap, poll vote, webhook, schedule, approval) and exposes it downstream (bind message.text for the chat line, payload.data for a tapped button's callback value, payload.optionIds for a poll vote); trigger_data_change ("Data change") fires when a row is added/edited/removed in a connected table; delay just pauses a fixed time; chat_input captures a chat message (outputs message/media); chat_output sends a reply (its text is what goes out, set it or bind upstream); telegram_input/telegram_output are the Telegram bot pair (Telegram On fires on a message to the linked bot; Telegram Out replies to that conversation with text, or with a poll/contact/location/venue via Reply type plus its config object, optional inline buttons whose taps return as callback_query events and poll votes as poll_answer, editMessageId/replyToMessageId/forwardTo/pinMessage/mediaGroup extras); memory is the shared conversation store (outputs history/count); data_store ("Store / Query") reads/writes a connected database (select/insert/update/delete/query — its "connection" property is a database name from Settings); run_code/browser/http_request do the work; web_search searches the web on the managed Platform provider (no key; Search engine picks exa/ceramic/linkup; BYO providers Brave/Tavily/SerpAPI/Google sit behind the Unlock BYO providers toggle); ai/vision/image_gen/agent are the model blocks.`,
     schema: [
       S("type", "string", "catalog block type"),
       S("label", "string", "name shown on the canvas"),
@@ -942,7 +960,7 @@ export const BUILDER_TOOL_DEFS: BuilderToolDef[] = [
   {
     name: "set_prop",
     description:
-      "Set a property on an existing block. nodeId can be the block's id or its visible label. path is the config key shown in the graph snapshot — use the bare config key (e.g. \"model\", \"timeout\") or dotted \"config.model\". use \"label\" to rename. value is the parsed value (number, string, boolean, object). Structured properties (If block `conditions`, Switch `cases`) take ONE COMPLETE JSON object per the snapshot's STRUCTURE hint — set the whole thing, not a fragment; editing a rule means sending the full updated conditions object. Option pickers only accept one of the values listed after \"allowed\". A string value may ALSO be a BINDING to another block's output — write it as {{ step.<id>.<field> }} using the EXACT block id from the snapshot (e.g. \"{{ step.ab12cd34.text }}\", \"{{ step.ab12cd34.body.id }}\"): the engine substitutes that output at run time. Use a lone {{ step.<id>.<field> }} to pass the raw value, or embed it in a longer string to interpolate. Prefer a binding when the user wants an earlier block's result (search top hit, filtered record, typed chat input, memory history) to flow into this property.",
+      "Set a property on an existing block. nodeId can be the block's id or its visible label. path is the config key shown in the graph snapshot — use the bare config key (e.g. \"model\", \"timeout\") or dotted \"config.model\". use \"label\" to rename. value is the parsed value (number, string, boolean, object). Structured properties (If block `conditions`, Switch `cases`, Telegram Out `keyboard` and poll/contact/location/venue configs) take ONE COMPLETE JSON object per the snapshot's STRUCTURE hint — set the whole thing, not a fragment; editing a rule means sending the full updated conditions object. Option pickers only accept one of the values listed after \"allowed\". A string value may ALSO be a BINDING to another block's output — write it as {{ step.<id>.<field> }} using the EXACT block id from the snapshot (e.g. \"{{ step.ab12cd34.text }}\", \"{{ step.ab12cd34.body.id }}\"): the engine substitutes that output at run time. Use a lone {{ step.<id>.<field> }} to pass the raw value, or embed it in a longer string to interpolate. Prefer a binding when the user wants an earlier block's result (search top hit, filtered record, typed chat input, memory history) to flow into this property.",
     schema: [
       S("nodeId", "string", "target node id or label"),
       S("path", "string", "config key to set (e.g. model / conditions / channel) or label to rename"),

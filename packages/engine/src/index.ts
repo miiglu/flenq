@@ -11,6 +11,7 @@ export type {
   CallFlowResult,
 } from "./types";
 export { buildRegistry, type Adapters } from "./registry";
+export { webSearchExecutor, type WebSearchOptions, type WebSearchRequest } from "./executors/webSearch";
 export { conditionExecutor, delayExecutor } from "./executors/logic";
 export { agentExecutor, describeTools, blockToolSchema } from "./executors/agent";
 export { runBuilderAgent, type BuilderToolDef, type RunBuilderOptions, type RunBuilderResult } from "./executors/builder";
@@ -20,7 +21,15 @@ export { visionExecutor } from "./executors/vision";
 export { imageGenExecutor } from "./executors/image-gen";
 export { browserExecutor, type BrowserAdapter, type BrowserTurnContext, type ChallengeKind, type ChallengePolicy, type ChallengeSnapshot, classifyChallenge, challengeInText, CHALLENGE_PROBE_JS, type QuickActionKind } from "./executors/browser";
 export { dataExecutor, type DataAdapter } from "./executors/data";
-export { chatInputExecutor, chatOutputExecutor, type ChatAdapter } from "./executors/chat";
+export {
+  chatInputExecutor,
+  chatOutputExecutor,
+  type ChatAdapter,
+  type ChatPoll,
+  type ChatContact,
+  type ChatLocation,
+  type ChatVenue,
+} from "./executors/chat";
 export { mediaExecutor, type MediaAdapter } from "./executors/media";
 export { customExecutor } from "./executors/custom";
 export { runCodeExecutor, type CodeRunnerAdapter, type CodeRunnerRequest, type CodeRunnerResult } from "./executors/runCode";

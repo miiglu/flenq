@@ -36,9 +36,13 @@ const MAX_RATE_WAIT_SECONDS = 3;
 /** Per message, only fetch the first N attachments (abuse guard). */
 const MAX_MEDIA_PER_MESSAGE = 5;
 
-/** Parses the channel-scoped session id (`tg:<chat.id>`) back to a chat id. */
+/**
+ * Parses the channel-scoped session id (`tg:<chat.id>` or `tg:@username`)
+ * back to a chat id. `@username` is the Tier 2 channel-post target (§11.3) —
+ * public channels/supergroups can be addressed by their @handle.
+ */
 export function telegramChatIdOf(sessionId: string): string | null {
-  const m = /^tg:(-?\d+)$/.exec(sessionId);
+  const m = /^tg:(@\w+|-?\d+)$/.exec(sessionId);
   return m ? m[1] as string : null;
 }
 
@@ -106,13 +110,19 @@ type SendOutcome = "sent" | "empty" | "edited" | "deleted";
  * Bot API call volume a message will issue, so the TG_OUT gate reserves the
  * right number of GLOBAL tokens (30/s budget meters raw API calls). Per-chat
  * stays at 1 (one envelope == one message). Cost is 0 only for a no-op send.
+ * Tier 2: a structured kind (poll/contact/location/venue) is one send call;
+ * an album collapses N media to 1 call; pin/forward add their own calls.
  */
 export function outboundCallCost(message: TelegramSendRequest["message"], mediaCount: number): number {
   let cost = 0;
   if (message.action?.type === "typing") cost += 1;
   if (message.delete) cost += message.edit?.messageId ? 1 : 0;
   else if (message.edit) cost += 1; // editMessageText or editMessageMedia
+  else if (message.poll || message.contact || message.location || message.venue) cost += 1;
+  else if (message.mediaGroup && mediaCount > 1) cost += 1; // sendMediaGroup = one call
   else cost += mediaCount > 0 ? mediaCount : message.text ? 1 : 0;
+  if (!message.delete && !message.edit && message.pin) cost += 1;
+  if (!message.delete && !message.edit && message.forwardTo) cost += 1;
   return cost;
 }
 
@@ -171,6 +181,23 @@ function providerMediaTypeOf(kind: string | undefined): string {
   }
 }
 
+/** Provider `InputMedia.type` for an album item (sendMediaGroup, Tier 2). */
+function albumMediaTypeOf(kind: string | undefined): "photo" | "video" | "document" | "audio" {
+  switch (kind) {
+    case "image":
+      return "photo";
+    case "video":
+    case "videoNote":
+    case "animation":
+      return "video";
+    case "audio":
+    case "voice":
+      return "audio";
+    default:
+      return "document";
+  }
+}
+
 async function executeSend(
   chatId: string,
   client: TelegramClient,
@@ -181,6 +208,8 @@ async function executeSend(
   const text = message.text ?? "";
   const parseMode = message.parseMode;
   const replyMarkup = message.keyboard ? keyboardToReplyMarkup(message.keyboard) : undefined;
+  const replyParameters = message.replyTo !== undefined ? { message_id: message.replyTo } : undefined;
+  const sendOpts = { ...(replyParameters ? { replyParameters } : {}), ...(replyMarkup ? { replyMarkup } : {}) };
 
   // Typing indicator first — the client shows "bot is typing" while we work.
   if (message.action?.type === "typing") {
@@ -213,26 +242,91 @@ async function executeSend(
     return { outcome: "edited", telegramMessageId: messageId };
   }
 
-  if (media.length === 0) {
-    if (!text) return { outcome: "empty" };
-    const sent = await client.sendMessage(chatId, text, { parseMode, replyMarkup });
-    return { outcome: "sent", telegramMessageId: sent.message_id };
+  // Tier 2 structured kinds (§11.3) — presence dispatches the send method.
+  let sent: TelegramMessage | undefined;
+  if (message.poll) {
+    sent = await client.sendPoll(chatId, message.poll.question, message.poll.options, {
+      ...(message.poll.isQuiz !== undefined ? { isQuiz: message.poll.isQuiz } : {}),
+      ...(message.poll.allowsMultipleAnswers !== undefined ? { allowsMultipleAnswers: message.poll.allowsMultipleAnswers } : {}),
+      ...(message.poll.openPeriod !== undefined ? { openPeriod: message.poll.openPeriod } : {}),
+      ...(message.poll.isAnonymous !== undefined ? { isAnonymous: message.poll.isAnonymous } : {}),
+      ...sendOpts,
+    });
+  } else if (message.contact) {
+    sent = await client.sendContact(chatId, message.contact.phoneNumber, message.contact.firstName, {
+      ...(message.contact.lastName ? { lastName: message.contact.lastName } : {}),
+      ...(message.contact.vcard ? { vcard: message.contact.vcard } : {}),
+      ...sendOpts,
+    });
+  } else if (message.location) {
+    sent = await client.sendLocation(chatId, message.location.latitude, message.location.longitude, {
+      ...(message.location.horizontalAccuracy !== undefined ? { horizontalAccuracy: message.location.horizontalAccuracy } : {}),
+      ...(message.location.livePeriod !== undefined ? { livePeriod: message.location.livePeriod } : {}),
+      ...(message.location.heading !== undefined ? { heading: message.location.heading } : {}),
+      ...sendOpts,
+    });
+  } else if (message.venue) {
+    sent = await client.sendVenue(chatId, message.venue.latitude, message.venue.longitude, message.venue.title, message.venue.address, {
+      ...(message.venue.foursquareId ? { foursquareId: message.venue.foursquareId } : {}),
+      ...(message.venue.googlePlaceId ? { googlePlaceId: message.venue.googlePlaceId } : {}),
+      ...sendOpts,
+    });
+  } else if (message.mediaGroup && media.length > 1) {
+    // One Telegram album (sendMediaGroup): 2–10 items, caption rides the first.
+    const album = await client.sendMediaGroup(
+      chatId,
+      media.map((item, i) => ({
+        type: albumMediaTypeOf(item.kind),
+        media: item.upload,
+        ...(i === 0 && text ? { caption: text } : {}),
+        ...(i === 0 && parseMode ? { parseMode } : {}),
+      })),
+      {
+        ...(replyParameters ? { replyParameters } : {}),
+      },
+    );
+    sent = album[0];
+  } else if (media.length === 0) {
+    if (text) sent = await client.sendMessage(chatId, text, { parseMode, ...sendOpts });
+  } else {
+    // A media capsule fans out to one call per item; the FIRST delivered item is
+    // the "primary" message id a later edit/delete should target (§11.2).
+    for (let i = 0; i < media.length; i++) {
+      const item = media[i];
+      const opts: SendMediaOptions = {
+        parseMode,
+        ...(i === 0 && text ? { caption: text } : {}),
+        ...(replyParameters ? { replyParameters } : {}),
+        ...(replyMarkup ? { replyMarkup } : {}),
+      };
+      const one = await clientSendMedia(client, chatId, item.kind, item.upload, opts);
+      if (sent === undefined) sent = one;
+    }
   }
 
-  // A media capsule fans out to one call per item; the FIRST delivered item is
-  // the "primary" message id a later edit/delete should target (§11.2).
-  let primary: number | undefined;
-  for (let i = 0; i < media.length; i++) {
-    const item = media[i];
-    const opts: SendMediaOptions = {
-      parseMode,
-      ...(i === 0 && text ? { caption: text } : {}),
-      ...(replyMarkup ? { replyMarkup } : {}),
-    };
-    const sent = await clientSendMedia(client, chatId, item.kind, item.upload, opts);
-    if (primary === undefined) primary = sent.message_id;
+  if (!sent) return { outcome: "empty" };
+
+  // Tier 2 post-send ops: pin the delivered message, then forward it onward
+  // (handoff / notify targets — §11.3/§11.6). Best-effort: a pin/forward
+  // failure must not fail the delivery that already succeeded.
+  if (message.pin) {
+    await client.pinChatMessage(chatId, sent.message_id).catch((err) => {
+      log.warn("tg.out.pin.failed", "pinChatMessage failed", {
+        sessionId: request.chat.sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
   }
-  return { outcome: "sent", telegramMessageId: primary };
+  if (message.forwardTo) {
+    await client.forwardMessage(message.forwardTo, chatId, sent.message_id).catch((err) => {
+      log.warn("tg.out.forward.failed", "forwardMessage failed", {
+        sessionId: request.chat.sessionId,
+        forwardTo: message.forwardTo,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
+  return { outcome: "sent", telegramMessageId: sent.message_id };
 }
 
 export async function handleTelegramOut(batch: MessageBatch<unknown>, env: Env, deps: OutboundDeps = {}): Promise<void> {

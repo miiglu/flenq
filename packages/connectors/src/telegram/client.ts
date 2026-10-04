@@ -8,6 +8,7 @@ import {
   TelegramFile,
   TelegramMessage,
   TelegramParseMode,
+  TelegramPoll,
   TelegramUpdate,
   TelegramWebhookInfo,
   TelegramUser,
@@ -354,6 +355,226 @@ export class TelegramClient {
   /** Delete an already-sent message (Tier 1 lifecycle). */
   async deleteMessage(chatId: string | number, messageId: number): Promise<boolean> {
     const result = await this.request("deleteMessage", { chat_id: chatId, message_id: messageId });
+    return result === true;
+  }
+
+  // ── Tier 2 (§11.3): polls, albums, structured sends, forward/pin ──────────
+
+  /** Send a poll (`sendPoll`). `options` is 2–10 labels. */
+  async sendPoll(
+    chatId: string | number,
+    question: string,
+    options: string[],
+    opts: {
+      isQuiz?: boolean;
+      allowsMultipleAnswers?: boolean;
+      openPeriod?: number;
+      isAnonymous?: boolean;
+      disableNotification?: boolean;
+      protectContent?: boolean;
+      replyParameters?: Record<string, unknown>;
+      replyMarkup?: unknown;
+    } = {},
+  ): Promise<TelegramMessage> {
+    const params: Record<string, unknown> = { chat_id: chatId, question, options };
+    if (opts.isQuiz) params.is_quiz = true;
+    if (opts.allowsMultipleAnswers) params.allows_multiple_answers = true;
+    if (opts.openPeriod !== undefined) params.open_period = opts.openPeriod;
+    if (opts.isAnonymous !== undefined) params.is_anonymous = opts.isAnonymous;
+    if (opts.disableNotification) params.disable_notification = true;
+    if (opts.protectContent) params.protect_content = true;
+    if (opts.replyParameters) params.reply_parameters = opts.replyParameters;
+    if (opts.replyMarkup) params.reply_markup = opts.replyMarkup;
+    return TelegramMessage.parse(await this.request("sendPoll", params));
+  }
+
+  /** Stop a running poll and return its final state (`stopPoll`). */
+  async stopPoll(chatId: string | number, messageId: number, opts: { replyMarkup?: unknown } = {}): Promise<TelegramPoll> {
+    const params: Record<string, unknown> = { chat_id: chatId, message_id: messageId };
+    if (opts.replyMarkup) params.reply_markup = opts.replyMarkup;
+    return TelegramPoll.parse(await this.request("stopPoll", params));
+  }
+
+  /**
+   * Send 2–10 media items as ONE album (`sendMediaGroup`). Items are provider
+   * `InputMedia.type`s (`photo`/`video`/`document`/`audio`) with either a
+   * string reference (file_id / https URL, JSON body) or an upload (multipart
+   * with `attach://f<i>` parts).
+   */
+  async sendMediaGroup(
+    chatId: string | number,
+    media: Array<{
+      type?: "photo" | "video" | "document" | "audio";
+      media: TelegramUploadInput;
+      caption?: string;
+      parseMode?: TelegramParseMode;
+    }>,
+    opts: {
+      disableNotification?: boolean;
+      protectContent?: boolean;
+      replyParameters?: Record<string, unknown>;
+    } = {},
+  ): Promise<TelegramMessage[]> {
+    const usesUploads = media.some((m) => typeof m.media !== "string");
+    if (!usesUploads) {
+      const params: Record<string, unknown> = {
+        chat_id: chatId,
+        media: media.map((m) => ({
+          type: m.type ?? "photo",
+          media: m.media as string,
+          ...(m.caption ? { caption: m.caption } : {}),
+          ...(m.parseMode ? { parse_mode: m.parseMode } : {}),
+        })),
+      };
+      if (opts.disableNotification) params.disable_notification = true;
+      if (opts.protectContent) params.protect_content = true;
+      if (opts.replyParameters) params.reply_parameters = opts.replyParameters;
+      return this.request<TelegramMessage[]>("sendMediaGroup", params);
+    }
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    if (opts.disableNotification) form.set("disable_notification", "true");
+    if (opts.protectContent) form.set("protect_content", "true");
+    if (opts.replyParameters) form.set("reply_parameters", JSON.stringify(opts.replyParameters));
+    form.set(
+      "media",
+      JSON.stringify(
+        media.map((m, i) => ({
+          type: m.type ?? "photo",
+          media: typeof m.media === "string" ? m.media : `attach://f${i}`,
+          ...(m.caption ? { caption: m.caption } : {}),
+          ...(m.parseMode ? { parse_mode: m.parseMode } : {}),
+        })),
+      ),
+    );
+    media.forEach((m, i) => {
+      if (typeof m.media !== "string") form.set(`f${i}`, this.toBlob(m.media), m.media.filename);
+    });
+    return this.request<TelegramMessage[]>("sendMediaGroup", {}, { form });
+  }
+
+  /** Share a contact card (`sendContact`). */
+  async sendContact(
+    chatId: string | number,
+    phoneNumber: string,
+    firstName: string,
+    opts: {
+      lastName?: string;
+      vcard?: string;
+      disableNotification?: boolean;
+      protectContent?: boolean;
+      replyParameters?: Record<string, unknown>;
+      replyMarkup?: unknown;
+    } = {},
+  ): Promise<TelegramMessage> {
+    const params: Record<string, unknown> = { chat_id: chatId, phone_number: phoneNumber, first_name: firstName };
+    if (opts.lastName) params.last_name = opts.lastName;
+    if (opts.vcard) params.vcard = opts.vcard;
+    if (opts.disableNotification) params.disable_notification = true;
+    if (opts.protectContent) params.protect_content = true;
+    if (opts.replyParameters) params.reply_parameters = opts.replyParameters;
+    if (opts.replyMarkup) params.reply_markup = opts.replyMarkup;
+    return TelegramMessage.parse(await this.request("sendContact", params));
+  }
+
+  /** Drop a geo point (`sendLocation`). */
+  async sendLocation(
+    chatId: string | number,
+    latitude: number,
+    longitude: number,
+    opts: {
+      horizontalAccuracy?: number;
+      livePeriod?: number;
+      heading?: number;
+      disableNotification?: boolean;
+      protectContent?: boolean;
+      replyParameters?: Record<string, unknown>;
+      replyMarkup?: unknown;
+    } = {},
+  ): Promise<TelegramMessage> {
+    const params: Record<string, unknown> = { chat_id: chatId, latitude, longitude };
+    if (opts.horizontalAccuracy !== undefined) params.horizontal_accuracy = opts.horizontalAccuracy;
+    if (opts.livePeriod !== undefined) params.live_period = opts.livePeriod;
+    if (opts.heading !== undefined) params.heading = opts.heading;
+    if (opts.disableNotification) params.disable_notification = true;
+    if (opts.protectContent) params.protect_content = true;
+    if (opts.replyParameters) params.reply_parameters = opts.replyParameters;
+    if (opts.replyMarkup) params.reply_markup = opts.replyMarkup;
+    return TelegramMessage.parse(await this.request("sendLocation", params));
+  }
+
+  /** Share a place (`sendVenue`). */
+  async sendVenue(
+    chatId: string | number,
+    latitude: number,
+    longitude: number,
+    title: string,
+    address: string,
+    opts: {
+      foursquareId?: string;
+      googlePlaceId?: string;
+      disableNotification?: boolean;
+      protectContent?: boolean;
+      replyParameters?: Record<string, unknown>;
+      replyMarkup?: unknown;
+    } = {},
+  ): Promise<TelegramMessage> {
+    const params: Record<string, unknown> = { chat_id: chatId, latitude, longitude, title, address };
+    if (opts.foursquareId) params.foursquare_id = opts.foursquareId;
+    if (opts.googlePlaceId) params.google_place_id = opts.googlePlaceId;
+    if (opts.disableNotification) params.disable_notification = true;
+    if (opts.protectContent) params.protect_content = true;
+    if (opts.replyParameters) params.reply_parameters = opts.replyParameters;
+    if (opts.replyMarkup) params.reply_markup = opts.replyMarkup;
+    return TelegramMessage.parse(await this.request("sendVenue", params));
+  }
+
+  /** Forward a message onward (`forwardMessage`) — handoff/notify paths (§11.6). */
+  async forwardMessage(
+    chatId: string | number,
+    fromChatId: string | number,
+    messageId: number,
+    opts: { disableNotification?: boolean; protectContent?: boolean } = {},
+  ): Promise<TelegramMessage> {
+    const params: Record<string, unknown> = { chat_id: chatId, from_chat_id: fromChatId, message_id: messageId };
+    if (opts.disableNotification) params.disable_notification = true;
+    if (opts.protectContent) params.protect_content = true;
+    return TelegramMessage.parse(await this.request("forwardMessage", params));
+  }
+
+  /** Copy (not forward) a message onward (`copyMessage`) — no "Forwarded" label. */
+  async copyMessage(
+    chatId: string | number,
+    fromChatId: string | number,
+    messageId: number,
+    opts: { disableNotification?: boolean; protectContent?: boolean; replyParameters?: Record<string, unknown> } = {},
+  ): Promise<{ message_id: number }> {
+    const params: Record<string, unknown> = { chat_id: chatId, from_chat_id: fromChatId, message_id: messageId };
+    if (opts.disableNotification) params.disable_notification = true;
+    if (opts.protectContent) params.protect_content = true;
+    if (opts.replyParameters) params.reply_parameters = opts.replyParameters;
+    // copyMessage returns a bare MessageId number (not a Message object).
+    const result = await this.request<unknown>("copyMessage", params);
+    const id =
+      typeof result === "object" && result !== null
+        ? Number((result as Record<string, unknown>).message_id)
+        : Number(result);
+    return { message_id: id };
+  }
+
+  /** Pin a message in the chat (`pinChatMessage`). */
+  async pinChatMessage(chatId: string | number, messageId: number, opts: { disableNotification?: boolean } = {}): Promise<boolean> {
+    const params: Record<string, unknown> = { chat_id: chatId, message_id: messageId };
+    if (opts.disableNotification) params.disable_notification = true;
+    const result = await this.request("pinChatMessage", params);
+    return result === true;
+  }
+
+  /** Unpin a message (or with no id, the last pinned one) — `unpinChatMessage`. */
+  async unpinChatMessage(chatId: string | number, opts: { messageId?: number } = {}): Promise<boolean> {
+    const params: Record<string, unknown> = { chat_id: chatId };
+    if (opts.messageId !== undefined) params.message_id = opts.messageId;
+    const result = await this.request("unpinChatMessage", params);
     return result === true;
   }
 

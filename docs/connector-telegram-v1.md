@@ -318,7 +318,8 @@ is NOT the live signal — install happens at deploy.
 
 - Custom domain required (platform-hosted `telegram.flenq.com` — set the route at deploy).
 - No `getUpdates` fallback; webhook-only.
-- Group topic thread ids ignored (flattened to the chat); albums delivered per-message.
+- Group topic thread ids ignored (flattened to the chat); inbound albums delivered
+  per-message (outbound albums ship with tier 2, §11.3).
 - Media egress uploads from R2 body (no direct file_id reuse across bots — for our own
   inbound captions we can pass the original `file_id` as an optimization later).
 - No paid-broadcast, business-connection, or reaction updates.
@@ -333,9 +334,10 @@ is NOT the live signal — install happens at deploy.
 > connector**: we go deep here (full Bot API parity, tiers below), and the *contract*
 > that ships here — envelope, mapper, blocks, engine fields — is what the other in-flow
 > channel connectors (WhatsApp, Gmail, Email, …) inherit. Core-on-every-channel,
-> deep-on-Telegram. Audit vs Bot API 10.3 (2026-09-16): Flenq covers ~6% of the API today
-> (12/190 methods; only `message`/`edited_message` updates). Build tier-by-tier; each tier
-> is self-contained and shippable.
+> deep-on-Telegram. Audit vs Bot API 10.3 (2026-09-16): Flenq covered ~6% of the API
+> then (12/190 methods; only `message`/`edited_message` updates). Build tier-by-tier;
+> each tier is self-contained and shippable. **Tier 1 ✅ (2026-09) · Tier 2 ✅
+> (2026-10-03) · Tier 3 ⬜** — see §11.2/§11.3/§11.7.
 
 ### 11.1 Design rules (the contract never breaks)
 
@@ -369,6 +371,29 @@ Inbound `TG_IN` + `TelegramClient` + `TelegramSendRequest` + `chat_output` confi
 | Edit messages | `editMessageText/Caption/Media/ReplyMarkup`, `deleteMessage` | `message.edit: { messageId, replaceMedia? }` + `message.delete` on `/send`; enables "Confirming… → Confirmed ✓" UX |
 
 ### 11.3 Tier 2 — lead/booking depth (builds tier 1)
+
+**Status: ✅ built (2026-10-03)** — schemas, client methods, outbound dispatch, inbound
+mapper, shared event schema, catalog config, engine passthrough, tests (connectors 108 /
+telegram worker 75 / engine pkg 243 / engine app 318). Implementation deltas vs the table:
+
+- **Dispatch by payload presence**, not `message.kind`: `/send` accepts optional
+  `poll`/`contact`/`location`/`venue` objects (zod-validated); the block's `kind`
+  property only selects which `*Config` JSON field the executor passes (wrong-kind
+  config never leaks into the send). Additive-only contract (§11.1 rule 1) holds.
+- **Albums ship outbound-only**: `mediaGroup: true` delivers `media[]` as one
+  `sendMediaGroup` (2–10 items, caption on the first, one rate-limit call); inbound
+  album aggregation stays per-message (§10).
+- **`poll_answer`** publishes a new `InboundEvent` kind `poll_answer`
+  (`event_id: tg:pa:<update_id>`, `payload: { pollId, optionIds, userId, voterChatId }`),
+  session = `voter_chat.id ?? user.id`. Non-anonymous group votes resolve to the voter's
+  private session (known gap). Bare `poll` updates are relevance-skipped (state-refresh
+  noise); `allowed_updates` grew to include `poll` + `poll_answer`.
+- Rich inbound: `contact`/`location`/`venue` messages stay relevant with no text/media
+  and map to camelCase `payload.{contact,location,venue}`; `audio`/`video`/`video_note`/
+  `animation`/`sticker` are pending-media kinds.
+- Message-level ops ride the same envelope: `pin`, `forwardTo`, `replyTo`, `mediaGroup`
+  (config-first, no block splits — §11.1 rule 5). `forwardTo`/`copyMessage` use raw chat
+  ids or `@username`.
 
 | Feature | Bot API | Deliverable |
 |---|---|---|
@@ -418,9 +443,9 @@ mailbox + broadcast `{type:"handoff", status:"decided"}`, pause/resume lifecycle
 
 | Tier | Files touched | Tests |
 |---|---|---|
-| 1 | `packages/connectors/src/telegram/{schemas,client}.ts`, `apps/connectors/telegram/src/{outbound,inbound,handlers,schemas}.ts`, engine `adapters/chat.ts`, `blocks.ts` (`telegram_output` config), shared `InboundEvent` schema | connector outbound tests (keyboard/callback/media-method mapping), mapper tests (callback_query), engine adapter test |
-| 2 | same + `media.ts` (new kinds), `mapper.ts` (rich inbound), catalog (`kind` options on `chat_output`) | poll/album/contact mapping, native-media sends, forward/pin, channel-id parse |
-| 3 | per-feature mini-specs then same layers | per-feature |
+| 1 ✅ (2026-09) | `packages/connectors/src/telegram/{schemas,client}.ts`, `apps/connectors/telegram/src/{outbound,inbound,handlers,schemas}.ts`, engine `adapters/chat.ts`, `blocks.ts` (`telegram_output` config), shared `InboundEvent` schema | connector outbound tests (keyboard/callback/media-method mapping), mapper tests (callback_query), engine adapter test |
+| 2 ✅ (2026-10-03) | same + `media.ts` (new kinds), `mapper.ts` (rich inbound + `poll_answer`), catalog (`kind`/`*Config`/`pin`/`forwardTo`/`replyTo`/`mediaGroup` on `telegram_output`), `LISTEN_KINDS` + bindings tree | poll/album/contact mapping, structured sends, forward/pin, channel-id parse |
+| 3 ⬜ | per-feature mini-specs then same layers | per-feature |
 
 This file continues to be the source of truth for the Telegram connector; §12+ (build plans
 for tiers) are appended here per tier, in order.

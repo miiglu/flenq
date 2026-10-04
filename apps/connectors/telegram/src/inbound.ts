@@ -15,6 +15,7 @@ import {
   telegramCallbackToInbound,
   telegramInboundRelevance,
   telegramPendingMediaOf,
+  telegramPollAnswerToInbound,
   telegramSessionId,
   telegramUpdateToInbound,
   type TelegramCallbackQuery,
@@ -47,15 +48,25 @@ export async function handleTelegramIn(batch: MessageBatch<unknown>, env: Env, d
       continue;
     }
     const isCallback = rel.kind === "callback_query";
-    const source: TelegramMessage = isCallback
-      ? (rel.callback as TelegramCallbackQuery).message!
-      : (rel.message as TelegramMessage);
+    const isPollAnswer = rel.kind === "poll_answer";
+    // Poll votes carry no message object — the session resolves from the voter
+    // (private chat id === user id; anonymous group votes use voter_chat).
+    const pollChatId = isPollAnswer ? (rel.pollAnswer?.voter_chat?.id ?? rel.pollAnswer?.user?.id) : undefined;
+    if (isPollAnswer && pollChatId === undefined) {
+      log.warn("tg.in.poll.no-voter", "poll_answer has no voter identity — dropping", { connectionId, updateId: update.update_id });
+      continue;
+    }
+    const source: TelegramMessage | undefined = isCallback
+      ? (rel.callback as TelegramCallbackQuery).message
+      : isPollAnswer
+        ? undefined
+        : rel.message;
 
     // Per-chat isolation (1b): route this chat to ITS OWN workflow instance so
     // conversations never interleave on a shared flow instance. The API
     // provisions/resumes `flow-<agentId>-tg:<chatId>` on first contact; the
     // connection-level instance remains the no-session fallback (e.g. test).
-    const sessionId = telegramSessionId(source.chat);
+    const sessionId = isPollAnswer ? telegramSessionId({ id: pollChatId! }) : telegramSessionId((source as TelegramMessage).chat);
     const conn = await resolver.resolve(connectionId, sessionId);
     if (!conn || !conn.instanceId) {
       log.warn("tg.in.unwired", "no wired instance for connection — dropping", { connectionId, sessionId });
@@ -63,7 +74,8 @@ export async function handleTelegramIn(batch: MessageBatch<unknown>, env: Env, d
     }
 
     // Button taps auto-ack (v1: empty ok) so Telegram closes the loading
-    // spinner promptly — independent of the flow's own reaction.
+    // spinner promptly — independent of the flow's own reaction. Poll votes
+    // need no ack.
     if (isCallback && conn.botToken) {
       const client = new TelegramClient({ token: conn.botToken, apiBase: env.TELEGRAM_API_BASE });
       await client.answerCallbackQuery((rel.callback as TelegramCallbackQuery).id).catch((err) => {
@@ -75,7 +87,7 @@ export async function handleTelegramIn(batch: MessageBatch<unknown>, env: Env, d
 
     // Best-effort media: download only when the connection exposes a bot token.
     let media: MediaAttachment[] | undefined;
-    const pending = isCallback ? [] : telegramPendingMediaOf(source);
+    const pending = isCallback || isPollAnswer || !source ? [] : telegramPendingMediaOf(source);
     if (pending.length > 0 && conn.botToken) {
       const client = new TelegramClient({ token: conn.botToken, apiBase: env.TELEGRAM_API_BASE });
       media = await resolveInboundMedia(env, conn, pending, client);
@@ -87,7 +99,11 @@ export async function handleTelegramIn(batch: MessageBatch<unknown>, env: Env, d
       media,
       timestamp: deps.now ? deps.now() : new Date().toISOString(),
     };
-    const event = isCallback ? telegramCallbackToInbound(update, ctx) : telegramUpdateToInbound(update, ctx);
+    const event = isCallback
+      ? telegramCallbackToInbound(update, ctx)
+      : isPollAnswer
+        ? telegramPollAnswerToInbound(update, ctx)
+        : telegramUpdateToInbound(update, ctx);
 
     await env.CHAT_QUEUE.send(event);
     log.info("tg.in.published", undefined, {

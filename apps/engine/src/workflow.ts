@@ -20,6 +20,7 @@ import { apiAgentGraphResolver, apiFlowResolver } from "./adapters/flow";
 import { apiScriptResolver } from "./adapters/script";
 import { fetchSecrets } from "./adapters/secrets";
 import { memoryStore } from "./adapters/memory";
+import { searchAdapter } from "./adapters/search";
 import { chatAdapter } from "./adapters/chat";
 import { codeRunnerAdapter } from "./adapters/codeRunner";
 import { collectSecretNames, eventPassesDataChangeGate, eventPassesListenGate, waitListenHold } from "@flenq/shared";
@@ -100,10 +101,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       data: this.buildDataAdapter(event.payload.ownerId),
       memory: memoryStore(this.env, event.payload.agentId),
       chat: chatAdapter(this.env),
-      search:
-        this.env.SEARCH_API_KEY && this.env.SEARCH_CX
-          ? { managedGoogle: { key: this.env.SEARCH_API_KEY, cx: this.env.SEARCH_CX } }
-          : undefined,
+      search: searchAdapter(this.env),
       codeRunner: codeRunnerAdapter(this.env.CODE_RUNNER),
       resolveScript: apiScriptResolver(this.env, event.payload.ownerId),
     });

@@ -251,3 +251,110 @@ describe("TelegramClient update parse", () => {
     expect(client.parseUpdate("{}")).toBeNull();
   });
 });
+describe("TelegramClient Tier 2 methods", () => {
+  it("sendPoll posts question/options with optional flags", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: resultMessage }));
+    const sent = await client.sendPoll(42, "Lunch?", ["Pizza", "Sushi"], { isAnonymous: false, openPeriod: 300 });
+    expect(sent.message_id).toBe(5);
+    expect(calls[0]?.url).toBe("https://api.telegram.org/bot123:ABC/sendPoll");
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toEqual({ chat_id: 42, question: "Lunch?", options: ["Pizza", "Sushi"], is_anonymous: false, open_period: 300 });
+  });
+
+  it("stopPoll posts chat_id + message_id and returns the final poll state", async () => {
+    const poll = {
+      id: "p-1",
+      question: "Q",
+      options: [
+        { text: "a", voter_count: 1 },
+        { text: "b", voter_count: 0 },
+      ],
+      total_voter_count: 1,
+      is_closed: false,
+      is_anonymous: true,
+      type: "regular",
+      allows_multiple_answers: false,
+    };
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: poll }));
+    const stopped = await client.stopPoll(42, 7);
+    expect(stopped.id).toBe("p-1");
+    expect(calls[0]?.url).toBe("https://api.telegram.org/bot123:ABC/stopPoll");
+    expect(JSON.parse(calls[0]?.init?.body as string)).toEqual({ chat_id: 42, message_id: 7 });
+  });
+
+  it("sendMediaGroup with string refs posts one JSON body with typed items", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: [resultMessage] }));
+    const msgs = await client.sendMediaGroup(42, [
+      { type: "photo", media: "file-1", caption: "Album" },
+      { type: "video", media: "file-2" },
+    ]);
+    expect(msgs).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://api.telegram.org/bot123:ABC/sendMediaGroup");
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body.media).toEqual([
+      { type: "photo", media: "file-1", caption: "Album" },
+      { type: "video", media: "file-2" },
+    ]);
+  });
+
+  it("sendMediaGroup with uploads posts multipart with attach:// refs", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: [resultMessage] }));
+    await client.sendMediaGroup(42, [
+      { type: "photo", media: { data: new Uint8Array([1]), filename: "a.png", contentType: "image/png" } },
+      { type: "photo", media: { data: new Uint8Array([2]), filename: "b.png", contentType: "image/png" } },
+    ]);
+    const form = calls[0]?.init?.body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    const media = JSON.parse(form.get("media") as string);
+    expect(media[0]).toMatchObject({ type: "photo", media: "attach://f0" });
+    expect(media[1]).toMatchObject({ type: "photo", media: "attach://f1" });
+    expect(form.get("f0")).toBeInstanceOf(Blob);
+    expect(form.get("f1")).toBeInstanceOf(Blob);
+  });
+
+  it("sendContact / sendLocation / sendVenue post their snake_case bodies", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: resultMessage }));
+    await client.sendContact(42, "+15551234567", "Ada", { lastName: "Lovelace" });
+    await client.sendLocation(42, 51.5, -0.12);
+    await client.sendVenue(42, 51.5, -0.12, "Palace", "Westminster");
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["sendContact", "sendLocation", "sendVenue"]);
+    expect(JSON.parse(calls[0]?.init?.body as string)).toEqual({
+      chat_id: 42,
+      phone_number: "+15551234567",
+      first_name: "Ada",
+      last_name: "Lovelace",
+    });
+    expect(JSON.parse(calls[1]?.init?.body as string)).toEqual({ chat_id: 42, latitude: 51.5, longitude: -0.12 });
+    expect(JSON.parse(calls[2]?.init?.body as string)).toEqual({
+      chat_id: 42,
+      latitude: 51.5,
+      longitude: -0.12,
+      title: "Palace",
+      address: "Westminster",
+    });
+  });
+
+  it("forwardMessage posts from_chat_id to the target chat", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: resultMessage }));
+    await client.forwardMessage("@archive", 42, 7);
+    expect(calls[0]?.url).toBe("https://api.telegram.org/bot123:ABC/forwardMessage");
+    expect(JSON.parse(calls[0]?.init?.body as string)).toEqual({ chat_id: "@archive", from_chat_id: 42, message_id: 7 });
+  });
+
+  it("copyMessage returns the bare MessageId number (no Message object)", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: 4321 }));
+    const copied = await client.copyMessage(99, 42, 7);
+    expect(copied.message_id).toBe(4321);
+    expect(calls[0]?.url).toBe("https://api.telegram.org/bot123:ABC/copyMessage");
+    expect(JSON.parse(calls[0]?.init?.body as string)).toEqual({ chat_id: 99, from_chat_id: 42, message_id: 7 });
+  });
+
+  it("pinChatMessage / unpinChatMessage return booleans", async () => {
+    const { client, calls } = fakeClient(() => jsonResponse({ ok: true, result: true }));
+    expect(await client.pinChatMessage(42, 7)).toBe(true);
+    expect(await client.unpinChatMessage(42, { messageId: 7 })).toBe(true);
+    expect(JSON.parse(calls[0]?.init?.body as string)).toEqual({ chat_id: 42, message_id: 7 });
+    expect(JSON.parse(calls[1]?.init?.body as string)).toEqual({ chat_id: 42, message_id: 7 });
+  });
+});

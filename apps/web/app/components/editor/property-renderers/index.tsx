@@ -6,6 +6,7 @@ import { ConditionBuilder } from "./ConditionBuilder";
 import { BindingPicker } from "./BindingPicker";
 import { CodeRenderer } from "./CodeRenderer";
 import { KeyboardBuilder } from "./KeyboardBuilder";
+import { TelegramConfigRenderer, TELEGRAM_CONFIG_PROPS } from "./TelegramConfigRenderer";
 import { SwitchBuilder } from "./SwitchBuilder";
 import { CronRenderer } from "./CronRenderer";
 import { ToolsRenderer } from "./ToolsRenderer";
@@ -23,6 +24,7 @@ export function PropertyRenderer({
   onChange,
   nodeId,
   config,
+  blockType,
   bindSources,
   functionsRefreshKey,
   flowId,
@@ -32,6 +34,7 @@ export function PropertyRenderer({
   onChange: (v: unknown) => void;
   nodeId: string;
   config?: Record<string, unknown>;
+  blockType?: string;
   bindSources?: BindSource[];
   functionsRefreshKey?: number;
   flowId?: string;
@@ -130,7 +133,7 @@ export function PropertyRenderer({
         />
       );
     case "options":
-      return <OptionsField prop={prop} value={value} onChange={onChange} config={config} />;
+      return <OptionsField prop={prop} value={value} onChange={onChange} config={config} blockType={blockType} />;
     case "code":
       if (prop.name === "keyboard") {
         return (
@@ -138,6 +141,16 @@ export function PropertyRenderer({
             prop={prop as Extract<Property, { type: "code" }>}
             value={value}
             onChange={onChange}
+          />
+        );
+      }
+      if (TELEGRAM_CONFIG_PROPS.has(prop.name)) {
+        return (
+          <TelegramConfigRenderer
+            prop={prop as Extract<Property, { type: "code" }>}
+            value={value}
+            onChange={onChange}
+            nodeId={nodeId}
           />
         );
       }
@@ -185,23 +198,32 @@ function OptionsField({
   value,
   onChange,
   config,
+  blockType,
 }: {
   prop: Extract<Property, { type: "options" }>;
   value: unknown;
   onChange: (v: unknown) => void;
   config?: Record<string, unknown>;
+  blockType?: string;
 }) {
   const id = `opt-${prop.name}`;
   const connectionOptions = useConnections();
   const functionOptions = useFunctions();
   const base: ResolvedOptions =
     (prop.options && prop.options.length > 0 ? prop.options : resolveOptions(prop.loadOptionsMethod, config)) ?? [];
-  const options =
+  let options: ResolvedOptions =
     prop.loadOptionsMethod === "connections"
       ? connectionOptions
       : prop.loadOptionsMethod === "functions"
         ? functionOptions
         : base;
+  // web_search: bring-your-own providers stay locked behind the block's
+  // "Unlock BYO providers" toggle, so the default surface is managed search
+  // only. A flow already running on a BYO provider keeps showing it.
+  if (blockType === "web_search" && prop.name === "provider" && config?.unlockProviders !== true) {
+    const current = config?.provider;
+    options = options.filter((o) => o.value === "platform" || o.value === current);
+  }
   const items = options.map((o) => ({ id: o.value, text: o.name }));
   const selected = items.find((i) => i.id === value) ?? null;
 

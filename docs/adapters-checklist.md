@@ -74,7 +74,10 @@ Interface: `packages/engine/src/executors/chat.ts` (`ChatAdapter`). Now wired (w
       Separate task; required for true end-to-end web-chat.
 - [x] **Telegram connector** — per-Worker ingress + egress built (`apps/connectors/telegram`,
       `docs/connector-telegram-v1.md`). Control plane + Settings Integrations tab live
-      (`docs/connectors-v1.md` §11, `apps/api/src/modules/telegram`).
+      (`docs/connectors-v1.md` §11, `apps/api/src/modules/telegram`). Tier 1 ✅ (keyboards,
+      callbacks, media/edit/delete) · Tier 2 ✅ (2026-10-03: polls + `poll_answer` events,
+      rich inbound contact/location/venue, outbound albums, forward/copy, pin, reply,
+      `@username` channel targets).
 - [ ] **Other channel connectors** (WhatsApp/email/slack) — deferred (per-Worker ingress + egress).
 
 ## 3. MemoryStore (`agent` + `memory` blocks) — ✅ (Our MemoryDO + Vectorize)
@@ -158,4 +161,5 @@ These are needed to actually *run* a saved flow end-to-end; listed so the phase 
 ## 5. Already wired (for reference — not on the checklist)
 ✅ `ai` (`workersAiAdapter`, Workers AI + AI Gateway) · ✅ `browser`
 (`stagehandBrowserAdapter`, Stagehand + Browser Rendering) · ✅ `media`
-(`storageAdapter`, R2) · ✅ logic/http/web_search/chat_input (no adapter) · ✅ triggers passthrough.
+(`storageAdapter`, R2) · ✅ logic/http/chat_input (no adapter) · ✅ `web_search`
+(`searchAdapter` → `env.AI.websearch()` Cloudflare Web Search, legacy Google/DDG fallbacks) · ✅ triggers passthrough.

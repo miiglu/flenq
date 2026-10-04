@@ -160,7 +160,9 @@ export const LISTEN_EVENT_KINDS: ResolvedOptions = [
               ? "Approval"
               : t === "callback_query"
                 ? "Button tap (callback)"
-                : "Data change",
+                : t === "poll_answer"
+                  ? "Poll answer"
+                  : "Data change",
     value: t,
   })),
 ];

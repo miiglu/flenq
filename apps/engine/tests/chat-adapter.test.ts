@@ -156,6 +156,63 @@ describe("chatAdapter", () => {
     expect(calls[2]!.body).toMatchObject({ correlationId: expect.any(String), message: { delete: true, edit: { messageId: 7 } } });
   });
 
+  it("telegram forwards Tier 2 structured kinds + pin/forward/reply/album on the /send body", async () => {
+    const calls: Array<{ body: unknown }> = [];
+    const fetcher = {
+      fetch: async (_url: string, init?: { body?: string }) => {
+        calls.push({ body: JSON.parse(init?.body ?? "{}") });
+        return new Response(JSON.stringify({ ok: true }), { status: 202 });
+      },
+    } as unknown as Parameters<typeof chatAdapter>[0]["TELEGRAM_CONNECTOR"];
+    const adapter = chatAdapter({ TELEGRAM_CONNECTOR: fetcher, INTERNAL_TOKEN: "tok" });
+
+    await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "",
+      poll: { question: "Lunch?", options: ["Pizza", "Sushi"], isAnonymous: false },
+      pin: true,
+      forwardTo: "@archive",
+      replyTo: 55,
+      mediaGroup: true,
+    });
+    expect(calls[0]!.body).toMatchObject({
+      chat: { connectionId: "conn_01", sessionId: "tg:42" },
+      message: {
+        text: "",
+        poll: { question: "Lunch?", options: ["Pizza", "Sushi"], isAnonymous: false },
+        pin: true,
+        forwardTo: "@archive",
+        replyTo: 55,
+        mediaGroup: true,
+      },
+    });
+
+    await adapter.send({
+      channel: "telegram",
+      connectionId: "conn_01",
+      sessionId: "tg:42",
+      text: "",
+      contact: { phoneNumber: "+15551234567", firstName: "Ada" },
+      location: { latitude: 51.5, longitude: -0.12 },
+      venue: { latitude: 51.5, longitude: -0.12, title: "Palace", address: "Westminster" },
+    });
+    expect(calls[1]!.body).toMatchObject({
+      message: {
+        contact: { phoneNumber: "+15551234567", firstName: "Ada" },
+        location: { latitude: 51.5, longitude: -0.12 },
+        venue: { latitude: 51.5, longitude: -0.12, title: "Palace", address: "Westminster" },
+      },
+    });
+
+    // Plain text carries no Tier 2 fields (no stale passthrough).
+    await adapter.send({ channel: "telegram", connectionId: "conn_01", sessionId: "tg:42", text: "hi" });
+    expect(calls[2]!.body).toMatchObject({ message: { text: "hi" } });
+    expect((calls[2]!.body as { message: Record<string, unknown> }).message).not.toHaveProperty("poll");
+    expect((calls[2]!.body as { message: Record<string, unknown> }).message).not.toHaveProperty("pin");
+  });
+
   it("telegram tags every /send with correlationId (the outbox receipt handle)", async () => {
     const calls: Array<{ body: unknown }> = [];
     const fetcher = {

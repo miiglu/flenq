@@ -5,7 +5,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "flenq-engine",
   "main": "src/index.ts",
-  "compatibility_date": "2026-03-24",
+  // >= 2026-10-03: the `env.AI.websearch()` Web Search API binding.
+  "compatibility_date": "2026-10-03",
   "compatibility_flags": [
     "nodejs_compat"
   ],

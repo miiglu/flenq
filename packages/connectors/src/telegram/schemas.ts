@@ -68,6 +68,85 @@ export const TelegramDocument = z
   .passthrough();
 export type TelegramDocument = z.infer<typeof TelegramDocument>;
 
+/** Poll option (`connector-telegram-v1.md` §11.3, Tier 2). */
+export const TelegramPollOption = z
+  .object({
+    text: z.string(),
+    voter_count: z.number(),
+  })
+  .passthrough();
+export type TelegramPollOption = z.infer<typeof TelegramPollOption>;
+
+/** Poll state (`poll` update carries the refreshed results). */
+export const TelegramPoll = z
+  .object({
+    id: z.string(),
+    question: z.string(),
+    options: z.array(TelegramPollOption),
+    total_voter_count: z.number(),
+    is_closed: z.boolean(),
+    is_anonymous: z.boolean(),
+    type: z.string(), // "regular" | "quiz"
+    allows_multiple_answers: z.boolean(),
+    correct_option_id: z.number().optional(),
+  })
+  .passthrough();
+export type TelegramPoll = z.infer<typeof TelegramPoll>;
+
+/**
+ * A user's vote (`poll_answer` update) — the Tier 2 event flows branch on.
+ * Carries no chat: the session falls back to `voter_chat.id ?? user.id`
+ * (private chats have chat.id === user.id).
+ */
+export const TelegramPollAnswer = z
+  .object({
+    poll_id: z.string(),
+    user: TelegramUser.optional(),
+    voter_chat: TelegramChat.optional(),
+    option_ids: z.array(z.number()),
+  })
+  .passthrough();
+export type TelegramPollAnswer = z.infer<typeof TelegramPollAnswer>;
+
+/** Shared contact card (inbound `contact` + outbound `sendContact`). */
+export const TelegramContact = z
+  .object({
+    phone_number: z.string(),
+    first_name: z.string(),
+    last_name: z.string().optional(),
+    user_id: z.number().optional(),
+    vcard: z.string().optional(),
+  })
+  .passthrough();
+export type TelegramContact = z.infer<typeof TelegramContact>;
+
+/** Geo point (inbound `location`/`venue` + outbound sends). */
+export const TelegramLocation = z
+  .object({
+    latitude: z.number(),
+    longitude: z.number(),
+    horizontal_accuracy: z.number().optional(),
+    live_period: z.number().optional(),
+    heading: z.number().optional(),
+    proximity_alert_radius: z.number().optional(),
+  })
+  .passthrough();
+export type TelegramLocation = z.infer<typeof TelegramLocation>;
+
+/** Place attached to a location (inbound `venue` + outbound `sendVenue`). */
+export const TelegramVenue = z
+  .object({
+    location: TelegramLocation,
+    title: z.string(),
+    address: z.string(),
+    foursquare_id: z.string().optional(),
+    foursquare_type: z.string().optional(),
+    google_place_id: z.string().optional(),
+    google_place_type: z.string().optional(),
+  })
+  .passthrough();
+export type TelegramVenue = z.infer<typeof TelegramVenue>;
+
 export const TelegramMessage = z
   .object({
     message_id: z.number(),
@@ -141,6 +220,10 @@ export const TelegramMessage = z
       })
       .passthrough()
       .optional(),
+    /** Tier 2 rich inbound (§11.3): structured content carried alongside text/media. */
+    contact: TelegramContact.optional(),
+    location: TelegramLocation.optional(),
+    venue: TelegramVenue.optional(),
     media_group_id: z.string().optional(),
   })
   .passthrough();
@@ -164,6 +247,10 @@ export const TelegramUpdate = z
     message: TelegramMessage.optional(),
     edited_message: TelegramMessage.optional(),
     callback_query: TelegramCallbackQuery.optional(),
+    /** Tier 2 (§11.3): poll state refresh (results) — informational, not an event. */
+    poll: TelegramPoll.optional(),
+    /** Tier 2 (§11.3): a user's vote — published as a `poll_answer` InboundEvent. */
+    poll_answer: TelegramPollAnswer.optional(),
   })
   .passthrough();
 export type TelegramUpdate = z.infer<typeof TelegramUpdate>;
@@ -353,6 +440,61 @@ export const TelegramSendRequest = z.object({
       .optional(),
     /** Delete an already-sent message (Tier 1). */
     delete: z.boolean().optional(),
+    /**
+     * Tier 2 structured kinds (§11.3) — presence dispatches the Bot API method
+     * (`sendPoll`/`sendContact`/`sendLocation`/`sendVenue`) instead of the
+     * text/media path. `text` stays the caption/fallback.
+     */
+    poll: z
+      .object({
+        question: z.string().min(1),
+        /** 2–10 options, each 1–100 chars after trimming (provider limits). */
+        options: z.array(z.string().min(1)).min(2).max(10),
+        isQuiz: z.boolean().optional(),
+        allowsMultipleAnswers: z.boolean().optional(),
+        /** Auto-close after N seconds (provider: 5–86400). */
+        openPeriod: z.number().int().min(5).max(86400).optional(),
+        isAnonymous: z.boolean().optional(),
+      })
+      .optional(),
+    contact: z
+      .object({
+        phoneNumber: z.string().min(1),
+        firstName: z.string().min(1),
+        lastName: z.string().optional(),
+        vcard: z.string().optional(),
+      })
+      .optional(),
+    location: z
+      .object({
+        latitude: z.number().min(-90).max(90),
+        longitude: z.number().min(-180).max(180),
+        horizontalAccuracy: z.number().optional(),
+        livePeriod: z.number().int().min(60).max(86400).optional(),
+        heading: z.number().int().min(1).max(360).optional(),
+      })
+      .optional(),
+    venue: z
+      .object({
+        latitude: z.number().min(-90).max(90),
+        longitude: z.number().min(-180).max(180),
+        title: z.string().min(1),
+        address: z.string().min(1),
+        foursquareId: z.string().optional(),
+        googlePlaceId: z.string().optional(),
+      })
+      .optional(),
+    /** Pin the message this send delivers (pinChatMessage). */
+    pin: z.boolean().optional(),
+    /**
+     * Forward the delivered message onward (forwardMessage): a raw chat id
+     * (`-100…`) or a public `@username`.
+     */
+    forwardTo: z.string().optional(),
+    /** Reply to a specific prior message (reply_parameters.message_id). */
+    replyTo: z.number().optional(),
+    /** Deliver `media[]` as one Telegram album (sendMediaGroup) — 2–10 items. */
+    mediaGroup: z.boolean().optional(),
   }),
 });
 export type TelegramSendRequest = z.infer<typeof TelegramSendRequest>;

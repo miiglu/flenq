@@ -25,8 +25,9 @@ export interface Adapters {
   media?: MediaAdapter;
   memory?: MemoryStore;
   /**
-   * Managed-search credentials backing the `platform` web_search provider
-   * (Google CSE). When absent, `platform` uses a keyless DuckDuckGo scrape.
+   * Managed-search wiring backing the `platform` web_search provider:
+   * Cloudflare Web Search (`websearch`, via the AI binding + AI Gateway) by
+   * default, with legacy fallbacks (Google CSE credentials, DuckDuckGo scrape).
    */
   search?: WebSearchOptions;
   /**

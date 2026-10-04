@@ -13,9 +13,23 @@ Planning/business spec in `docs/spec.md`; architecture in `docs/architecture.md`
 
 > **Active build (this session) — "Booking Concierge + Follow-up Engine"**: see
 > `docs/booking-concierge-followup-v1.md`. Current status: ✅ Tg Tier-1 buttons + callback
-> delivery verified end-to-end (webhook `allowed_updates` incl. `callback_query`); ✅ binding
+> delivery verified end-to-end (webhook `allowed_updates` incl. `callback_query`); ✅ Tg
+> **Tier 2** (2026-10-03, uncommitted): polls (`sendPoll`/`stopPoll` + `poll_answer`
+> InboundEvent on the chat lane), rich inbound (contact/location/venue → structured
+> payload, audio/video/sticker media kinds), outbound albums (`mediaGroup` → one
+> `sendMediaGroup`), forward/copy/pin + `replyTo`, `@username` chat targets,
+> `allowed_updates` grew `poll`/`poll_answer`, `telegram_output` gained
+> `kind`/`*Config`/`pin`/`forwardTo`/`replyTo`/`mediaGroup` config; ✅ **Cloudflare Web Search**
+> (2026-10-04, uncommitted): `platform` provider routed through `env.AI.websearch()` (Exa default,
+> Ceramic/Linkup options, AI Gateway billing + optional BYOK alias) with legacy providers locked
+> behind an `Unlock BYO providers` toggle, engine compat date → 2026-10-03; ✅ builder knowledge
+> gaps closed (voice + text prompts: Telegram Tier 1/2 section, wait event kinds, web-search guide,
+> `set_prop` structure hints for keyboard and `*Config` objects); ✅ `telegram-tier2-playground`
+> template; ✅ Tier 2 `*Config` fields now form editors (kind-gated, no JSON placeholders) — all
+> suites green (connectors 108 / tg-worker 75 / engine 249 / engine-app 318 / shared 126 / web
+> typecheck); ✅ binding
 > discoverability fixed both layers (channel/listen-aware curated tree in `bindings.ts`;
-> `chatInputExecutor` channel pin from `nodeType` — engine **239/239**); 🔄 **Step 1** redesigned
+> `chatInputExecutor` channel pin from `nodeType`); 🔄 **Step 1** redesigned
 > booking-concierge flow (tap-switch → `payload.data`, flow-owned tap replies, buttons only on
 > OFFER) — 3 open decisions; ⬜ **Step 2** `Send to chat` (explicit chat target on outbound);
 > ⬜ **Step 3** reminder/follow-up agent + Function sub-flow; ⬜ SQL console / table-editor upgrade
@@ -115,6 +129,13 @@ Automatic/No-vision get neutral marks). Tests: `packages/engine` **163/163** (+3
   (SearXNG JSON) and managed Google (`SEARCH_API_KEY`+`SEARCH_CX`) are ordered overrides (§3.14). The
   agent's `web_search` tool is pinned to `platform` — the model sees only `query`/`count`/`language`,
   never provider or keys.
+- **Cloudflare Web Search (2026-10-04)**: `platform` now calls `env.AI.websearch()` through the
+  account AI Gateway (`FLENQ_AI_GATEWAY`, default `default`), `searchProvider` = exa (default) /
+  ceramic / linkup, optional `byokAlias` for a gateway-stored provider key; wired via
+  `apps/engine/src/adapters/search.ts` in all three registries. Order: block `endpoint` (SearXNG) →
+  Cloudflare Web Search → legacy managed Google → DDG scrape (failures without a `byokAlias`
+  fall through). BYO providers hide behind the block's `Unlock BYO providers` toggle; the agent
+  tool pins `searchProvider`/`byokAlias` from tool config, never from model args.
 - `cx` shown only for Google; `env:` jargon removed.
 - **Query is a Dynamic field** → Bind picker.
 - Engine `webSearchExecutor` (fetch-based) normalizes all providers → `{ results: [...] }`.
@@ -850,6 +871,64 @@ Follow-ups to §6h from live user testing of the voice builder.
 - **Clean narration (no more reading tools aloud)** — `ProtocolSpeechFilter` at the voice boundary strips `TOOL:`/`ANSWER:`/`<<role>>` lines and the brace-balanced JSON argument blocks from streamed deltas before TTS (cross-chunk brace/string state). The executor's protocol-suppression only handles replies that *open* with protocol; a model that narrates prose first flipped live-mode and every raw `TOOL: …{…}` was spoken.
 - **Verification:** `apps/engine` 211/211 (+12 new builder-tools/digest tests), `packages/engine` 196/196, `apps/engine` + `apps/web` tsc clean, `@flenq/engine` rebuilt, `apps/web` `react-router build` clean.
 - **Deploy:** engine + web both changed (write_code/set_prop/digest/narration + focus UX). User deploys independently.
+
+---
+
+## 6j. Session log — 2026-10-04 (Cloudflare Web Search + Tier 2 editor/builder polish)
+
+> Everything below is **built and unit-tested**; all suites green, nothing committed yet.
+
+### Cloudflare Web Search replaces the platform backend
+- Research: Cloudflare's Web Search API (open beta 2026-10-02) — `env.AI.websearch({ gatewayId,
+  query, provider, limit, byokAlias })` → `Response` with `{ items[{url,title,description}],
+  metadata }`; query ≤1024 chars, limit 1–10; billed to AI Gateway credits or a BYOK key stored on
+  the gateway (no CF markup). Installed `@cloudflare/workers-types` predates the method → binding
+  narrow-cast in the adapter.
+- **Executor** (`webSearchExecutor`): new `WebSearchOptions.websearch` injected impl; `platform`
+  resolution = explicit SearXNG `endpoint` → Cloudflare Web Search (default `searchProvider:"exa"`,
+  `count` clamped to 10, `byokAlias` passed through) → legacy managed Google → DDG scrape. A
+  websearch failure without `byokAlias` falls through to the legacy chain; with one it surfaces
+  (explicit config errors must not hide). `normalize` gained the `websearch` shape.
+- **Wiring**: new `apps/engine/src/adapters/search.ts` (`searchAdapter(env)` → `gatewayId:
+  FLENQ_AI_GATEWAY || "default"`, `env.AI.websearch`, HTTP errors rethrown with status + body
+  snippet) replaced the inline `managedGoogle` ternary in `workflow.ts`/`handlers.ts`/`node-run.ts`.
+  Engine `compatibility_date` → 2026-10-03 (binding requirement per CF docs).
+- **Catalog/inspector**: `web_search` gained `searchProvider` (exa/ceramic/linkup, default exa) and
+  `byokAlias`; BYO providers (brave/tavily/serpapi/google) are filtered out of the Provider dropdown
+  unless the block's new `Unlock BYO providers` toggle is on (a flow already on a BYO keeps showing
+  it); `isPropertyVisible` hides `searchProvider`/`byokAlias` off-platform. `OptionsField` now takes
+  `blockType` for the lock.
+- **Agent**: `webSearchToolConfig` pins `searchProvider`/`byokAlias` from the tool's Inspector
+  config (model args for them are stripped); `describeTools` wording kept (tests pin the phrasing).
+
+### Tier 2 editor polish ("introspection" update)
+- The four Tier 2 `telegram_output` configs are no longer raw JSON code boxes with JSON
+  placeholders: new `TelegramConfigRenderer.tsx` (form editors for poll question/options/toggles,
+  contact, location, venue; unknown keys like `vcard`/`heading` survive; opt-in "Edit JSON" mode
+  mirrors `KeyboardBuilder`). `isPropertyVisible` gates each config to its `kind` (Reply type), so
+  only the active config shows.
+- `wait_for_inbound` notice now names button taps and poll votes (and drops the em-dash).
+
+### Builder knowledge (voice + text)
+- `builder-voice.ts`: WAIT bullet covers button tap / poll vote / schedule + the bindable payload
+  paths (`message.text`, `payload.data`, `payload.messageRef.messageId`, `payload.optionIds`);
+  new TELEGRAM BLOCKS bullet (Telegram On/Out, `text` binding, Reply types + config object shapes,
+  keyboard rows shape + callback flow, edit/delete/reply-to/forward/pin/album) and a WEB SEARCH
+  bullet (managed Platform, search engine options, unlock toggle).
+- `builder-tools.ts`: add_node quick guide grew the Telegram pair + event kinds + web-search managed
+  note; new `OBJECT_PROP_HINTS` (keyboard/poll/contact/location/venue shapes) feed `structureHints`
+  and `shapeProps` (full JSON in `get_graph`), and `set_prop`'s description names them.
+
+### Tier 2 test template
+- `templates.ts` += `telegram-tier2-playground`: Telegram On → send poll → wait `poll_answer` → ack
+  (binds `payload.optionIds`) → inline Yes/No buttons → wait `callback_query` → ack (binds
+  `payload.data`, replies to `payload.messageRef.messageId`, pins) → share contact → send location.
+
+### Verification
+- `@flenq/shared` 126 · `@flenq/engine` 249 (+6 websearch, +1 agent pinning) · `@flenq/engine-app`
+  318 · `@flenq/connector-telegram` 75 · `@flenq/connectors` typecheck · `apps/web` typecheck.
+- Deploys touched: engine (executor/wiring/builder prompts/compat date) + web (inspector, renderer,
+  templates). Shared rebuilt.
 
 ---
 

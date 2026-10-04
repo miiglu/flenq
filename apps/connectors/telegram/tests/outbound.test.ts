@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TokenBucketRateLimiter, createTelegramRateLimiter } from "@flenq/connectors";
-import { handleTelegramOut, telegramChatIdOf } from "../src/outbound";
+import { handleTelegramOut, outboundCallCost, telegramChatIdOf } from "../src/outbound";
 import { makeBatch, makeEnv, sendEnvelope } from "./helpers";
 
 function botApi() {
@@ -24,6 +24,12 @@ describe("telegramChatIdOf", () => {
     expect(telegramChatIdOf("tg:-100123456789")).toBe("-100123456789");
     expect(telegramChatIdOf("nope")).toBeNull();
     expect(telegramChatIdOf("tg:")).toBeNull();
+  });
+
+  it("accepts a public @username session (Tier 2 channel posts)", () => {
+    expect(telegramChatIdOf("tg:@mychannel")).toBe("@mychannel");
+    expect(telegramChatIdOf("tg:@my_channel1")).toBe("@my_channel1");
+    expect(telegramChatIdOf("tg:@")).toBeNull();
   });
 });
 
@@ -504,5 +510,152 @@ describe("handleTelegramOut production (receipts + cost-aware gating)", () => {
     expect(sleep).toHaveBeenCalledExactlyOnceWith(1000); // 1s for 1 missing token
     const apiCalls = calls.filter((c) => c.url.includes("api.telegram.org"));
     expect(apiCalls).toHaveLength(4); // 1 text + typing + 2 media
+  });
+});
+describe("handleTelegramOut Tier 2 (poll / structured / album / pin / forward)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("dispatches a poll payload to sendPoll", async () => {
+    const calls = botApi();
+    const env = makeEnv();
+    const { batch } = makeBatch("flenq-connector-telegram-out", [
+      sendEnvelope({
+        request: {
+          chat: { connectionId: "c1", sessionId: "tg:42" },
+          message: { text: "", poll: { question: "Lunch?", options: ["Pizza", "Sushi"], isAnonymous: false } },
+        },
+      }),
+    ]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://api.telegram.org/bot123:ABC/sendPoll");
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body).toMatchObject({ chat_id: "42", question: "Lunch?", options: ["Pizza", "Sushi"], is_anonymous: false });
+  });
+
+  it("dispatches contact / location / venue payloads to their methods", async () => {
+    const calls = botApi();
+    const env = makeEnv();
+    const { batch } = makeBatch("flenq-connector-telegram-out", [
+      sendEnvelope({
+        request: {
+          chat: { connectionId: "c1", sessionId: "tg:42" },
+          message: { text: "", contact: { phoneNumber: "+1555", firstName: "Ada" } },
+        },
+      }),
+      sendEnvelope({
+        request: {
+          chat: { connectionId: "c1", sessionId: "tg:42" },
+          message: { text: "", location: { latitude: 51.5, longitude: -0.12 } },
+        },
+      }),
+      sendEnvelope({
+        request: {
+          chat: { connectionId: "c1", sessionId: "tg:42" },
+          message: {
+            text: "",
+            venue: { latitude: 51.5, longitude: -0.12, title: "Palace", address: "Westminster" },
+          },
+        },
+      }),
+    ]);
+    let now = 0;
+    const sleep = vi.fn(async (ms: number) => {
+      now += ms;
+    });
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => now), sleep });
+
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["sendContact", "sendLocation", "sendVenue"]);
+    expect(JSON.parse(calls[0]?.init?.body as string)).toMatchObject({ chat_id: "42", phone_number: "+1555" });
+    expect(JSON.parse(calls[1]?.init?.body as string)).toMatchObject({ latitude: 51.5, longitude: -0.12 });
+    expect(JSON.parse(calls[2]?.init?.body as string)).toMatchObject({ title: "Palace", address: "Westminster" });
+  });
+
+  it("pins the delivered message and forwards it onward", async () => {
+    const calls = botApi();
+    const env = makeEnv();
+    const { batch } = makeBatch("flenq-connector-telegram-out", [
+      sendEnvelope({
+        request: {
+          chat: { connectionId: "c1", sessionId: "tg:42" },
+          message: { text: "pinned", pin: true, forwardTo: "@archive" },
+        },
+      }),
+    ]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["sendMessage", "pinChatMessage", "forwardMessage"]);
+    expect(JSON.parse(calls[1]?.init?.body as string)).toEqual({ chat_id: "42", message_id: 1 });
+    expect(JSON.parse(calls[2]?.init?.body as string)).toEqual({ chat_id: "@archive", from_chat_id: "42", message_id: 1 });
+  });
+
+  it("replies to a prior message via reply_parameters", async () => {
+    const calls = botApi();
+    const env = makeEnv();
+    const { batch } = makeBatch("flenq-connector-telegram-out", [
+      sendEnvelope({ request: { chat: { connectionId: "c1", sessionId: "tg:42" }, message: { text: "hi", replyTo: 55 } } }),
+    ]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+
+    const body = JSON.parse(calls[0]?.init?.body as string);
+    expect(body.reply_parameters).toEqual({ message_id: 55 });
+  });
+
+  it("delivers media[] as ONE album when mediaGroup is set", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : String(input);
+        calls.push({ url, init });
+        if (url.startsWith("https://api.telegram.org")) {
+          return new Response(
+            JSON.stringify({ ok: true, result: [{ message_id: 1, date: 1, chat: { id: 42, type: "private" } }] }),
+          );
+        }
+        return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/png" } });
+      }),
+    );
+    const env = makeEnv();
+    const { batch } = makeBatch("flenq-connector-telegram-out", [
+      sendEnvelope({
+        request: {
+          chat: { connectionId: "c1", sessionId: "tg:42" },
+          message: {
+            text: "Album caption",
+            mediaGroup: true,
+            media: [
+              { url: "https://cdn.example/a.png", kind: "image" },
+              { url: "https://cdn.example/b.png", kind: "image" },
+            ],
+          },
+        },
+      }),
+    ]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+
+    const apiCalls = calls.filter((c) => c.url.startsWith("https://api.telegram.org"));
+    expect(apiCalls.map((c) => c.url.split("/").pop())).toEqual(["sendMediaGroup"]);
+    const form = apiCalls[0]?.init?.body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    const media = JSON.parse(form.get("media") as string);
+    expect(media).toHaveLength(2);
+    expect(media[0]).toMatchObject({ type: "photo", caption: "Album caption" });
+    expect(media[1].caption).toBeUndefined();
+  });
+
+  it("outboundCallCost reserves one call per structured kind and per pin/forward", () => {
+    type Msg = Parameters<typeof outboundCallCost>[0];
+    const poll = { question: "Q", options: ["a", "b"] };
+    expect(outboundCallCost({ text: "hi" } as Msg, 0)).toBe(1);
+    expect(outboundCallCost({ text: "", poll } as Msg, 0)).toBe(1);
+    expect(outboundCallCost({ text: "", contact: { phoneNumber: "+1", firstName: "A" } } as Msg, 0)).toBe(1);
+    expect(outboundCallCost({ text: "", mediaGroup: true, media: [] } as Msg, 3)).toBe(1);
+    expect(outboundCallCost({ text: "hi", pin: true } as Msg, 0)).toBe(2);
+    expect(outboundCallCost({ text: "hi", forwardTo: "@a" } as Msg, 0)).toBe(2);
+    expect(outboundCallCost({ text: "", poll, pin: true, forwardTo: "@a" } as Msg, 0)).toBe(3);
+    expect(outboundCallCost({ text: "" } as Msg, 0)).toBe(0);
+    expect(outboundCallCost({ text: "hi" } as Msg, 2)).toBe(2); // fan-out: one call per item
   });
 });

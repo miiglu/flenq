@@ -3,6 +3,7 @@ import {
   telegramCallbackToInbound,
   telegramInboundRelevance,
   telegramPendingMediaOf,
+  telegramPollAnswerToInbound,
   telegramSessionId,
   telegramUpdateKind,
   telegramUpdateToInbound,
@@ -224,5 +225,167 @@ describe("telegramInboundRelevance", () => {
       callback_query: { id: "cb-2", from: { id: 1111, is_bot: false, first_name: "User" }, data: "yes" },
     });
     expect(r).toEqual({ relevant: false, reason: "callback_query has no source chat (message removed)" });
+  });
+});
+describe("telegramUpdateKind (Tier 2)", () => {
+  it("distinguishes poll state refreshes from poll_answer votes", () => {
+    const poll = {
+      id: "p-1",
+      question: "Q",
+      options: [
+        { text: "a", voter_count: 1 },
+        { text: "b", voter_count: 0 },
+      ],
+      total_voter_count: 1,
+      is_closed: false,
+      is_anonymous: true,
+      type: "regular",
+      allows_multiple_answers: false,
+    };
+    expect(telegramUpdateKind({ update_id: 1, poll })).toBe("poll");
+    expect(
+      telegramUpdateKind({ update_id: 1, poll_answer: { poll_id: "p-1", option_ids: [0], user: textMessage.from } }),
+    ).toBe("poll_answer");
+  });
+});
+
+describe("telegramPollAnswerToInbound", () => {
+  const ctx = { connectionId: "conn-1", instanceId: "inst-abc" };
+  const answer = { poll_id: "p-1", user: { id: 1111, is_bot: false, first_name: "User" }, option_ids: [0, 2] };
+
+  it("maps a vote to a poll_answer event keyed to the voter session", () => {
+    const event = telegramPollAnswerToInbound({ update_id: 500, poll_answer: answer }, ctx);
+    expect(event.type).toBe("poll_answer");
+    expect(event.event_id).toBe("tg:pa:500");
+    expect(event.instance_id).toBe("inst-abc");
+    expect(event.channel).toBe("telegram");
+    expect(event.message.session_id).toBe("tg:1111");
+    expect(event.message.text).toBe("0,2");
+    expect(event.payload).toEqual({ pollId: "p-1", optionIds: [0, 2], userId: 1111 });
+  });
+
+  it("prefers voter_chat for group votes (session + sender_name)", () => {
+    const event = telegramPollAnswerToInbound(
+      { update_id: 501, poll_answer: { ...answer, voter_chat: { id: -100123, type: "supergroup", title: "Team" } } },
+      ctx,
+    );
+    expect(event.message.session_id).toBe("tg:-100123");
+    expect(event.message.sender_name).toBe("Team");
+    expect(event.payload).toMatchObject({ voterChatId: -100123, userId: 1111 });
+  });
+
+  it("throws when the answer carries no voter identity", () => {
+    expect(() => telegramPollAnswerToInbound({ update_id: 502, poll_answer: { poll_id: "p", option_ids: [0] } }, ctx)).toThrow(
+      /voter/,
+    );
+  });
+});
+
+describe("telegramInboundRelevance (Tier 2)", () => {
+  const answer = { poll_id: "p-1", user: { id: 1111, is_bot: false, first_name: "User" }, option_ids: [0] };
+
+  it("holds a poll_answer with a voter identity", () => {
+    const r = telegramInboundRelevance({ update_id: 1, poll_answer: answer });
+    expect(r.relevant).toBe(true);
+    if (r.relevant) {
+      expect(r.kind).toBe("poll_answer");
+      expect(r.pollAnswer?.poll_id).toBe("p-1");
+    }
+  });
+
+  it("skips a poll state refresh (results noise, not an event)", () => {
+    const poll = {
+      id: "p-1",
+      question: "Q",
+      options: [
+        { text: "a", voter_count: 1 },
+        { text: "b", voter_count: 0 },
+      ],
+      total_voter_count: 1,
+      is_closed: true,
+      is_anonymous: true,
+      type: "regular",
+      allows_multiple_answers: false,
+    };
+    expect(telegramInboundRelevance({ update_id: 1, poll })).toEqual({ relevant: false, reason: "poll state refresh" });
+  });
+
+  it("skips a poll_answer with no voter identity", () => {
+    const r = telegramInboundRelevance({ update_id: 1, poll_answer: { poll_id: "p", option_ids: [0] } });
+    expect(r).toEqual({ relevant: false, reason: "poll_answer has no voter identity" });
+  });
+
+  it("keeps a contact-only message relevant (no text/media needed)", () => {
+    const r = telegramInboundRelevance({
+      update_id: 1,
+      message: {
+        ...textMessage,
+        text: undefined,
+        contact: { phone_number: "+1555", first_name: "Ada", user_id: 1111 },
+      },
+    });
+    expect(r.relevant).toBe(true);
+  });
+
+  it("keeps a location-only message relevant", () => {
+    const r = telegramInboundRelevance({
+      update_id: 1,
+      message: { ...textMessage, text: undefined, location: { latitude: 51.5, longitude: -0.12 } },
+    });
+    expect(r.relevant).toBe(true);
+  });
+});
+
+describe("telegramUpdateToInbound structured payloads (Tier 2)", () => {
+  const ctx = { connectionId: "conn-1", instanceId: "inst-abc" };
+
+  it("carries a contact card as a camelCase payload", () => {
+    const event = telegramUpdateToInbound(
+      {
+        update_id: 20,
+        message: {
+          ...textMessage,
+          text: undefined,
+          contact: { phone_number: "+15551234567", first_name: "Ada", last_name: "Lovelace", user_id: 1111 },
+        },
+      },
+      ctx,
+    );
+    expect(event.message.text).toBe("");
+    expect(event.payload).toEqual({
+      contact: { phoneNumber: "+15551234567", firstName: "Ada", lastName: "Lovelace", userId: 1111 },
+    });
+  });
+
+  it("carries a venue as a camelCase payload", () => {
+    const event = telegramUpdateToInbound(
+      {
+        update_id: 21,
+        message: {
+          ...textMessage,
+          text: undefined,
+          venue: {
+            location: { latitude: 51.5, longitude: -0.12 },
+            title: "Palace",
+            address: "Westminster",
+          },
+        },
+      },
+      ctx,
+    );
+    expect(event.payload).toEqual({ venue: { latitude: 51.5, longitude: -0.12, title: "Palace", address: "Westminster" } });
+  });
+
+  it("carries a bare location as a camelCase payload", () => {
+    const event = telegramUpdateToInbound(
+      { update_id: 22, message: { ...textMessage, text: undefined, location: { latitude: 51.5, longitude: -0.12 } } },
+      ctx,
+    );
+    expect(event.payload).toEqual({ location: { latitude: 51.5, longitude: -0.12 } });
+  });
+
+  it("stays payload-free on a plain text message", () => {
+    const event = telegramUpdateToInbound({ update_id: 23, message: textMessage }, ctx);
+    expect(event.payload).toBeUndefined();
   });
 });

@@ -42,7 +42,7 @@ export type Message = z.infer<typeof Message>;
 export const InboundEvent = z.object({
   event_id: z.string(), // idempotency/dedupe key (at-least-once delivery)
   instance_id: z.string(), // target installed agent's Workflow instance
-  type: z.enum(["message", "webhook", "cron", "approval", "data_change", "callback_query"]),
+  type: z.enum(["message", "webhook", "cron", "approval", "data_change", "callback_query", "poll_answer"]),
   channel: z.string().optional(),
   message: Message.optional(),
   payload: z.record(z.unknown()).optional(), // non-chat webhook/cron data

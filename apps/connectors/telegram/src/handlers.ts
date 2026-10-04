@@ -155,8 +155,9 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
         secretToken,
         dropPendingUpdates: parsed.data.dropPendingUpdates,
         // Grows per tier (union, never `*`) — §11.1: tier increments append
-        // the update types their features consume.
-        allowedUpdates: ["message", "edited_message", "callback_query"],
+        // the update types their features consume. Tier 2 adds poll state
+        // refreshes (`poll`, kept as noise) and votes (`poll_answer`).
+        allowedUpdates: ["message", "edited_message", "callback_query", "poll", "poll_answer"],
       });
       const info = await client.getWebhookInfo();
       log.info("webhook.installed", undefined, { connectionId: parsed.data.connectionId, url });

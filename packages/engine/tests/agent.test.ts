@@ -238,7 +238,7 @@ describe("agentExecutor", () => {
   });
 
   it("keeps the managed web_search platform default when no per-tool config is set", async () => {
-    const adapter = scriptedAdapter(['TOOL: web_search\n{"provider":"google","query":"cats"}', "ANSWER: done"]);
+    const adapter = scriptedAdapter(['TOOL: web_search\n{"provider":"google","query":"cats","searchProvider":"linkup","byokAlias":"mine"}', "ANSWER: done"]);
     const toolCalls: Array<{ type: string; args: unknown }> = [];
     const exec = agentExecutor(adapter);
     await exec(input({
@@ -248,7 +248,28 @@ describe("agentExecutor", () => {
         return { results: [] };
       },
     }));
+    // Sub-provider and BYOK alias are runtime concerns too: model-invented
+    // values are stripped, leaving the executor defaults.
     expect(toolCalls[0]!.args).toEqual({ provider: "platform", query: "cats" });
+  });
+
+  it("pins searchProvider and byokAlias from the web_search tool config", async () => {
+    const adapter = scriptedAdapter(['TOOL: web_search\n{"query":"cats","searchProvider":"linkup"}', "ANSWER: done"]);
+    const toolCalls: Array<{ type: string; args: unknown }> = [];
+    const exec = agentExecutor(adapter);
+    await exec(input({
+      config: { prompt: "search", tools: [{ key: "web_search", config: { searchProvider: "ceramic", byokAlias: "default" } }] },
+      toolRunner: async (type, cfg) => {
+        toolCalls.push({ type, args: cfg });
+        return { results: [] };
+      },
+    }));
+    expect(toolCalls[0]!.args).toEqual({
+      provider: "platform",
+      searchProvider: "ceramic",
+      byokAlias: "default",
+      query: "cats",
+    });
   });
 
   it("parses native args written as a JSON-like object with unquoted keys and trailing commas", async () => {

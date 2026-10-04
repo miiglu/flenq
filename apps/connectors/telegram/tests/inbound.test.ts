@@ -293,3 +293,83 @@ describe("handleTelegramIn with media", () => {
     expect((ev.message as Record<string, unknown>).media).toBeUndefined();
   });
 });
+describe("handleTelegramIn poll_answer (Tier 2)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function voteUpdate(overrides: Record<string, unknown> = {}) {
+    return {
+      update_id: 910,
+      poll_answer: {
+        poll_id: "p-1",
+        user: { id: 11, is_bot: false, first_name: "Alex" },
+        option_ids: [1],
+        ...overrides,
+      },
+    };
+  }
+
+  it("publishes a poll_answer InboundEvent on the voter session (no ack, no media fetch)", async () => {
+    const { env, sent } = publishSpy();
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ ok: true, result: true })));
+    vi.stubGlobal("fetch", fetchSpy);
+    const r = {
+      resolve: vi.fn(async (_id: string, sessionId?: string) => ({ connectionId: "c1", instanceId: `inst-${sessionId}` })),
+    };
+    const { batch } = makeBatch("flenq-connector-telegram-in", [enqueue(voteUpdate())]);
+    await handleTelegramIn(batch, env, { resolver: r });
+
+    expect(sent).toHaveLength(1);
+    const ev = sent[0] as Record<string, unknown>;
+    expect(ev.type).toBe("poll_answer");
+    expect(ev.event_id).toBe("tg:pa:910");
+    expect(ev.instance_id).toBe("inst-tg:11");
+    expect(ev.connectionId).toBe("c1");
+    expect((ev.message as Record<string, unknown>).session_id).toBe("tg:11");
+    expect((ev.message as Record<string, unknown>).text).toBe("1");
+    expect(ev.payload).toEqual({ pollId: "p-1", optionIds: [1], userId: 11 });
+    expect(r.resolve).toHaveBeenCalledWith("c1", "tg:11");
+    // poll votes need no answerCallbackQuery and carry no media
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("routes a group vote on voter_chat to the group session", async () => {
+    const { env, sent } = publishSpy();
+    const r = {
+      resolve: vi.fn(async (_id: string, sessionId?: string) => ({ connectionId: "c1", instanceId: `inst-${sessionId}` })),
+    };
+    const { batch } = makeBatch("flenq-connector-telegram-in", [
+      enqueue(voteUpdate({ voter_chat: { id: -10077, type: "group", title: "Ops" } })),
+    ]);
+    await handleTelegramIn(batch, env, { resolver: r });
+
+    expect(sent).toHaveLength(1);
+    const ev = sent[0] as Record<string, unknown>;
+    expect(ev.instance_id).toBe("inst-tg:-10077");
+    expect((ev.message as Record<string, unknown>).session_id).toBe("tg:-10077");
+    expect((ev.message as Record<string, unknown>).sender_name).toBe("Ops");
+    expect(ev.payload).toMatchObject({ pollId: "p-1", optionIds: [1], voterChatId: -10077 });
+  });
+
+  it("drops a bare poll state refresh without publishing", async () => {
+    const { env, sent } = publishSpy();
+    const pollUpdate = {
+      update_id: 911,
+      poll: {
+        id: "p-1",
+        question: "Q",
+        options: [
+          { text: "a", voter_count: 1 },
+          { text: "b", voter_count: 0 },
+        ],
+        total_voter_count: 1,
+        is_closed: true,
+        is_anonymous: true,
+        type: "regular",
+        allows_multiple_answers: false,
+      },
+    };
+    const { batch } = makeBatch("flenq-connector-telegram-in", [enqueue(pollUpdate)]);
+    await handleTelegramIn(batch, env, { resolver: { resolve: vi.fn() } });
+    expect(sent).toHaveLength(0);
+  });
+});

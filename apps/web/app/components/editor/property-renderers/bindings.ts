@@ -75,18 +75,25 @@ function waitListenTree(cfg: Record<string, unknown>): BindNode[] {
 
   const tree: BindNode[] = [field("type", "type"), field("channel", "channel"), MESSAGE_TREE, MEDIA_TREE];
   if (isTelegram) {
-    if (listen === "callback_query" || listen === "any") {
-      tree.push(
-        obj("payload", "payload", [
-          ["payload.callbackQueryId", "callbackQueryId"],
-          ["payload.data", "data"],
-          ["payload.userId", "userId"],
-        ]),
-        obj("payload.messageRef", "messageRef", [
-          ["payload.messageRef.chatId", "chatId"],
-          ["payload.messageRef.messageId", "messageId"],
-        ]),
-      );
+    const wantsCallback = listen === "callback_query" || listen === "any";
+    const wantsPoll = listen === "poll_answer" || listen === "any";
+    if (wantsCallback || wantsPoll) {
+      const payloadChildren: Array<[string, string]> = [];
+      if (wantsCallback) {
+        payloadChildren.push(["payload.callbackQueryId", "callbackQueryId"], ["payload.data", "data"]);
+      }
+      if (wantsPoll) payloadChildren.push(["payload.pollId", "pollId"], ["payload.optionIds", "optionIds"]);
+      payloadChildren.push(["payload.userId", "userId"]);
+      if (wantsPoll) payloadChildren.push(["payload.voterChatId", "voterChatId"]);
+      tree.push(obj("payload", "payload", payloadChildren));
+      if (wantsCallback) {
+        tree.push(
+          obj("payload.messageRef", "messageRef", [
+            ["payload.messageRef.chatId", "chatId"],
+            ["payload.messageRef.messageId", "messageId"],
+          ]),
+        );
+      }
     } else {
       tree.push(field("payload", "payload"));
     }

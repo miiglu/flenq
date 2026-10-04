@@ -37,9 +37,10 @@ export interface WaitListenConfig {
 
 /**
  * Event kinds accepted by `listen` (matches `InboundEvent.type`). `callback_query`
- * is the inline-button tap kind the Telegram connector publishes (Tier 1).
+ * is the inline-button tap kind the Telegram connector publishes (Tier 1);
+ * `poll_answer` is a poll vote (Tier 2, §11.3).
  */
-export const LISTEN_KINDS = ["any", "message", "webhook", "cron", "approval", "data_change", "callback_query"] as const;
+export const LISTEN_KINDS = ["any", "message", "webhook", "cron", "approval", "data_change", "callback_query", "poll_answer"] as const;
 export type ListenKind = (typeof LISTEN_KINDS)[number];
 
 /** Collect every `wait_for_inbound` node's id + config from a flow graph. */

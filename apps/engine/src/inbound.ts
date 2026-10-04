@@ -15,7 +15,7 @@ export const INBOUND_EVENT_TYPE = "flenq_inbound";
  */
 export function routeInboundEvent(env: Env, event: InboundEvent) {
   const queue =
-    event.type === "message" || event.type === "callback_query"
+    event.type === "message" || event.type === "callback_query" || event.type === "poll_answer"
       ? env.CHAT_QUEUE
       : event.type === "webhook" || event.type === "approval"
         ? env.WEBHOOK_QUEUE

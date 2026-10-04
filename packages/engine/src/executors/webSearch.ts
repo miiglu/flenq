@@ -8,14 +8,26 @@ interface ProviderRequest {
   headers: Record<string, string>;
 }
 
+/** Cloudflare Web Search request (Workers binding: `env.AI.websearch`). */
+export interface WebSearchRequest {
+  query: string;
+  provider?: string;
+  limit?: number;
+  byokAlias?: string;
+}
+
 /**
- * Managed-search wiring for the `platform` provider. The engine holds its own
- * Google CSE credentials (SEARCH_API_KEY + SEARCH_CX), so flows and agents never
- * supply a key. When neither an endpoint nor those credentials are configured,
- * `platform` falls back to a keyless DuckDuckGo HTML scrape — no key at all.
+ * Managed-search wiring for the `platform` provider. The default backend is
+ * Cloudflare's Web Search API (`websearch`, routed through an AI Gateway that
+ * holds the credits/BYOK key), so flows and agents never supply a key. An
+ * explicit SearXNG endpoint still wins, and legacy fallbacks (engine Google CSE
+ * credentials, then a keyless DuckDuckGo HTML scrape) remain for setups
+ * without the AI binding.
  */
 export interface WebSearchOptions {
   managedGoogle?: { key: string; cx: string };
+  /** Cloudflare Web Search via `env.AI.websearch`, injected by the worker. */
+  websearch?: (req: WebSearchRequest) => Promise<unknown>;
 }
 
 /** DDG can answer a server IP with an anti-bot interstitial instead of results. */
@@ -58,9 +70,11 @@ function buildRequest(
 }
 
 /**
- * Resolve the `platform` backend: an explicit SearXNG-style JSON endpoint wins,
- * then the engine's own Google CSE credentials, then a keyless DuckDuckGo HTML
- * scrape (the default). Returns the body shape so the caller knows how to parse.
+ * Resolve the legacy `platform` backend: an explicit SearXNG-style JSON
+ * endpoint wins, then the engine's own Google CSE credentials, then a keyless
+ * DuckDuckGo HTML scrape. (Cloudflare Web Search sits above all three and is
+ * handled before this is called.) Returns the body shape so the caller knows
+ * how to parse.
  */
 function platformBackend(
   query: string,
@@ -110,6 +124,10 @@ function normalize(provider: string, data: any): SearchResult[] {
   if (provider === "searxng") {
     // Self-hosted SearXNG JSON: `results[].title/url/content`.
     return (data?.results ?? []).map((r: any) => ({ title: r.title ?? "", url: r.url ?? "", snippet: r.content ?? r.snippet ?? "" }));
+  }
+  if (provider === "websearch") {
+    // Cloudflare Web Search: `items[].url/title/description`.
+    return (data?.items ?? []).map((r: any) => ({ title: r.title ?? "", url: r.url ?? "", snippet: r.description ?? "" }));
   }
   return (data?.web?.results ?? []).map((r: any) => ({ title: r.title ?? "", url: r.url ?? "", snippet: r.description ?? "" }));
 }
@@ -190,6 +208,8 @@ export const webSearchExecutor = (fetchImpl: typeof fetch = fetch, options: WebS
       const endpoint = field<string | undefined>(config, "endpoint", undefined);
       const count = field<number>(config, "count", 5);
       const language = field<string | undefined>(config, "language", undefined);
+      const searchProvider = field<string>(config, "searchProvider", "exa");
+      const byokAlias = field<string | undefined>(config, "byokAlias", undefined);
 
       if (!query) return { provider, query, results: [], error: "missing query" };
 
@@ -200,6 +220,31 @@ export const webSearchExecutor = (fetchImpl: typeof fetch = fetch, options: WebS
       }
 
       const managedGoogle = options.managedGoogle?.key && options.managedGoogle?.cx ? options.managedGoogle : undefined;
+
+      // Cloudflare Web Search is tried first on the `platform` provider: billing/BYOK
+      // live on the AI Gateway, so flows and agents never hold a key. An explicit
+      // SearXNG endpoint still wins. The gateway needs credits or a stored
+      // provider key, so a failure here is expected on a bare account: fall back
+      // to the keyless chain (engine Google CSE credentials, then DuckDuckGo) and
+      // carry the managed reason along so the result says why it fell back.
+      let managedError: string | undefined;
+      if (provider === "platform" && !endpoint && options.websearch) {
+        try {
+          const data = await options.websearch({
+            query: query.slice(0, 1024),
+            provider: searchProvider,
+            limit: Math.min(Math.max(count, 1), 10),
+            ...(byokAlias ? { byokAlias } : {}),
+          });
+          const results = normalize("websearch", data).slice(0, count);
+          if (results.length) return { provider, query, results };
+          managedError = `${searchProvider} returned no results`;
+        } catch (err) {
+          if (byokAlias) throw err;
+          managedError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
       const platform = provider === "platform" ? platformBackend(query, endpoint, managedGoogle, language) : undefined;
       const req = platform ? platform.req : buildRequest(provider, query, key, count, cx);
 
@@ -211,7 +256,14 @@ export const webSearchExecutor = (fetchImpl: typeof fetch = fetch, options: WebS
           const html = await res.text();
           results = parseDuckDuckGo(html);
           if (!results.length && ANTI_BOT_RE.test(html)) {
-            return { provider, query, results: [], error: BLOCKED_MSG };
+            return {
+              provider,
+              query,
+              results: [],
+              error: managedError
+                ? `DuckDuckGo blocked the fallback search and the gateway search failed too (${managedError}) — load AI Gateway credits or store a provider key on the gateway`
+                : BLOCKED_MSG,
+            };
           }
         } else {
           results = normalize(platform.shape, await res.json());
@@ -219,7 +271,12 @@ export const webSearchExecutor = (fetchImpl: typeof fetch = fetch, options: WebS
       } else {
         results = normalize(provider, await res.json());
       }
-      return { provider, query, results: results.slice(0, count) };
+      return {
+        provider,
+        query,
+        results: results.slice(0, count),
+        ...(managedError ? { via: "fallback", note: managedError } : {}),
+      };
     });
   };
 };

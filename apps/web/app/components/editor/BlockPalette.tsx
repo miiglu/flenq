@@ -213,32 +213,32 @@ export function BlockPalette({
                       agent tool
                     </span>
                   )}
-</span>
-                </SideNavLink>
-              ))}
-            </SideNavMenu>
-          )}
-          {scripts.length > 0 && (
-            <SideNavMenu key="scripts" title="Scripts" defaultExpanded isActive={false}>
-              {scripts.map((script) => (
-                <SideNavLink
-                  key={script.id}
-                  renderIcon={Code}
-                  onClick={() => onAdd("run_code", { scriptId: script.id, label: script.name })}
-                  draggable
-                  onDragStart={(e: React.DragEvent) => {
-                    e.dataTransfer.setData("application/flenq-script", JSON.stringify({ scriptId: script.id, label: script.name }));
-                    e.dataTransfer.effectAllowed = "move";
-                  }}
-                >
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, width: "100%" }}>
-                    {script.name}
-                  </span>
-                </SideNavLink>
-              ))}
-            </SideNavMenu>
-          )}
-        </SideNavItems>
+                </span>
+              </SideNavLink>
+            ))}
+          </SideNavMenu>
+        )}
+        {scripts.length > 0 && (
+          <SideNavMenu key="scripts" title="Scripts" defaultExpanded isActive={false}>
+            {scripts.map((script) => (
+              <SideNavLink
+                key={script.id}
+                renderIcon={Code}
+                onClick={() => onAdd("run_code", { scriptId: script.id, label: script.name })}
+                draggable
+                onDragStart={(e: React.DragEvent) => {
+                  e.dataTransfer.setData("application/flenq-script", JSON.stringify({ scriptId: script.id, label: script.name }));
+                  e.dataTransfer.effectAllowed = "move";
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, width: "100%" }}>
+                  {script.name}
+                </span>
+              </SideNavLink>
+            ))}
+          </SideNavMenu>
+        )}
+      </SideNavItems>
     </SideNav>
   );
 }

@@ -19,6 +19,7 @@ export async function createLiveContext(env: Env, ownerId: string | undefined, s
   const { codeRunnerAdapter } = await import("./adapters/codeRunner");
   const { apiScriptResolver } = await import("./adapters/script");
   const { storageAdapter } = await import("./adapters/storage");
+  const { searchAdapter } = await import("./adapters/search");
 
   const registry = buildRegistry({
     ai: env.AI
@@ -33,10 +34,7 @@ export async function createLiveContext(env: Env, ownerId: string | undefined, s
       secretsResolver: apiSecretsResolver(env, env.DB, ownerId),
     }),
     memory: memoryStore(env, ownerId),
-    search:
-      env.SEARCH_API_KEY && env.SEARCH_CX
-        ? { managedGoogle: { key: env.SEARCH_API_KEY, cx: env.SEARCH_CX } }
-        : undefined,
+    search: searchAdapter(env),
     codeRunner: codeRunnerAdapter(env.CODE_RUNNER),
     resolveScript: apiScriptResolver(env, ownerId),
   } as never);

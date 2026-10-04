@@ -1,4 +1,4 @@
-import type { ChatAdapter } from "@flenq/engine";
+import type { ChatAdapter, ChatPoll, ChatContact, ChatLocation, ChatVenue } from "@flenq/engine";
 import type { Fetcher } from "@cloudflare/workers-types";
 import type { MediaAttachment } from "@flenq/shared";
 import type { ChatSessionBinding, ChatSessionStub } from "../env";
@@ -61,6 +61,15 @@ export function chatAdapter(env: {
     action?: { type: "typing" };
     edit?: { messageId: number | string; replaceMedia?: MediaAttachment };
     delete?: boolean;
+    /** Tier 2 passthrough — structured kinds + pin/forward/reply/album (§11.3). */
+    poll?: ChatPoll;
+    contact?: ChatContact;
+    location?: ChatLocation;
+    venue?: ChatVenue;
+    pin?: boolean;
+    forwardTo?: string;
+    replyTo?: number;
+    mediaGroup?: boolean;
   }): Promise<{ messageId: string; delivered: boolean; noop?: string }> => {
     const binding = env.TELEGRAM_CONNECTOR;
     if (!binding) {
@@ -97,6 +106,14 @@ export function chatAdapter(env: {
         ...(params.action ? { action: params.action } : {}),
         ...(edit ? { edit } : {}),
         ...(params.delete ? { delete: true } : {}),
+        ...(params.poll ? { poll: params.poll } : {}),
+        ...(params.contact ? { contact: params.contact } : {}),
+        ...(params.location ? { location: params.location } : {}),
+        ...(params.venue ? { venue: params.venue } : {}),
+        ...(params.pin ? { pin: true } : {}),
+        ...(params.forwardTo ? { forwardTo: params.forwardTo } : {}),
+        ...(typeof params.replyTo === "number" ? { replyTo: params.replyTo } : {}),
+        ...(params.mediaGroup ? { mediaGroup: true } : {}),
       },
     };
     const res = await binding.fetch("https://connector-telegram/send", {
@@ -114,7 +131,27 @@ export function chatAdapter(env: {
   };
 
   return {
-    async send({ channel, sessionId, text, media, messageId, connectionId, stoppedByUser, keyboard, action, edit, delete: shouldDelete }) {
+    async send({
+      channel,
+      sessionId,
+      text,
+      media,
+      messageId,
+      connectionId,
+      stoppedByUser,
+      keyboard,
+      action,
+      edit,
+      delete: shouldDelete,
+      poll,
+      contact,
+      location,
+      venue,
+      pin,
+      forwardTo,
+      replyTo,
+      mediaGroup,
+    }) {
       const id = messageId ?? crypto.randomUUID();
 
       if (channel === "telegram") {
@@ -136,6 +173,14 @@ export function chatAdapter(env: {
           ...(action ? { action } : {}),
           ...(edit ? { edit } : {}),
           ...(shouldDelete ? { delete: true } : {}),
+          ...(poll ? { poll } : {}),
+          ...(contact ? { contact } : {}),
+          ...(location ? { location } : {}),
+          ...(venue ? { venue } : {}),
+          ...(pin ? { pin: true } : {}),
+          ...(forwardTo ? { forwardTo } : {}),
+          ...(typeof replyTo === "number" ? { replyTo } : {}),
+          ...(mediaGroup ? { mediaGroup: true } : {}),
         });
       }
 

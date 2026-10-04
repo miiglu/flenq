@@ -13,13 +13,20 @@ import { TelegramSendRequest, TelegramUpdate } from "@flenq/connectors";
  * the consumer does all I/O (connection resolve, media download, publish).
  * The secret echo is re-verified after the initial header check when resolved
  * secrets arrive (belt-and-braces at the consumer).
+ *
+ * Explicit interface + `as` annotation: Tier 2 widened `TelegramUpdate` past
+ * the declaration serializer's size limit (TS7056), so the shape is stated.
  */
+export interface WebhookEnqueue {
+  connectionId: string;
+  update: TelegramUpdate;
+  receivedAt: string;
+}
 export const WebhookEnqueue = z.object({
   connectionId: z.string(),
   update: TelegramUpdate,
   receivedAt: z.string(),
-});
-export type WebhookEnqueue = z.infer<typeof WebhookEnqueue>;
+}) as z.ZodType<WebhookEnqueue>;
 
 /** `/test` helper body — sends a probe message through the normal egress path. */
 export const TestRequest = z.object({

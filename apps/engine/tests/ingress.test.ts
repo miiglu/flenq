@@ -72,6 +72,14 @@ describe("routeInboundEvent (queue class fan-out)", () => {
     expect(env.WEBHOOK_QUEUE.send).not.toHaveBeenCalled();
   });
 
+  it("routes poll_answer votes onto CHAT_QUEUE (interactive, Tier 2)", () => {
+    const { env } = makeEnv();
+    routeInboundEvent(env, eventOf("poll_answer"));
+    expect(env.CHAT_QUEUE.send).toHaveBeenCalledOnce();
+    expect(env.TRIGGER_QUEUE.send).not.toHaveBeenCalled();
+    expect(env.WEBHOOK_QUEUE.send).not.toHaveBeenCalled();
+  });
+
   it("keeps message / webhook / trigger classes on their own queues", () => {
     const { env } = makeEnv();
     routeInboundEvent(env, eventOf("message"));

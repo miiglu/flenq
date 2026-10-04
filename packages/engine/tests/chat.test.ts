@@ -207,4 +207,55 @@ describe("chatOutputExecutor", () => {
     }));
     expect(sent.mock.calls[2]![0]).toMatchObject({ delete: true, edit: { messageId: "uuid-of-first-send" } });
   });
+
+  it("telegram_output Tier 2: kind selects the structured config passed to the adapter", async () => {
+    const sent = vi.fn<ChatAdapter["send"]>().mockResolvedValue({ messageId: "m1", delivered: true });
+    const adapter: ChatAdapter = { send: sent };
+
+    await chatOutputExecutor(adapter, { channel: "telegram" })(input({
+      nodeType: "telegram_output",
+      config: {
+        text: "",
+        kind: "poll",
+        pollConfig: { question: "Lunch?", options: ["Pizza", "Sushi"], isAnonymous: false },
+        // Wrong-kind config present on the node must NOT leak into the send.
+        contactConfig: { phoneNumber: "+1555", firstName: "Ada" },
+        connectionId: "conn_01",
+      },
+    }));
+    expect(sent.mock.calls[0]![0]).toMatchObject({
+      poll: { question: "Lunch?", options: ["Pizza", "Sushi"], isAnonymous: false },
+    });
+    expect(sent.mock.calls[0]![0].contact).toBeUndefined();
+
+    await chatOutputExecutor(adapter, { channel: "telegram" })(input({
+      nodeType: "telegram_output",
+      config: {
+        text: "",
+        kind: "venue",
+        venueConfig: { latitude: 51.5, longitude: -0.12, title: "Palace", address: "Westminster" },
+      },
+    }));
+    expect(sent.mock.calls[1]![0].venue).toMatchObject({ title: "Palace", address: "Westminster" });
+
+    // Message-level ops ride the send regardless of kind; replyTo coerces.
+    await chatOutputExecutor(adapter, { channel: "telegram" })(input({
+      nodeType: "telegram_output",
+      config: {
+        text: "hi",
+        pinMessage: true,
+        forwardTo: "@archive",
+        replyToMessageId: "55",
+        mediaGroup: true,
+      },
+    }));
+    expect(sent.mock.calls[2]![0]).toMatchObject({
+      pin: true,
+      forwardTo: "@archive",
+      replyTo: 55,
+      mediaGroup: true,
+    });
+    // No kind → plain text path: no structured payload at all.
+    expect(sent.mock.calls[2]![0].poll).toBeUndefined();
+  });
 });
