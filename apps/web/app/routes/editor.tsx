@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderGlobalBar, HeaderGlobalAction, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet, Tag } from "@carbon/react";
-import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, DocumentAdd, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close, Rocket, StopOutline, History, Pin, Reset } from "@carbon/icons-react";
+import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close, Rocket, StopOutline, History, Pin, Reset } from "@carbon/icons-react";
 import { InspectorShell } from "~/components/editor/InspectorShell";
 import { FlowTemplates } from "~/components/editor/FlowTemplates";
-import type { Template } from "~/components/editor/templates";
+import { TEMPLATES, type Template } from "~/components/editor/templates";
 import { ThemeToggle, ProfileMenu } from "~/components/AppHeader";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
@@ -890,9 +890,28 @@ export default function Editor() {
   // Resolve which agent to load from the URL (?agent=) or the last-saved id.
   // Done in an effect (client-only) — `window` is unavailable during SSR.
   useEffect(() => {
-    const fromUrl = new URLSearchParams(window.location.search).get("agent");
-    const id = fromUrl ?? localStorage.getItem("flenq-agent-id");
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get("agent") ?? localStorage.getItem("flenq-agent-id");
     if (id) setAgentId(id);
+  }, []);
+
+  // Deep link from the marketplace: /editor?template=<id> drops that starter
+  // straight onto the canvas. Strip the param so a refresh doesn't re-apply it
+  // on top of whatever the user has since edited.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const templateId = params.get("template");
+    if (!templateId) return;
+    params.delete("template");
+    const clean = new URL(window.location.href);
+    clean.search = params.toString();
+    window.history.replaceState({}, "", clean.toString());
+    const template = TEMPLATES.find((t) => t.id === templateId);
+    if (!template) return;
+    pendingTemplateRef.current = template;
+    setPendingNavigation("template");
+    setEditingFunctionId(null);
+    setMainFlowSnapshot(null);
   }, []);
 
   // Load an existing flow when opened with ?agent=<id> (or the last saved id)
@@ -1546,7 +1565,7 @@ export default function Editor() {
           >
             {paletteCollapsed ? <Apps size={20} /> : <Close size={20} />}
           </HeaderGlobalAction>
-          <HeaderName href="/dashboard" prefix="">
+          <HeaderName href="/" prefix="">
             Flenq
           </HeaderName>
           <HeaderNavigation aria-label="Main">

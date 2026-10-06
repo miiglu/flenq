@@ -185,7 +185,7 @@ export function DataStoreRenderer({
             return <div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}><span>{it.text}</span>{it.ded && <Tag type="blue" size="sm">dedicated</Tag>}</div>;
           }}
           selectedItem={(() => {
-            const f = filteredConns.find((c) => c.id === cfg.connection) as never as { id: string; name: string; scope?: string } | undefined;
+            const f = filteredConns.find((c) => (c as { id?: string }).id === cfg.connection) as never as { id: string; name: string; scope?: string } | undefined;
             if (!f) return null;
             const sc = (f as { scope?: string }).scope ?? "generic";
             let ded = false; try { const a = JSON.parse(sc); ded = Array.isArray(a); } catch { ded = sc !== "generic"; }

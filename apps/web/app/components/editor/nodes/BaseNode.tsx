@@ -102,7 +102,7 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
 
   // Execution highlight (n8n-style): running = pulsing accent ring,
   // success = green glow, error = red glow.
-  const execStyle: React.CSSProperties =
+  const execStyle: React.CSSProperties | undefined =
     execState === "success"
       ? { boxShadow: "0 0 0 2px #24a148, 0 0 12px rgba(36,161,72,0.45)", borderColor: "#24a148" }
       : execState === "error"
@@ -117,7 +117,7 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
 
   // Voice-builder focus pulse: a brief ring when the agent just acted on this
   // block (data.agentFocus set by the editor on {type:"graph"} apply/test).
-  const agentFocusStyle: React.CSSProperties = data.agentFocus
+  const agentFocusStyle: React.CSSProperties | undefined = data.agentFocus
     ? {
         boxShadow: `0 0 0 3px ${accent}, 0 0 20px ${accent}`,
         borderColor: accent,

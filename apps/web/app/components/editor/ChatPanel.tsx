@@ -1198,7 +1198,7 @@ export function ChatPanel({ sessionId, hasWebChat, instanceId, runError, livePag
                   }
                 }}
               >
-                {cancelling ? <InlineLoading size={16} style={{ pointerEvents: "none" }} /> : <Stop size={16} style={{ pointerEvents: "none" }} />}
+                {cancelling ? <InlineLoading style={{ pointerEvents: "none" }} /> : <Stop size={16} style={{ pointerEvents: "none" }} />}
               </span>
             ) : (
               <span

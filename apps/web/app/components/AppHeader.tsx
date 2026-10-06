@@ -104,7 +104,7 @@ export function AppHeader({
 }) {
   return (
     <Header aria-label="Flenq">
-      <HeaderName href="/dashboard" prefix="">
+      <HeaderName href="/" prefix="">
         Flenq
       </HeaderName>
       <HeaderNavigation aria-label="Main">

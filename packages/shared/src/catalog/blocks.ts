@@ -516,6 +516,14 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
     inputs: ["main"],
     outputs: [],
     properties: [
+      {
+        type: "string",
+        name: "text",
+        displayName: "Message text",
+        bindable: true,
+        placeholder: "Type the reply, or bind {{ step... }} with the link picker",
+        description: "The message this node sends. Type a literal, or bind an earlier block's output (e.g. an agent's reply).",
+      },
       { type: "options", name: "channel", displayName: "Channel", loadOptionsMethod: "channels", description: "Which channel the reply leaves through." },
       { type: "boolean", name: "stream", displayName: "Stream response", defaultValue: true },
     ],
@@ -604,6 +612,14 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
         ],
         defaultValue: "text",
         description: "What this node delivers. Pick a type, then fill its config below — the matching config is sent instead of plain text (Telegram polls, contact cards, geo points, venues).",
+      },
+      {
+        type: "string",
+        name: "text",
+        displayName: "Message text",
+        bindable: true,
+        placeholder: "Type the reply, or bind {{ step... }} with the link picker",
+        description: "The message this node sends. Type a literal, or bind an earlier block's output (e.g. an agent's reply). Shown for Reply type \"text\" only.",
       },
       {
         type: "code",

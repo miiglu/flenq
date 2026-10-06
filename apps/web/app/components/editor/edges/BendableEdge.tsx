@@ -47,7 +47,7 @@ function mid(a: XYPosition, b: XYPosition): XYPosition {
  *  edge.data.bend and is saved with the flow. Reconnection (dragging an
  *  endpoint to another handle) is handled natively by React Flow. */
 export function BendableEdge(props: BendableEdgeProps) {
-  const { id, style, selected, sourceX, sourceY, sourceZ, targetX, targetY, targetZ, markerStart, markerEnd, data, onBendCommit } = props;
+  const { id, style, selected, sourceX, sourceY, targetX, targetY, markerStart, markerEnd, data, onBendCommit } = props;
   const { screenToFlowPosition } = useReactFlow();
 
   // Normalize legacy single-object bend to an array.
@@ -65,11 +65,9 @@ export function BendableEdge(props: BendableEdgeProps) {
     sourceX,
     sourceY,
     sourcePosition: Position.Right,
-    sourceZ: sourceZ ?? 0,
     targetX,
     targetY,
     targetPosition: Position.Left,
-    targetZ: targetZ ?? 0,
   });
   const path = bends.length > 0 ? roundedPolyline([source, ...bends, target]) : bezierPath;
 

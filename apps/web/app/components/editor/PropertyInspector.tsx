@@ -101,6 +101,7 @@ function isPropertyVisible(node: FlowNode, propName: string): boolean {
     // Only the config matching the chosen Reply type shows, so no unused
     // (or internal-looking) config sits on the panel.
     const kind = (cfg.kind as string) ?? "text";
+    if (kind !== "text" && propName === "text") return false;
     if (kind !== "poll" && propName === "pollConfig") return false;
     if (kind !== "contact" && propName === "contactConfig") return false;
     if (kind !== "location" && propName === "locationConfig") return false;

@@ -497,3 +497,165 @@ body {
 .flenq-nav-panel a:focus {
   background: var(--cds-layer-02);
 }
+
+/* Marketplace blueprint grid. Stays inside the same content box as every other
+   section (Carbon caps its grid at 99rem with a 1rem gutter), but pins the
+   column count so cards never crammed into 6-up rows on wide screens. */
+.flenq-blueprint-grid {
+  display: grid;
+  gap: 1rem;
+  grid-auto-rows: 1fr;
+  grid-template-columns: 1fr;
+  max-inline-size: 99rem;
+  margin-inline: auto;
+  padding-inline: var(--flenq-gutter);
+}
+
+@media (min-width: 36rem) {
+  .flenq-blueprint-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 48rem) {
+  .flenq-blueprint-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 66rem) {
+  .flenq-blueprint-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Carbon pins --cds-grid-margin to 0 below 42rem, so every fallback of the
+   form `var(--cds-grid-margin, 1rem)` collapsed to 0 and content ran into the
+   screen edge on phones. Our own gutter token keeps a real floor. */
+:root {
+  --flenq-gutter: 1rem;
+}
+
+@media (min-width: 99rem) {
+  :root {
+    --flenq-gutter: 1.5rem;
+  }
+}
+
+/* ── Header theme switch ──────────────────────────────────────────────────
+   A real toggle: sliding knob, sun on the left, moon on the right. */
+.flenq-header-actions {
+  display: flex;
+  align-items: center;
+  block-size: 100%;
+  gap: 0.75rem;
+  padding-inline-end: 0.75rem;
+}
+
+.flenq-theme-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 3.4rem;
+  height: 1.85rem;
+  padding: 0.18rem;
+  flex-shrink: 0;
+  border: 1px solid var(--cds-border-subtle-01);
+  border-radius: 999px;
+  background: var(--cds-layer-01);
+  color: var(--cds-text-secondary);
+  cursor: pointer;
+}
+
+.flenq-theme-switch:hover {
+  border-color: var(--cds-border-strong-01);
+}
+
+.flenq-theme-switch:focus-visible {
+  outline: 2px solid var(--cds-focus, #0f62fe);
+  outline-offset: 2px;
+}
+
+.flenq-theme-switch__knob {
+  position: absolute;
+  top: 0.18rem;
+  left: 0.18rem;
+  width: calc(50% - 0.18rem);
+  height: calc(100% - 0.36rem);
+  border-radius: 999px;
+  background: var(--cds-layer-03);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 150ms cubic-bezier(0.2, 0, 0.38, 0.9);
+}
+
+.flenq-theme-switch.is-dark .flenq-theme-switch__knob {
+  transform: translateX(100%);
+}
+
+.flenq-theme-switch__icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  width: 50%;
+  align-items: center;
+  justify-content: center;
+}
+
+.flenq-theme-switch__icon.is-active {
+  color: var(--cds-text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flenq-theme-switch__knob {
+    transition: none;
+  }
+}
+
+/* ── Theme-switch flash fix (no theme internals touched) ──────────────────
+   The Carbon <Theme> wrapper paints background-color + color from its OWN
+   theme class, so for one frame after the html[data-carbon-theme] attribute
+   flips it still shows the previous theme (a white flash on dark toggle, and
+   on first load before hydration). html/body already paint from the live
+   attribute, so let the wrapper inherit instead of re-painting. */
+html[data-carbon-theme] {
+  color: var(--cds-text-primary);
+}
+
+.cds--white,
+.cds--g100,
+.cds--g90,
+.cds--gray10 {
+  background-color: transparent;
+  color: inherit;
+}
+
+/* ── Marketplace blueprint modal (mobile) ─────────────────────────────────
+   Carbon's base width is 84%, which on a phone left the content column too
+   narrow to read; give it a real full-bleed layout and tighter rhythm. */
+@media (max-width: 40rem) {
+  .cds--modal .cds--modal-container {
+    inline-size: calc(100vw - 1rem);
+    max-block-size: calc(100vh - 1rem);
+  }
+
+  .flenq-modal-body {
+    gap: 1rem;
+  }
+}
+
+/* ── Feature rows on phones ───────────────────────────────────────────────
+   The desktop layout alternates text/screenshot (rows 2 and 4 lead with the
+   image), so on a narrow screen a screenshot stacked above an unrelated block
+   made it impossible to tell which shot belonged to which writeup. Phones get
+   a fixed writeup-then-its-screenshot order. */
+@media (max-width: 41.99rem) {
+  .flenq-feature-col--text {
+    order: 1;
+  }
+
+  .flenq-feature-col--shot {
+    order: 2;
+    padding-block-start: 0.75rem;
+  }
+}
