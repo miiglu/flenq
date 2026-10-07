@@ -9,6 +9,8 @@ export interface ChatPoll {
   question: string;
   options: string[];
   isQuiz?: boolean;
+  /** 0-based id of the right answer option. Required by Telegram when isQuiz is true. */
+  correct_option_id?: number;
   allowsMultipleAnswers?: boolean;
   openPeriod?: number;
   isAnonymous?: boolean;

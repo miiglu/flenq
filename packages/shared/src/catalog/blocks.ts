@@ -626,7 +626,7 @@ export const BLOCK_TYPES: Record<string, BlockType> = {
         name: "pollConfig",
         displayName: "Poll",
         language: "json",
-        description: 'The poll this node sends: question, options (2 to 10), plus optional quiz, anonymous, multiple-answers and an open window in seconds. Votes arrive as poll_answer events.',
+        description: 'The poll this node sends: question, options (2 to 10), plus optional quiz (with its 0-based correct_option_id), anonymous, multiple-answers and an open window in seconds. Votes arrive as poll_answer events.',
       },
       {
         type: "code",

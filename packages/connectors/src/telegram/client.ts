@@ -367,6 +367,7 @@ export class TelegramClient {
     options: string[],
     opts: {
       isQuiz?: boolean;
+      correctOptionId?: number;
       allowsMultipleAnswers?: boolean;
       openPeriod?: number;
       isAnonymous?: boolean;
@@ -377,7 +378,8 @@ export class TelegramClient {
     } = {},
   ): Promise<TelegramMessage> {
     const params: Record<string, unknown> = { chat_id: chatId, question, options };
-    if (opts.isQuiz) params.is_quiz = true;
+    if (opts.isQuiz) params.type = "quiz";
+    if (opts.correctOptionId !== undefined) params.correct_option_ids = [opts.correctOptionId];
     if (opts.allowsMultipleAnswers) params.allows_multiple_answers = true;
     if (opts.openPeriod !== undefined) params.open_period = opts.openPeriod;
     if (opts.isAnonymous !== undefined) params.is_anonymous = opts.isAnonymous;

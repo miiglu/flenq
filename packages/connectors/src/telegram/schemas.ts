@@ -451,6 +451,8 @@ export const TelegramSendRequest = z.object({
         /** 2–10 options, each 1–100 chars after trimming (provider limits). */
         options: z.array(z.string().min(1)).min(2).max(10),
         isQuiz: z.boolean().optional(),
+        /** 0-based id of the right answer option. Required by Telegram when isQuiz is true. */
+        correct_option_id: z.number().int().min(0).optional(),
         allowsMultipleAnswers: z.boolean().optional(),
         /** Auto-close after N seconds (provider: 5–86400). */
         openPeriod: z.number().int().min(5).max(86400).optional(),

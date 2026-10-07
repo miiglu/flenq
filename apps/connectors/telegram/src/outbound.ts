@@ -25,6 +25,7 @@ import {
   type TelegramUpload,
 } from "@flenq/connectors";
 import type { Env } from "./env";
+import { fireAlert } from "@flenq/observability";
 import { SendEnvelope } from "./schemas";
 import { apiConnectionResolver, type ConnectionResolver } from "./connection";
 import { clearSendReceipt, storeSendReceipt } from "./receipts";
@@ -247,6 +248,7 @@ async function executeSend(
   if (message.poll) {
     sent = await client.sendPoll(chatId, message.poll.question, message.poll.options, {
       ...(message.poll.isQuiz !== undefined ? { isQuiz: message.poll.isQuiz } : {}),
+      ...(message.poll.correct_option_id !== undefined ? { correctOptionId: message.poll.correct_option_id } : {}),
       ...(message.poll.allowsMultipleAnswers !== undefined ? { allowsMultipleAnswers: message.poll.allowsMultipleAnswers } : {}),
       ...(message.poll.openPeriod !== undefined ? { openPeriod: message.poll.openPeriod } : {}),
       ...(message.poll.isAnonymous !== undefined ? { isAnonymous: message.poll.isAnonymous } : {}),
@@ -423,6 +425,14 @@ export async function handleTelegramOut(batch: MessageBatch<unknown>, env: Env, 
           sessionId: request.chat.sessionId,
           connectionId: request.chat.connectionId,
           error: err instanceof Error ? err.message : String(err),
+        });
+        // Platform alert (throttled, fire-and-forget): repeat send failures on
+        // this connection are what a drop looks like from here. docs/observability-v1.md.
+        fireAlert(env, {
+          kind: "queue",
+          error: `telegram send failed (attempt ${attempt}): ${err instanceof Error ? err.message : String(err)}`,
+          instanceId: request.chat.sessionId,
+          extra: { connectionId: request.chat.connectionId, attempt },
         });
       }
       msg.retry();

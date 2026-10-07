@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { createLogger, errorFields } from "@flenq/shared";
+import { fireAlert } from "@flenq/observability";
 import type { Env } from "../env";
+import { engineJournalDb, journalFailure } from "../alerts";
 import { instanceIsTerminal } from "../instance-status";
 import { apiSecretsResolver, dataAdapter, ResolverError } from "../adapters/data";
 import {
@@ -152,5 +154,20 @@ export class PollTrigger extends DurableObject<Env> {
     if (level === "error") this.log.error("poll.dormant", msg, { trace: cfg?.id, ...fields });
     else this.log.warn("poll.dormant", msg, { trace: cfg?.id, ...fields });
     await this.ctx.storage.deleteAlarm();
+    // Platform alert + journal: this path used to be log-only, and level
+    // "error" silently stops the poll forever (alarm deleted). docs/observability-v1.md.
+    const kind = level === "error" ? ("dormant" as const) : ("trigger" as const);
+    const nodeId = level === "error" ? "trigger.dormant" : "trigger.failed";
+    const extra = { ...fields, connection: cfg?.connection, table: cfg?.table };
+    if (cfg?.instanceId) {
+      await journalFailure(engineJournalDb(this.env), { instanceId: cfg.instanceId, nodeId, error: msg, extra });
+    }
+    fireAlert(this.env, {
+      kind,
+      error: msg,
+      instanceId: cfg?.instanceId,
+      ownerId: cfg?.ownerId,
+      extra,
+    });
   }
 }

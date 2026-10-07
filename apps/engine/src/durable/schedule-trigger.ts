@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { createLogger, errorFields } from "@flenq/shared";
+import { fireAlert } from "@flenq/observability";
 import type { Env } from "../env";
+import { engineJournalDb, journalFailure } from "../alerts";
 import { instanceIsTerminal } from "../instance-status";
 import { nextScheduleFire, type SchedulerTriggerConfig } from "../schedule/schedule-core";
 
@@ -124,6 +126,9 @@ export class SchedulerTrigger extends DurableObject<Env> {
     // still advance to the next fire rather than losing the alarm chain.
     const eventId = crypto.randomUUID();
     try {
+      if (this.env.SIMULATE_CRON_FAILURE === "1") {
+        throw new Error("simulated queue failure (fault-injection demo SIMULATE_CRON_FAILURE=1)");
+      }
       await this.env.TRIGGER_QUEUE.send({
         event_id: eventId,
         instance_id: cfg.instanceId,
@@ -139,7 +144,23 @@ export class SchedulerTrigger extends DurableObject<Env> {
       });
       this.log.info("schedule.fired", undefined, { eventId, fireAt: new Date(fireAt).toISOString() });
     } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
       this.log.warn("schedule.queue.failed", "queue write failed, advancing anyway", { eventId, ...errorFields(err) });
+      // Platform alert + journal (was log-only): a cron that cannot enqueue is
+      // a missed schedule the owner should see. docs/observability-v1.md.
+      await journalFailure(engineJournalDb(this.env), {
+        instanceId: cfg.instanceId,
+        nodeId: "cron.queue.failed",
+        error,
+        extra: { eventId, fireAt: new Date(fireAt).toISOString(), cron: cfg.cron ?? null, mode: cfg.mode },
+      });
+      fireAlert(this.env, {
+        kind: "cron",
+        error: `schedule queue write failed: ${error}`,
+        instanceId: cfg.instanceId,
+        agentId: cfg.agentId,
+        ownerId: cfg.ownerId,
+      });
     }
 
     if (cfg.mode === "fireAt") {

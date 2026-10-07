@@ -163,6 +163,17 @@ export interface Env {
    *  provider falls back to a keyless DuckDuckGo scrape. */
   SEARCH_API_KEY?: string;
   SEARCH_CX?: string;
+  /** Platform failure alerting (operator-owned: `wrangler secret put`, no UI).
+   *  ALERT_WEBHOOK_URL = generic JSON POST target (Slack/Discord/any endpoint);
+   *  ALERT_TELEGRAM_BOT_TOKEN + ALERT_TELEGRAM_CHAT_ID = telegram sendMessage mode.
+   *  Absent = alerting silently disabled. See docs/observability-v1.md. */
+  ALERT_WEBHOOK_URL?: string;
+  ALERT_TELEGRAM_BOT_TOKEN?: string;
+  ALERT_TELEGRAM_CHAT_ID?: string;
+  /** Fault-injection demo flag: set to "1" (wrangler secret) to make the
+   *  scheduler's queue write throw once per fire, exercising the
+   *  cron alert path (schedule.queue.failed). Absent/other = normal. */
+  SIMULATE_CRON_FAILURE?: string;
   /** Cloudflare Agent Memory binding (optional — private beta). Durable semantic memory. */
   MEMORY?: AgentMemoryBinding;
   /** Per-installed-agent durable memory Durable Object (SQLite source of truth). */

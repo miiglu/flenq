@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@flenq/connectors": "workspace:*",
+    "@flenq/observability": "workspace:*",
     "@flenq/shared": "workspace:*",
     "zod": "3.25.60"
   },

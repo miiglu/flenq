@@ -46,6 +46,11 @@ export interface Env {
   ROOT_STORAGE: R2Bucket;
   /** API connection/secret resolver bridge. */
   API: Fetcher;
+  /** Platform failure alerting (operator-owned: `wrangler secret put`, no UI).
+   *  Same contract as the engine — see docs/observability-v1.md. */
+  ALERT_WEBHOOK_URL?: string;
+  ALERT_TELEGRAM_BOT_TOKEN?: string;
+  ALERT_TELEGRAM_CHAT_ID?: string;
 }
 
 /** Per-env suffix for account-level queue names (dev has none). */

@@ -1425,7 +1425,7 @@ export const TEMPLATES: Template[] = [
     name: "AI Poll Host",
     business: "Telegram",
     description:
-      "AI poll bot. The model only ever drafts polls: a text message reaches one agent that replies in prose and ends with a machine POLL line, a script parses and validates it (missing question, too few or duplicate options, length caps, plus a salvage pass for sloppy model JSON), and a good draft goes out as a real Telegram poll with no buttons attached (Telegram poll messages cannot be text-edited). A vote is answered with a literal thank-you that carries the Another poll / All done buttons, and tapping either edits that message in place and strips its buttons. Buttons and votes never touch the model: a tap switches on payload.data and replies with literal text, and the empty deploy run falls through a silent default before any model call. Memory is wired only into the message path so taps and votes cannot trigger the agent. Honest limits: in groups a vote is acknowledged in the voter's own private chat, and no vote counts or percentages are invented (that upgrade needs a database).",
+      "AI quiz bot with one agent doing both jobs. A text message (or a vote, turned into a 'VOTE: picked index' line by a small script) reaches the host agent: when drafting, it replies in prose and ends with a machine POLL line carrying the question, three options and a 1-based correct answer, a script parses and validates it (missing question, too few or duplicate options, length caps, no or out-of-range correct answer, plus a salvage pass for sloppy model JSON), and a good draft goes out as a real Telegram quiz card with no buttons attached (Telegram poll messages cannot be text-edited). When grading, the agent finds its own last POLL line in session memory, compares the picked index against the correct one, and replies Correct! or Not quite with the right answer; either way the text reply carries the Another quiz / All done buttons, and a tap switches on payload.data to edit that message in place with its buttons stripped. The empty deploy run falls through a silent default before any model call. Honest limits: in groups a vote is acknowledged in the voter's own private chat, grading uses the most recent quiz in the session, and no running score tally is invented (that upgrade needs a database).",
     nodes: [
       { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 300 }, data: { label: "Telegram On", config: {} } },
       { id: "n_wait1", type: "wait_for_inbound", position: { x: 240, y: 300 }, data: { label: "Current turn", config: { listen: "any" } } },
@@ -1449,17 +1449,30 @@ export const TEMPLATES: Template[] = [
       },
       { id: "n_mem1", type: "memory", position: { x: 720, y: 40 }, data: { label: "Chat memory", config: { sessionKey: "session", maxTurns: 20, query: "", remember: "" } } },
       {
+        id: "n_in",
+        type: "run_code",
+        position: { x: 720, y: 300 },
+        data: {
+          label: "Draft or grade?",
+          config: {
+            code: "const ev = {{ step.n_wait1 }};\nconst kind = String(ev.type ?? '');\nif (kind === 'poll_answer') {\n  const ids = ev.payload && Array.isArray(ev.payload.optionIds) ? ev.payload.optionIds : [];\n  return { prompt: 'VOTE: the member picked option index(es) ' + JSON.stringify(ids) + '. Grade this vote now.' };\n}\nreturn { prompt: ev.message && ev.message.text ? String(ev.message.text) : '' };",
+            timeoutMs: 5000,
+            retryCount: 1,
+          },
+        },
+      },
+      {
         id: "n_host",
         type: "agent",
         position: { x: 960, y: 140 },
         data: {
-          label: "Poll host",
+          label: "Quiz host",
           config: {
             provider: "workers-ai",
             model: "@cf/meta/llama-3.2-3b-instruct",
             systemPrompt:
-              "You are the host of a Telegram poll bot. Members tell you a topic and you draft a poll for them.\n\nReply in plain Telegram text: no markdown, no bullet lists, no headings, and never mention that you are an AI or a template.\n\nWhen the message is a poll request or a topic you can turn into one: write ONE short intro line (under 120 characters), then as the VERY LAST LINE of your reply add exactly one machine line in this format:\nPOLL:{\"question\":\"<max 200 characters>\",\"options\":[\"<max 60 characters>\",\"<max 60 characters>\",\"<max 60 characters>\"]}\nRules for that line: exactly 3 options, and the options value MUST be a JSON array in square brackets exactly like the example above (never a comma-separated string, never without the brackets), plain text, no numbering, no markdown fences, no other keys. Make the question fit the topic and never repeat a question you already asked in this conversation.\n\nIf the message is small talk or not a poll request, reply naturally with no POLL line: a short friendly answer, and you may ask what topic they would like polled.",
-            prompt: "{{ step.n_wait1.message.text }}",
+              "You are the host of a Telegram quiz chat. People message you however they like (greet you, chat, name a topic, ask you anything) and you respond naturally and warmly, short and in plain Telegram text (no markdown, no bullet lists, no headings, never mention being an AI or a template).\n\nDRAFTING: you have one special ability, to send a quiz card into the chat by ending your message with EXACTLY one machine line in this format:\nPOLL:{\"question\":\"<max 200 characters>\",\"options\":[\"<max 60 characters>\",\"<max 60 characters>\",\"<max 60 characters>\"],\"correct\":2}\nUse your judgment from the conversation: if they gave you a topic or asked for a quiz, send it without asking permission or narrowing them down first. If they're just greeting or chatting, chat with them; offer a quiz topic when it flows naturally.\nCard rules: exactly 3 options with exactly ONE factually correct answer among them; correct is the 1-based position of that answer (1, 2 or 3); pick a factual angle so one option is truly right, never an opinion; the options value MUST be a JSON array in square brackets exactly like the example (never a comma-separated string, never without the brackets), plain text, no numbering, no markdown fences, no other keys. The intro line before it (under 120 characters) is yours to write freely. Never repeat a question from this conversation.\n\nGRADING: when the input starts with 'VOTE:', the member voted on your quiz. Their picked index(es) [P] are 0-based; find your most recent quiz in the conversation history (your own POLL line), where correct is N (1-based), so they are right iff P+1 equals N. Reply in plain Telegram text with NO POLL line: start with 'Correct!' when right, or 'Not quite, the answer was <the option text at position N>.' when wrong, then one short warm sentence. If you cannot find your quiz in history, just say thanks for voting and invite another quiz.",
+            prompt: "{{ step.n_in.prompt }}",
             tools: [],
             maxSteps: 3,
             memoryKey: "session",
@@ -1483,7 +1496,7 @@ export const TEMPLATES: Template[] = [
           },
         },
       },
-      { id: "n_reply", type: "telegram_output", position: { x: 1500, y: 40 }, data: { label: "Chat reply", config: { text: "{{ step.n_host.text }}", action: "typing", keyboard: { inline: true, rows: [] } } } },
+      { id: "n_reply", type: "telegram_output", position: { x: 1500, y: 40 }, data: { label: "Chat reply", config: { text: "{{ step.n_host.text }}", action: "typing", keyboard: { inline: true, rows: [[{ text: "🔁 Another quiz", callback_data: "again" }], [{ text: "✅ All done", callback_data: "done" }]] } } } },
       {
         id: "n_parse",
         type: "run_code",
@@ -1491,7 +1504,7 @@ export const TEMPLATES: Template[] = [
         data: {
           label: "Parse POLL line",
           config: {
-            code: "const lines = String({{ step.n_host.text }} ?? '').split('\\n');\nconst idx = lines.findIndex((l) => l.trim().startsWith('POLL:'));\nconst raw = idx >= 0 ? lines[idx].trim().replace(/^POLL:/, '').replace(/^```(?:json)?/i, '').replace(/```$/, '').trim() : '';\nlet poll = {};\ntry { poll = JSON.parse(raw) || {}; } catch { poll = {}; }\nif (!poll || typeof poll !== 'object' || Array.isArray(poll) || !poll.question || !Array.isArray(poll.options)) {\n  const qm = raw.match(/\"question\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"/);\n  const om = raw.match(/\"options\"\\s*:\\s*(\\[[^\\]]{0,600}?\\]|(?:\"(?:[^\"\\\\]|\\\\.)*\"\\s*,?\\s*)+)/);\n  poll = {\n    question: qm ? qm[1] : '',\n    options: om ? (om[1].match(/\"(?:[^\"\\\\]|\\\\.)*\"/g) || []).map((s) => s.slice(1, -1)) : [],\n  };\n}\nconst intro = lines.filter((_, i) => i !== idx).map((s) => s.trim()).filter(Boolean).join('\\n');\nconst clean = (s, max) => String(s ?? '').replace(/\\\\\"/g, '\"').replace(/\\s+/g, ' ').trim().slice(0, max);\nconst question = clean(poll.question, 200);\nlet opts = Array.isArray(poll.options) ? poll.options.map(String) : [];\nif (opts.length === 1 && opts[0].includes(',')) opts = opts[0].split(',');\nconst seen = new Set();\nconst options = opts\n  .map((o) => clean(o, 60))\n  .filter((o) => {\n    const k = o.toLowerCase();\n    if (!o || seen.has(k)) return false;\n    seen.add(k);\n    return true;\n  });\nconst hasOffer = !!(question && options.length >= 2);\nreturn {\n  hasOffer,\n  question,\n  options: options.slice(0, 10),\n  intro,\n  reason: !question ? 'the draft had no question' : options.length < 2 ? 'the draft had fewer than two distinct options' : '',\n};",
+            code: "const lines = String({{ step.n_host.text }} ?? '').split('\\n');\nconst idx = lines.findIndex((l) => l.trim().startsWith('POLL:'));\nconst raw = idx >= 0 ? lines[idx].trim().replace(/^POLL:/, '').replace(/^```(?:json)?/i, '').replace(/```$/, '').trim() : '';\nlet poll = {};\ntry { poll = JSON.parse(raw) || {}; } catch { poll = {}; }\nif (!poll || typeof poll !== 'object' || Array.isArray(poll) || !poll.question || !Array.isArray(poll.options)) {\n  const base = raw.replace(/,\\s*\"correct\"\\s*:\\s*-?\\d+/, '');\n  const qm = base.match(/\"question\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"/);\n  const om = base.match(/\"options\"\\s*:\\s*(\\[[^\\]]{0,600}?\\]|(?:\"(?:[^\"\\\\]|\\\\.)*\"\\s*,?\\s*)+)/);\n  const cm = raw.match(/\"correct\"\\s*:\\s*(-?\\d+)/);\n  poll = {\n    question: qm ? qm[1] : '',\n    options: om ? (om[1].match(/\"(?:[^\"\\\\]|\\\\.)*\"/g) || []).map((s) => s.slice(1, -1)) : [],\n    correct: cm ? cm[1] : null,\n  };\n}\nconst intro = lines.filter((_, i) => i !== idx).map((s) => s.trim()).filter(Boolean).join('\\n');\nconst clean = (s, max) => String(s ?? '').replace(/\\\\\"/g, '\"').replace(/\\s+/g, ' ').trim().slice(0, max);\nconst question = clean(poll.question, 200);\nlet opts = Array.isArray(poll.options) ? poll.options.map(String) : [];\nif (opts.length === 1 && opts[0].includes(',')) opts = opts[0].split(',');\nconst seen = new Set();\nconst options = opts\n  .map((o) => clean(o, 60))\n  .filter((o) => {\n    const k = o.toLowerCase();\n    if (!o || seen.has(k)) return false;\n    seen.add(k);\n    return true;\n  })\n  .slice(0, 10);\nconst correctRaw = Number(poll.correct);\nconst correctIdx = Number.isInteger(correctRaw) && correctRaw >= 1 && correctRaw <= options.length ? correctRaw - 1 : -1;\nconst hasOffer = !!(question && options.length >= 2 && correctIdx >= 0);\nreturn {\n  hasOffer,\n  question,\n  options,\n  correctIdx,\n  intro,\n  reason: !question ? 'the draft had no question' : options.length < 2 ? 'the draft had fewer than two distinct options' : correctIdx < 0 ? 'the draft had no valid \"correct\" answer between 1 and ' + options.length : '',\n};",
             timeoutMs: 5000,
             retryCount: 1,
           },
@@ -1518,7 +1531,7 @@ export const TEMPLATES: Template[] = [
         type: "telegram_output",
         position: { x: 2040, y: 140 },
         data: {
-          label: "Send poll",
+          label: "Send quiz",
           config: {
             kind: "poll",
             pollConfig: {
@@ -1526,7 +1539,8 @@ export const TEMPLATES: Template[] = [
               options: "{{ step.n_parse.options }}",
               isAnonymous: false,
               allowsMultipleAnswers: false,
-              isQuiz: false,
+              isQuiz: true,
+              correct_option_id: "{{ step.n_parse.correctIdx }}",
               openPeriod: 300,
             },
           },
@@ -1538,7 +1552,7 @@ export const TEMPLATES: Template[] = [
         position: { x: 2040, y: 340 },
         data: {
           label: "Retry hint",
-          config: { text: "Sorry, I couldn't turn that into a poll. Tell me the topic again and I'll try once more." },
+            config: { text: "Sorry, I couldn't turn that into a quiz. Tell me the topic again and I'll try once more." },
         },
       },
       {
@@ -1565,7 +1579,7 @@ export const TEMPLATES: Template[] = [
         data: {
           label: "Ask next topic",
           config: {
-            text: "Great! What should the next poll be about? Just tell me the topic.",
+            text: "Great! What should the next quiz be about? Just tell me the topic.",
             editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
             keyboard: { inline: true, rows: [] },
           },
@@ -1578,27 +1592,9 @@ export const TEMPLATES: Template[] = [
         data: {
           label: "Sign off",
           config: {
-            text: "All done, thanks for hanging out. Send a message anytime to start a new poll.",
+            text: "All done, thanks for hanging out. Send a message anytime to start a new quiz.",
             editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}",
             keyboard: { inline: true, rows: [] },
-          },
-        },
-      },
-      {
-        id: "n_vote",
-        type: "telegram_output",
-        position: { x: 720, y: 760 },
-        data: {
-          label: "Vote thanks",
-          config: {
-            text: "Thanks for voting!",
-            keyboard: {
-              inline: true,
-              rows: [
-                [{ text: "🔁 Another poll", callback_data: "again" }],
-                [{ text: "✅ All done", callback_data: "done" }],
-              ],
-            },
           },
         },
       },
@@ -1606,19 +1602,130 @@ export const TEMPLATES: Template[] = [
     edges: [
       { id: "p1", source: "n_tg1", target: "n_wait1" },
       { id: "p2", source: "n_wait1", target: "n_kind" },
-      { id: "p3", source: "n_kind", sourceHandle: "message", target: "n_host" },
-      { id: "p4", source: "n_kind", sourceHandle: "message", target: "n_mem1" },
-      { id: "p5", source: "n_mem1", target: "n_host", targetHandle: "memory" },
-      { id: "p6", source: "n_host", target: "n_offer" },
-      { id: "p7", source: "n_offer", sourceHandle: "default", target: "n_reply" },
-      { id: "p8", source: "n_offer", sourceHandle: "poll", target: "n_parse" },
-      { id: "p9", source: "n_parse", target: "n_ok" },
-      { id: "p10", source: "n_ok", sourceHandle: "poll", target: "n_prop" },
-      { id: "p11", source: "n_ok", sourceHandle: "default", target: "n_retry" },
-      { id: "p12", source: "n_kind", sourceHandle: "callback_query", target: "n_tap" },
-      { id: "p13", source: "n_tap", sourceHandle: "again", target: "n_again" },
-      { id: "p14", source: "n_tap", sourceHandle: "done", target: "n_done" },
-      { id: "p15", source: "n_kind", sourceHandle: "poll_answer", target: "n_vote" },
+      { id: "p3", source: "n_kind", sourceHandle: "message", target: "n_in" },
+      { id: "p4", source: "n_kind", sourceHandle: "poll_answer", target: "n_in" },
+      { id: "p5", source: "n_kind", sourceHandle: "message", target: "n_mem1" },
+      { id: "p6", source: "n_mem1", target: "n_host", targetHandle: "memory" },
+      { id: "p7", source: "n_in", target: "n_host" },
+      { id: "p8", source: "n_host", target: "n_offer" },
+      { id: "p9", source: "n_offer", sourceHandle: "default", target: "n_reply" },
+      { id: "p10", source: "n_offer", sourceHandle: "poll", target: "n_parse" },
+      { id: "p11", source: "n_parse", target: "n_ok" },
+      { id: "p12", source: "n_ok", sourceHandle: "poll", target: "n_prop" },
+      { id: "p13", source: "n_ok", sourceHandle: "default", target: "n_retry" },
+      { id: "p14", source: "n_kind", sourceHandle: "callback_query", target: "n_tap" },
+      { id: "p15", source: "n_tap", sourceHandle: "again", target: "n_again" },
+      { id: "p16", source: "n_tap", sourceHandle: "done", target: "n_done" },
+    ],
+  },
+  {
+    id: "telegram-field-kit",
+    name: "Telegram Field Agent Kit",
+    business: "Telegram",
+    description:
+      "Interactive test kit for the remaining Telegram output features, dressed as a spy field kit. Type brief / pin / fwd / boom / rep / contact / loc / safehouse: brief lists the kit, pin pins the notice, fwd forwards a briefing to your admin group (set the Forward node after applying), boom shows a self-destruct button that deletes its own message on tap, rep shows a call button that answers with a threaded reply, contact drops a handler contact card, loc pins the field position, safehouse drops a venue. Exercises pinMessage, forwardTo, deleteMessage, replyToMessageId, contactConfig, locationConfig and venueConfig, all with deterministic blocks, no agent.",
+    nodes: [
+      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 320 }, data: { label: "Telegram On", config: {} } },
+      { id: "n_wait1", type: "wait_for_inbound", position: { x: 240, y: 320 }, data: { label: "Current turn", config: { listen: "any" } } },
+      {
+        id: "n_kind",
+        type: "switch",
+        position: { x: 480, y: 320 },
+        data: {
+          label: "Message or tap?",
+          config: {
+            cases: {
+              default: "silent",
+              cases: [
+                { name: "message", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_kind_msg", leftValue: "{{ step.n_wait1.type }}", operator: { type: "string", operation: "equals" }, rightValue: "message" }] } },
+                { name: "callback_query", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_kind_cb", leftValue: "{{ step.n_wait1.type }}", operator: { type: "string", operation: "equals" }, rightValue: "callback_query" }] } },
+              ],
+            },
+          },
+        },
+      },
+      {
+        id: "n_cmds",
+        type: "switch",
+        position: { x: 720, y: 240 },
+        data: {
+          label: "Field command?",
+          config: {
+            cases: {
+              default: "default",
+              cases: [
+                { name: "brief", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_brief", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "brief" }] } },
+                { name: "pin", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_pin", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "pin" }] } },
+                { name: "fwd", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_fwd", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "fwd" }] } },
+                { name: "boom", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_boom", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "boom" }] } },
+                { name: "rep", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_rep", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "rep" }] } },
+                { name: "contact", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_contact", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "contact" }] } },
+                { name: "loc", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_loc", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "loc" }] } },
+                { name: "safehouse", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_safe", leftValue: "{{ step.n_wait1.message.text }}", operator: { type: "string", operation: "equals" }, rightValue: "safehouse" }] } },
+              ],
+            },
+          },
+        },
+      },
+      { id: "n_brief", type: "telegram_output", position: { x: 1040, y: 40 }, data: { label: "Pin notice", config: { text: "MISSION NOTICE: stay sharp. This memo is pinned to HQ from now on.", pinMessage: true } } },
+      { id: "n_fwd", type: "telegram_output", position: { x: 1040, y: 150 }, data: { label: "Forward to HQ", config: { text: "Briefing packed for HQ. If it landed in your admin group, forward is operational.", forwardTo: "@REPLACE_WITH_ADMIN_GROUP" } } },
+      { id: "n_boom", type: "telegram_output", position: { x: 1040, y: 260 }, data: { label: "Self-destruct memo", config: { text: "Warning: this memo carries classified cargo. Tap Detonate to self-destruct.", keyboard: { inline: true, rows: [[{ text: "💣 Detonate", callback_data: "boom" }]] } } } },
+      { id: "n_call", type: "telegram_output", position: { x: 1040, y: 380 }, data: { label: "Incoming call", config: { text: "Incoming call, agent. Tap Answer to respond on the secure line.", keyboard: { inline: true, rows: [[{ text: "📞 Answer", callback_data: "rep" }]] } } } },
+      { id: "n_contact", type: "telegram_output", position: { x: 1040, y: 500 }, data: { label: "Handler contact", config: { kind: "contact", contactConfig: { phoneNumber: "+15551234567", firstName: "Agent", lastName: "M" } } } },
+      { id: "n_loc", type: "telegram_output", position: { x: 1040, y: 600 }, data: { label: "Field position", config: { kind: "location", locationConfig: { latitude: 51.5007, longitude: -0.1246 } } } },
+      { id: "n_safe", type: "telegram_output", position: { x: 1040, y: 700 }, data: { label: "Safe house", config: { kind: "venue", venueConfig: { latitude: 51.5007, longitude: -0.1246, title: "Safe House: Westminster" } } } },
+      { id: "n_briefing", type: "telegram_output", position: { x: 1040, y: 800 }, data: { label: "Kit briefing", config: { text: "Field kit ready, agent. Commands: brief, pin, fwd, boom, rep, contact, loc, safehouse." } } },
+      {
+        id: "n_taps",
+        type: "switch",
+        position: { x: 720, y: 560 },
+        data: {
+          label: "Which button?",
+          config: {
+            cases: {
+              default: "silent",
+              cases: [
+                { name: "boom", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_boom", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "boom" }] } },
+                { name: "rep", condition: { combinator: "and", options: { caseSensitive: true, typeValidation: "strict", version: 1 }, conditions: [{ id: "c_tap_rep", leftValue: "{{ step.n_wait1.payload.data }}", operator: { type: "string", operation: "equals" }, rightValue: "rep" }] } },
+              ],
+            },
+          },
+        },
+      },
+      { id: "n_dust", type: "telegram_output", position: { x: 1040, y: 900 }, data: { label: "Self-destruct", config: { deleteMessage: true, editMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}" } } },
+      { id: "n_secure", type: "telegram_output", position: { x: 1040, y: 1000 }, data: { label: "Secure answer", config: { text: "Copy that. Threaded and secure.", replyToMessageId: "{{ step.n_wait1.payload.messageRef.messageId }}" } } },
+    ],
+    edges: [
+      { id: "e1", source: "n_tg1", target: "n_wait1" },
+      { id: "e2", source: "n_wait1", target: "n_kind" },
+      { id: "e3", source: "n_kind", sourceHandle: "message", target: "n_cmds" },
+      { id: "e4", source: "n_kind", sourceHandle: "callback_query", target: "n_taps" },
+      { id: "e5", source: "n_cmds", sourceHandle: "brief", target: "n_briefing" },
+      { id: "e6", source: "n_cmds", sourceHandle: "pin", target: "n_brief" },
+      { id: "e7", source: "n_cmds", sourceHandle: "fwd", target: "n_fwd" },
+      { id: "e8", source: "n_cmds", sourceHandle: "boom", target: "n_boom" },
+      { id: "e9", source: "n_cmds", sourceHandle: "rep", target: "n_call" },
+      { id: "e10", source: "n_cmds", sourceHandle: "contact", target: "n_contact" },
+      { id: "e11", source: "n_cmds", sourceHandle: "loc", target: "n_loc" },
+      { id: "e12", source: "n_cmds", sourceHandle: "safehouse", target: "n_safe" },
+      { id: "e13", source: "n_cmds", sourceHandle: "default", target: "n_briefing" },
+      { id: "e14", source: "n_taps", sourceHandle: "boom", target: "n_dust" },
+      { id: "e15", source: "n_taps", sourceHandle: "rep", target: "n_secure" },
+    ],
+  },
+  {
+    id: "alert-run-failure",
+    name: "Alert Test (Run Failure)",
+    business: "Ops",
+    description: "Deliberate failure demo: Telegram On → HTTP request to a dead host. Send one message and the run fails at the HTTP node, firing the platform's [run] failure alert (docs/observability-v1.md). Fix or delete the HTTP node when you're done testing.",
+    nodes: [
+      { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 80 }, data: { label: "Telegram On", config: {} } },
+      { id: "n_h1", type: "http_request", position: { x: 320, y: 80 }, data: { label: "Fails On Purpose", config: { method: "GET", url: "https://no-such-host.invalid/always-fails" } } },
+      { id: "n_out1", type: "telegram_output", position: { x: 640, y: 80 }, data: { label: "Telegram Out", config: { text: "never reached — the run fails at the HTTP node" } } },
+    ],
+    edges: [
+      { id: "e1", source: "n_tg1", target: "n_h1" },
+      { id: "e2", source: "n_h1", target: "n_out1" },
     ],
   },
 ];

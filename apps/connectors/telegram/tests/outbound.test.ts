@@ -99,6 +99,39 @@ describe("handleTelegramOut (TG_OUT consumer)", () => {
     expect(messages[0]?.retry).toHaveBeenCalledOnce();
   });
 
+  it("fires a platform alert to ALERT_WEBHOOK_URL when a send fails outright", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("api.telegram.org")) throw new Error("network down");
+      return new Response("ok");
+    }));
+    const env = makeEnv({ ALERT_WEBHOOK_URL: "https://hooks.example/alerts" });
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [sendEnvelope()]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).toHaveBeenCalledOnce();
+    // fireAlert is fire-and-forget — let its promise settle.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(urls).toContain("https://hooks.example/alerts");
+  });
+
+  it("stays silent without an alert destination configured", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("api.telegram.org")) throw new Error("network down");
+      return new Response("ok");
+    }));
+    const env = makeEnv();
+    const { batch, messages } = makeBatch("flenq-connector-telegram-out", [sendEnvelope()]);
+    await handleTelegramOut(batch, env, { resolver: WITH_TOKEN, limiter: createTelegramRateLimiter(() => 0) });
+    expect(messages[0]?.retry).toHaveBeenCalledOnce();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(urls).toHaveLength(1); // only the failed Telegram call
+  });
+
   it("drops (acks) a send with no bot token — nothing to send", async () => {
     const calls = botApi();
     const env = makeEnv();

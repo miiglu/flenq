@@ -9,6 +9,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { buildRegistry, Interpreter } from "@flenq/engine";
 import type { DataAdapter, NodeResult, Step } from "@flenq/engine";
+import { fireAlert } from "@flenq/observability";
 import type { FlowGraph } from "@flenq/shared";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type WorkflowStepEvent, type WorkflowSleepDuration } from "cloudflare:workers";
 import { workflowsStep } from "./step";
@@ -310,20 +311,22 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       });
       const failed = journal.find((r) => !r.success);
       if (failed) {
+        const error = failed.error ?? `Node ${failed.nodeId} failed`;
         await this.journalLifecycle(db, instanceId, turn, "run.finished", {
           ok: false,
-          error: failed.error ?? `Node ${failed.nodeId} failed`,
+          error,
           failedNodeId: failed.nodeId,
           failedCount: journal.filter((r) => !r.success).length,
         });
+        // Platform alert (fire-and-forget, throttled, never throws) — docs/observability-v1.md.
+        fireAlert(this.env, { kind: "run", error, instanceId, agentId, ownerId, turn, node: failed.nodeId });
       } else {
         await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true });
       }
     } catch (err) {
-      await this.journalLifecycle(db, instanceId, turn, "run.finished", {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      const error = err instanceof Error ? err.message : String(err);
+      await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: false, error });
+      fireAlert(this.env, { kind: "run", error, instanceId, agentId, ownerId, turn });
       throw err;
     } finally {
       // The turn is over (stopped or completed) — the cancel flag has served its
