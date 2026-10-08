@@ -23,6 +23,7 @@ import {
 import { Add, ArrowRight, TrashCan } from "@carbon/icons-react";
 import { listAgents, listInstances, deleteAgent, controlInstance, createInstance } from "~/lib/api";
 import { AppHeader } from "~/components/AppHeader";
+import { DashboardNav } from "~/components/DashboardNav";
 import { useAppTheme } from "~/lib/theme";
 import type { AgentRecord, InstanceRecord } from "~/lib/api";
 import { isAuthenticated } from "~/lib/auth";
@@ -152,9 +153,10 @@ export default function Dashboard() {
 
   return (
     <Theme theme={theme}>
-      <AppHeader theme={theme} onToggleTheme={toggleTheme} current="flows" />
+      <AppHeader theme={theme} onToggleTheme={toggleTheme} current="dashboard" />
+      <DashboardNav current="flows" />
 
-      <main style={{ padding: "6rem clamp(1.25rem, 6vw, 7rem) 3rem", background: "var(--cds-background)", minHeight: "100vh" }}>
+      <main style={{ padding: "7.5rem clamp(1.25rem, 6vw, 7rem) 3rem", background: "var(--cds-background)", minHeight: "100vh" }}>
         <div style={{ maxWidth: 1080, width: "100%" }}>
           <Stack gap={6}>
             <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
@@ -249,6 +251,9 @@ export default function Dashboard() {
                                   <div style={{ display: "flex", gap: "0.25rem" }}>
                                     <Button kind="ghost" size="sm" renderIcon={ArrowRight} onClick={() => handleOpen(row.agent.id)}>
                                       Open
+                                    </Button>
+                                    <Button kind="ghost" size="sm" onClick={() => navigate(`/dashboard/runs?agent=${encodeURIComponent(row.agent.id)}`)}>
+                                      Runs
                                     </Button>
                                     {row.status === "live" || row.status === "inactive" ? (
                                       <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)}>

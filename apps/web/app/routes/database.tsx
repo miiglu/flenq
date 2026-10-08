@@ -34,6 +34,7 @@ import type { ConnectionRecord, DatabaseTableInfo, TableColumn, TableColumnType,
 import { buildExportContent, downloadFile, fetchAllRows } from "~/lib/export";
 import type { ExportFormat } from "~/lib/export";
 import { AppHeader } from "~/components/AppHeader";
+import { DashboardNav } from "~/components/DashboardNav";
 import { useAppTheme } from "~/lib/theme";
 import { isAuthenticated } from "~/lib/auth";
 
@@ -446,9 +447,10 @@ export default function Database() {
 
   return (
     <Theme theme={theme}>
-      <AppHeader theme={theme} onToggleTheme={toggleTheme} current="database" />
+      <AppHeader theme={theme} onToggleTheme={toggleTheme} current="dashboard" />
+      <DashboardNav current="database" />
 
-      <main style={{ padding: "6rem clamp(1.25rem, 6vw, 7rem) 3rem", background: "var(--cds-background)", minHeight: "100vh" }}>
+      <main style={{ padding: "7.5rem clamp(1.25rem, 6vw, 7rem) 3rem", background: "var(--cds-background)", minHeight: "100vh" }}>
         <div style={{ maxWidth: 1200, width: "100%" }}>
           <Stack gap={6}>
             <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>

@@ -36,6 +36,38 @@ export type Journal = typeof journals.$inferSelect;
 export type NewJournal = typeof journals.$inferInsert;
 
 /**
+ * `runs` — one row per finished run: the queryable spine for the user-facing
+ * Runs surface (docs/observability-v1.md Phase 2). Written fire-and-forget at
+ * `run.finished`; node-level detail stays in `journals`. `owner_id` rides along
+ * so the API can force-filter tenant reads at the engine, no cross-D1 join.
+ */
+export const runs = sqliteTable(
+  "runs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    instanceId: text("instance_id").notNull(),
+    agentId: text("agent_id"),
+    ownerId: text("owner_id"),
+    /** "success" | "error" */
+    status: text("status").notNull().default("success"),
+    error: text("error"),
+    failedNode: text("failed_node"),
+    turn: integer("turn").notNull().default(0),
+    durationMs: integer("duration_ms").notNull().default(0),
+    startedAt: text("started_at").notNull(),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [
+    index("idx_runs_instance").on(t.instanceId, t.createdAt),
+    index("idx_runs_agent").on(t.agentId, t.createdAt),
+    index("idx_runs_owner").on(t.ownerId, t.createdAt),
+  ],
+);
+
+export type RunRow = typeof runs.$inferSelect;
+export type NewRunRow = typeof runs.$inferInsert;
+
+/**
  * `data_records` — the managed (platform) `DataAdapter` store (spec §3.4 / §5.7).
  * A single physical table holds every user's logical "tables"; isolation is by
  * `owner_id` + `table_name` (logical name from the block's `table` field). All

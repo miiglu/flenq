@@ -296,6 +296,30 @@ export function listJournals(instanceId: string, limit = 100) {
   return apiFetch<JournalRecord[]>(`/journals?instance_id=${encodeURIComponent(instanceId)}&limit=${limit}`);
 }
 
+export interface RunRecord {
+  id: number;
+  instanceId: string;
+  agentId: string | null;
+  status: "success" | "error";
+  error: string | null;
+  failedNode: string | null;
+  turn: number;
+  durationMs: number;
+  startedAt: string;
+  createdAt: string;
+}
+
+export function listRuns(params: { agentId?: string; instanceId?: string; status?: "error" | "success"; limit?: number; offset?: number } = {}) {
+  const q = new URLSearchParams();
+  if (params.agentId) q.set("agent_id", params.agentId);
+  if (params.instanceId) q.set("instance_id", params.instanceId);
+  if (params.status) q.set("status", params.status);
+  if (params.limit) q.set("limit", String(params.limit));
+  if (params.offset) q.set("offset", String(params.offset));
+  const qs = q.toString();
+  return apiFetch<RunRecord[]>(`/runs${qs ? `?${qs}` : ""}`);
+}
+
 export type JournalStreamEvent = { kind: "journal"; journal: JournalRecord } | { kind: "end"; reason: string };
 
 /**

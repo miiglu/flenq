@@ -100,7 +100,7 @@ export function AppHeader({
 }: {
   theme: AppTheme;
   onToggleTheme: () => void;
-  current: "flows" | "editor" | "settings" | "database";
+  current: "dashboard" | "editor" | "settings";
 }) {
   return (
     <Header aria-label="Flenq">
@@ -108,14 +108,11 @@ export function AppHeader({
         Flenq
       </HeaderName>
       <HeaderNavigation aria-label="Main">
-        <HeaderMenuItem href="/dashboard" isCurrentPage={current === "flows"}>
-          Flows
+        <HeaderMenuItem href="/dashboard" isCurrentPage={current === "dashboard"}>
+          Dashboard
         </HeaderMenuItem>
         <HeaderMenuItem href="/editor" isCurrentPage={current === "editor"}>
           Editor
-        </HeaderMenuItem>
-        <HeaderMenuItem href="/database" isCurrentPage={current === "database"}>
-          Database
         </HeaderMenuItem>
         <HeaderMenuItem href="/settings" isCurrentPage={current === "settings"}>
           Settings

@@ -932,6 +932,78 @@ Follow-ups to §6h from live user testing of the voice builder.
 
 ---
 
+## 6k. Session log — 2026-10-07 (platform observability Phase 1 + Telegram polish)
+
+> Committed: `045e9f1` + `6d3a2d8` (observability), `16b21cd` (Telegram tier 2), `ac71c01`
+> (marketing pages). Full spec: `docs/observability-v1.md` (Phase 2 section added same day).
+
+### Observability Phase 1 — platform failure alerts (shipped + live-tested)
+
+- **New package `packages/observability`** (28 tests, zero deps): `fireAlert` (5-min
+  throttle via `reserveMemory`, then **queue-first** enqueue with `dedupKey`, direct
+  best-effort fetch fallback when unbound), strict `deliverFailure` (throws on non-2xx,
+  queue path), never-throws `emitFailure`/`journalFailure`, `consumeAlertBatch` (ack on
+  2xx / `msg.retry()` on failure / drop with no destination), `summaryText` with
+  `[flenq:<source>:<kind>]` prefix, `FailureEvent.source` tagging.
+- **Emit hooks A-E**: run failures ×2 (`workflow.ts`), data-change trigger fail +
+  dormant (`poll-trigger.ts fail()`, journal row added), cron enqueue catch
+  (`schedule-trigger.ts`, guarded by `SIMULATE_CRON_FAILURE=1` secret for deploy-path
+  fault injection), telegram `tg.out.failed` (`outbound.ts`), inbound give-up at
+  `attempt >= 3` (`handlers.ts` — poison/dedup/resume, alert BEFORE drop).
+- **Delivery = at-least-once Queues**: each worker owns its own queue + DLQ
+  (`flenq-platform-alerts[-staging|-prod]`, `flenq-connector-telegram-alerts[-staging|-prod]`
+  + `-dlq*`), `max_retries: 3`, dead-letter for exhausted messages; `dedupKey` in every
+  webhook body collapses at-least-once replays. No secrets = silent off (per worker, per
+  env, `wrangler secret put ALERT_* --env staging|production`).
+- **Verification**: shared 126 · packages/engine 249 · connectors 108 · connector-telegram
+  80 · apps/engine 330 · observability 28; `wrangler deploy --dry-run` passes for both
+  workers (queue + DLQ bindings valid); user ran live staging tests end-to-end.
+
+### Observability templates + fault injection
+
+- **`alert-run-failure`** template (Ops): Telegram On → HTTP → Telegram Out. First version
+  used a dead host, but live testing showed Cloudflare returns **530/1016 as a normal
+  response**, so the node succeeded (`ok:false` output) and no alert fired — correctly:
+  HTTP status is flow-level data, not a platform crash. Fixed to `url: "not-a-url"` so
+  `fetch` throws a `TypeError` → real executor failure → `[engine:run]` alert.
+- **`analytics-reporter`** cron → `*/2 * * * *` (2-min cadence for staging cron tests).
+- Template taxonomy locked: **platform layer** (executor throws, trigger/cron/queue dead —
+  operator alerts) vs **flow layer** (`ok:false`, business rejections — user's own checks +
+  Phase 2 flow logs). A user's bad URL never pages the operator.
+
+### Telegram
+
+- **Quiz fix** (`client.ts`: `type: "quiz"` + `correct_option_ids`) — verified live.
+- **`telegram-field-kit` template** — spy-themed interactive kit (brief/pin/fwd/boom/rep/
+  contact/loc/safehouse), exercises pin/forward/delete/reply/contact/location/venue.
+  Live test: 💣 Detonate + 📞 Answer inline buttons work end-to-end (callback → switch →
+  self-destruct/threaded reply). Findings: **forward is best-effort and silent**
+  (`outbound.ts` swallows to `log.warn`), target `@username` must `/start` the bot first,
+  and **KeyboardBuilder has no visual button preview** (known UX gap, queued).
+
+### Interview proposal + Phase 2
+
+- Proposal writeup delivered (Loom brackets: [name], hours); Slack parity = the same
+  generic webhook (`text` field).
+- **Phase 2 spec written into `docs/observability-v1.md`**: Analytics Engine from day one
+  for logs, D1 = slim pruned spine for the live timeline, dashboard surfaces, verbosity
+  toggle, dead-man heartbeat, user destinations. Decision: DO storage explicitly rejected
+  (loses SQL/search; instances park forever so no GC win).
+- **Phase 2 MVP built (same day)**: header redesign (top nav = Dashboard / Editor /
+  Settings; new fixed `DashboardNav` sub-header = Flows / Runs / Database on dashboard
+  routes); engine `runs` spine table (`migrations/0003`, written fire-and-forget at all
+  three `run.finished` sites in `runTurn`) + token-gated `GET /internal/runs` with
+  owner/agent/status filters; API `GET /runs` (owner scope decided API-side, `owner_id`
+  force-applied engine-side, no cross-D1 join); web `/dashboard/runs` page (Failures-only
+  default, run timeline modal reusing journal rows, per-flow deep link `?agent=` from the
+  Flows row "Runs" button). Drizzle snapshot chain for `0002_journal_telemetry` was broken
+  (duplicate id/prevId) and repaired before generating `0003`. Verified: engine 334 (+
+  4 recordRun), api run.service 10/10 (1 pre-existing `database.route` failure unrelated),
+  engine/api/web typecheck, web build. Local D1 migrations applied; staging/prod D1 needs
+  `wrangler d1 migrations apply` (CD) before runs rows appear.
+
+---
+
 ## 7. Notable environment notes
 - Node v22.18.0 triggers a React Router warning (wants >22.22.0); build/dev still run.
 - Shared package must be **rebuilt** (`pnpm --filter @flenq/shared build`) after editing any

@@ -27,6 +27,7 @@ import { codeRunnerAdapter } from "./adapters/codeRunner";
 import { collectSecretNames, eventPassesDataChangeGate, eventPassesListenGate, waitListenHold } from "@flenq/shared";
 import { createEngineDb, type EngineDb } from "./db/client";
 import { journals } from "./db/schema";
+import { recordRun } from "./runs";
 import type { AgentParams } from "./params";
 import type { Env } from "./env";
 
@@ -273,6 +274,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     });
     console.log(`[workflow] runTurn turn=${turn} instance=${instanceId} inputKeys=${Object.keys(input).join(",")}`);
     await this.journalLifecycle(db, instanceId, turn, "run.started");
+    const runStartedAt = Date.now();
     // Channel-scoped session routing: exterior connectors stamp the inbound
     // event's `message.session_id` with the address the reply must target
     // (`tg:<chat.id>` for telegram). Web-chat inbound messages carry
@@ -318,14 +320,44 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           failedNodeId: failed.nodeId,
           failedCount: journal.filter((r) => !r.success).length,
         });
+        recordRun(db, {
+          instanceId,
+          agentId,
+          ownerId,
+          status: "error",
+          error,
+          failedNode: failed.nodeId,
+          turn,
+          durationMs: Date.now() - runStartedAt,
+          startedAt: new Date(runStartedAt).toISOString(),
+        });
         // Platform alert (fire-and-forget, throttled, never throws) — docs/observability-v1.md.
         fireAlert(this.env, { kind: "run", source: "engine", error, instanceId, agentId, ownerId, turn, node: failed.nodeId });
       } else {
         await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true });
+        recordRun(db, {
+          instanceId,
+          agentId,
+          ownerId,
+          status: "success",
+          turn,
+          durationMs: Date.now() - runStartedAt,
+          startedAt: new Date(runStartedAt).toISOString(),
+        });
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: false, error });
+      recordRun(db, {
+        instanceId,
+        agentId,
+        ownerId,
+        status: "error",
+        error,
+        turn,
+        durationMs: Date.now() - runStartedAt,
+        startedAt: new Date(runStartedAt).toISOString(),
+      });
       fireAlert(this.env, { kind: "run", source: "engine", error, instanceId, agentId, ownerId, turn });
       throw err;
     } finally {

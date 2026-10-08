@@ -115,13 +115,13 @@ not affect workflow behavior (covered by tests).
 
 ## Tests
 
-- Package (27): disabled without dest; webhook payload shape (`text` first + `dedupKey`);
+- Package (28): disabled without dest; webhook payload shape (`text` first + `dedupKey`);
   telegram sendMessage body; strict `deliverFailure` (throws on non-2xx/network);
   never-throws `emitFailure`; throttle window; queue-mode enqueue with dedupKey + direct
   fallback; `consumeAlertBatch` success/retry/no-dest/malformed.
-- Engine (4 dispatch + 4 journal = 326 total): `queueMessages` routes alert batches to the
-  consumer and never the inbound path; delivery failure retries the message; `journalFailure`
-  never throws.
+- Engine (4 dispatch + 4 journal + 4 give-up = 330 total): `queueMessages` routes alert
+  batches to the consumer and never the inbound path; delivery failure retries the message;
+  `journalFailure` never throws; inbound give-up fires only at `attempt >= 3`.
 - Connector (80): `handleQueue` routes alert batches, retries on failed delivery, acks with no
   destination; `fireAlert` from `tg.out.failed` posts to the webhook (and stays silent without).
 - Full suites green: shared 126, packages/engine 249, connectors 108, connector-telegram 80,
@@ -133,11 +133,71 @@ not affect workflow behavior (covered by tests).
 2. All suites green (commands above) + `wrangler deploy --dry-run` passes for both workers
 3. `wrangler deploy` engine + connector-telegram (wrangler creates the queues + DLQs)
 4. `wrangler secret put ALERT_*` on both workers (whichever mode)
-5. Force a test failure (bad cron/trigger / dead-host template) → alert arrives;
-   fail the webhook (bad URL) → message retries ×3 → visible on the DLQ
+5. Force a test failure (Alert Test template with `url: "not-a-url"` → `[run]`; bad cron →
+   `[cron]`) → alert arrives; fail the webhook (bad URL) → message retries ×3 → visible
+   on the DLQ
 
-## Out of scope (Phase 2)
+## Phase 2: user-level flow observability + dashboard (spec, 2026-10-07)
 
-- Settings page / per-account destinations / DB table
-- Per-user flow logs UI (reads the same D1 `journals` rows)
+Two layers, hard boundary: **platform layer** (Phase 1, this doc) answers "is the machine
+broken?" — operator-only, no UI, no user config. **Flow layer** (Phase 2) answers "is *my
+flow* doing what I want?" — users judge their own flows (`ok:false` is data, not a platform
+event), we only give them the view. A user's bad URL never pages the operator; an operator
+queue outage never hides inside a user's flow logs.
+
+### Storage: Analytics Engine from day one + D1 slim spine
+
+Decision (user call): logs go to **Workers Analytics Engine** (binding
+`ANALYTICS_ENGINE`, `analytics_engine_sql`) from day one — cheap write amplification,
+per-session/per-flow queries, no 10GB cliff, no rewrite later. **DO storage explicitly
+rejected**: it kills cross-run SQL (search/filter/paginate = fanning out actors), the
+read paths (`/journals`, SSE, RBAC owner check) are D1-shaped today, and instances park
+forever so DO storage gets no garbage-collection win — you'd still need trimming, with
+worse tooling.
+
+| Store | What | Growth control |
+|---|---|---|
+| **D1 `journals` (slim spine)** | node status, error (≤2KB), turn, fromEdge, duration, timestamps — what the live SSE timeline, run-failure detection, and RBAC reads already use | nightly prune cron (30d all rows, 90d `status='error'`); `output_json` trimmed to failures + verbose mode only |
+| **Analytics Engine (logs + dashboard)** | one data point per node result + run lifecycle: `indexes: [instanceId, agentId, ownerId, status]`, `blobs: [error, payload?]`, `doubles: [durationMs, turn]` | retention set in the CF dashboard; payloads in blobs only when the flow is verbose or the node failed |
+| **R2 (`ROOT_STORAGE`, optional)** | full per-run trace JSON when AE retention is too short for a compliance/export need | on-demand, $0.015/GB-month |
+
+Write path: engine journals the slim row (as today, never fails the run) **and** `void`
+`writeDataPoint` alongside. Read path: API worker proxies the AE SQL API with the owner's
+`ownerId` force-filtered server-side (`INDEX3 = ?`) so one tenant can never read another's
+rows. Logpush stays independent (raw worker logs, dashboard config, Phase 3 if spine
+volume ever hurts).
+
+### UX surfaces
+
+1. **Runs list** (per flow): from the D1 spine, **"Failures only" is the default filter**
+   (that's what debugging means, and the query stays tiny); columns: started, status,
+   failed node, duration; click through to (2).
+2. **Run timeline**: reuse the editor's existing `JournalRecord[]` console + SSE tail for
+   historical runs — per-node rows, expandable output, red banner on the failed node.
+3. **Flow health overview** (AE): error rate, run counts, p95 duration per day per flow —
+   dashboard tiles, SQL over AE, never touches D1.
+4. **Session drill-down**: from a chat session → all runs of its instance
+   (`INDEX1 = instanceId`, ordered by ts).
+5. **Verbosity toggle** (per flow): `off` (lifecycle rows only) / `errors` (default:
+   failures with full payload) / `full` (every node output, pre-deploy debugging, nudge
+   to `errors` on publish). Controls D1 payload writes + AE payload blobs. UI shows the
+   retention badge: "runs kept 30 days".
+6. **User notification destinations (2b)**: per-account webhook/email in Settings,
+   sharing the Phase 1 emitter — but user-owned config, never `wrangler secret`.
+
+### Platform additions (Phase 2)
+
+- **Dead-man heartbeat**: absence alerting — failure alerts only fire when something runs
+  and fails; a dead scheduler is silent. Every successful run stamps `last_success_at`;
+  an **independent** daily check (separate schedule so one fault can't kill both) compares
+  `now - last_success_at` against 2× the flow's expected interval → new `FailureKind`
+  `"stale"` → same queue pipeline. Escalate after N consecutive stale checks.
+- **Best-effort op failures become visible**: `tg.out.forward.failed` (and pin siblings)
+  currently swallow to `log.warn` — journal a `status: "warn"` row (success stays 1 so
+  failure detection and alerts don't fire) so the flow timeline shows "forward did not
+  deliver" instead of nothing.
+
+### Out of scope
+
 - Logpush setup (independent Cloudflare config)
+- Other connectors' alert wiring (same 4 spots, when they ship)

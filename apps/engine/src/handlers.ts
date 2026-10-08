@@ -18,7 +18,7 @@ import { fireAlert } from "@flenq/observability";
 import { and, asc, desc, eq, gt } from "drizzle-orm";
 import { INBOUND_ALERT_MIN_ATTEMPTS, alertQueueName, consumeAlerts } from "./alerts";
 import { createEngineDb } from "./db/client";
-import { journals } from "./db/schema";
+import { journals, runs } from "./db/schema";
 import { INBOUND_EVENT_TYPE, routeInboundEvent } from "./inbound";
 import type { AgentParams } from "./params";
 import type { PollConfig } from "./poll/poll-core";
@@ -682,6 +682,37 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
       createdAt: r.createdAt,
     }));
     return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
+  }
+
+  // Run spine reads (docs/observability-v1.md Phase 2). The API proxies this
+  // over the ENGINE binding and decides the owner filter — `owner_id` here is
+  // force-applied WHERE-side so one tenant can never read another's runs.
+  if (request.method === "GET" && url.pathname === "/internal/runs") {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 200);
+    const offset = Math.max(Number(url.searchParams.get("offset")) || 0, 0);
+    const agentId = url.searchParams.get("agent_id");
+    const instanceId = url.searchParams.get("instance_id");
+    const ownerId = url.searchParams.get("owner_id");
+    const status = url.searchParams.get("status");
+    const conds = [];
+    if (agentId) conds.push(eq(runs.agentId, agentId));
+    if (instanceId) conds.push(eq(runs.instanceId, instanceId));
+    if (ownerId) conds.push(eq(runs.ownerId, ownerId));
+    if (status === "error" || status === "success") conds.push(eq(runs.status, status));
+    const rows = await createEngineDb(env.DB)
+      .select()
+      .from(runs)
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .orderBy(desc(runs.createdAt), desc(runs.id))
+      .limit(limit)
+      .offset(offset);
+    return new Response(JSON.stringify(rows), { status: 200, headers: { "content-type": "application/json" } });
   }
 
   // Single-node test — executes one block in isolation for the binding picker.
