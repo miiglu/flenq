@@ -1002,6 +1002,45 @@ Follow-ups to §6h from live user testing of the voice builder.
   engine/api/web typecheck, web build. Local D1 migrations applied; staging/prod D1 needs
   `wrangler d1 migrations apply` (CD) before runs rows appear.
 
+## 6l. Session log — 2026-10-08 (Phase 2: rails, realtime, retries, database trail)
+
+> Uncommitted. Spec: `docs/observability-v1.md` (Phase 2 + §Scale path).
+
+- **Sticky right rails**: shared `FlowRail.tsx` + `RightRail` (`ContentWithRail`, 340px rail,
+  no content cap → equal page gaps) on Dashboard / Runs / Settings. Rail: Health (failures +
+  Running now), doughnut "Runs · last 7d", Activity sparkline, Recent-activity feed (LIVE/FAIL
+  tags), Quick actions.
+- **Realtime Option A** (WS push deferred to Phase 3): engine `GET /internal/journals/running`
+  (30-min window, `NOT EXISTS run.finished`, instance allowlist, parked flows safe) → API
+  `GET /runs/running`; runs page pins live rows (teal Running tag, 1s duration tick), silent
+  8s visible-only table poll, 2s timeline poll while a running run's modal is open; dashboard
+  rail feed refreshes every 10s. Journal SSE stream untouched.
+- **Retry tracking**: interpreter `onNodeAttempt` → `journalAttempt` rows (`Attempt N/M
+  failed: …`), per-run `retries` counter (`runs.retries`, migration `0004`), inspector
+  Retries NumberInput + Backoff Dropdown, Retries column, `retries` in run.finished journal
+  output + timeline-modal subtitle.
+- **Database trail card** (Database section right rail, `DatabaseTrailCard` — NOT in the
+  flows/runs rails): new D1 `db_events` (migration `0005`) written fire-and-forget by
+  `/internal/database/*` for console query/sql + mutations (browse GETs excluded);
+  `GET /internal/database/usage` (per-DO snapshot via new `usageSql` +
+  `DataStoreV2.usage`) + `events`; API `GET /database/trail` aggregates per-connection
+  usage + 7-day summary (owner force-scoped engine-side, BYOD connections skipped). Card
+  shows platform-wide totals (all databases: used/quota, tables, rows) + per-database
+  10 GB usage bars with %, today's actions/failures, 7-day sparkline, action breakdown
+  (queries/SQL/writes/DDL) and an 8-row trail feed with inline errors; refreshes after
+  every mutation + manual Refresh. Database page widened 1200 → 1400 to fit the rail
+  beside its 300px table sidebar.
+- **Quota fix**: `DEFAULT_QUOTA_BYTES` 10 MB → **10 GB** (`data.ts` + `platform-store.ts`) —
+  matches the StoreReq doc comment and the product limit.
+- Misc: dashboard `TableToolbarSearch` uses Carbon's value arg (web baseline tsc 7 → 6);
+  flows action buttons left-aligned with fixed widths; delete icon un-buttoned; stray `zzv`
+  removed from `RailCard`.
+- Docs: `observability-v1.md` §Scale path (D1 quota-vs-lock analysis, pricing, escape order).
+- Verified: apps/engine **340**, api **165/166** (1 pre-existing `database.route` failure),
+  web tsc **6** (all pre-existing property-renderers) + build ✓. Local D1 0004+0005 applied
+  (0005 via sqlite3 — `wrangler d1 migrations apply` crashes on a corrupted local
+  `SENTRY_DO`); staging/prod need CD `wrangler d1 migrations apply`.
+
 ---
 
 ## 7. Notable environment notes

@@ -31,6 +31,19 @@ export interface NodeStartInfo {
   turn?: number;
 }
 
+/** A failed attempt on a retryable node — emitted before the retry sleep so
+ *  hosts can journal it (the final outcome still arrives via onNode). */
+export interface NodeAttemptInfo {
+  nodeId: string;
+  nodeType: string;
+  /** 0-based index of the attempt that just failed. */
+  attempt: number;
+  maxAttempts: number;
+  error: string;
+  fromEdge?: string;
+  turn?: number;
+}
+
 /** What the engine should do to make a node durable/retryable (Workflows step). */
 export interface Step {
   <T>(id: string, fn: () => Promise<T>): Promise<T>;

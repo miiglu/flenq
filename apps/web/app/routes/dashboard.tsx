@@ -21,7 +21,7 @@ import {
   Dropdown,
 } from "@carbon/react";
 import { Add, ArrowRight, TrashCan } from "@carbon/icons-react";
-import { listAgents, listInstances, deleteAgent, controlInstance, createInstance, listRuns } from "~/lib/api";
+import { listAgents, listInstances, deleteAgent, controlInstance, createInstance, listRuns, listRunningRuns } from "~/lib/api";
 import { AppHeader } from "~/components/AppHeader";
 import { DashboardNav } from "~/components/DashboardNav";
 import { ContentWithRail } from "~/components/RightRail";
@@ -69,17 +69,20 @@ export default function Dashboard() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | FlowStatus>("all");
   const [recentRuns, setRecentRuns] = useState<RunRecord[]>([]);
+  const [runningRuns, setRunningRuns] = useState<RunRecord[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [agents, instances, recent] = await Promise.all([
+      const [agents, instances, recent, runRows] = await Promise.all([
         listAgents(),
         listInstances(),
         listRuns({ limit: 200 }).catch(() => [] as RunRecord[]),
+        listRunningRuns().catch(() => [] as RunRecord[]),
       ]);
       setRecentRuns(recent);
+      setRunningRuns(Array.isArray(runRows) ? runRows : []);
       const byAgent = new Map<string, InstanceRecord[]>();
       for (const inst of instances) {
         const list = byAgent.get(inst.agentId) ?? [];
@@ -106,6 +109,23 @@ export default function Dashboard() {
     }
     load();
   }, [load, navigate]);
+
+  // Realtime (Option A): refresh only the rail feed every 10s while visible —
+  // new runs and in-flight runs appear without a full table reload. Hidden
+  // tabs skip it entirely (idle cost ≈ 0 rows read).
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if (document.hidden) return;
+      void Promise.all([
+        listRuns({ limit: 200 }).catch(() => [] as RunRecord[]),
+        listRunningRuns().catch(() => [] as RunRecord[]),
+      ]).then(([recent, runRows]) => {
+        if (Array.isArray(recent)) setRecentRuns(recent);
+        if (Array.isArray(runRows)) setRunningRuns(runRows);
+      });
+    }, 10000);
+    return () => clearInterval(iv);
+  }, []);
 
   const filtered = useMemo(() => {
     let out = rows;
@@ -176,7 +196,7 @@ export default function Dashboard() {
     [rows],
   );
 
-  const rail = <FlowRail runs={recentRuns} stats={railStats} agentNames={agentNames} />;
+  const rail = <FlowRail runs={recentRuns} running={runningRuns} stats={railStats} agentNames={agentNames} />;
 
   return (
     <Theme theme={theme}>
@@ -230,7 +250,7 @@ export default function Dashboard() {
                             }}
                             size="sm"
                           />
-                          <TableToolbarSearch onChange={(e) => setQuery((e.target as HTMLInputElement).value ?? "")} placeholder="Search flows" />
+                          <TableToolbarSearch onChange={(_e, value) => setQuery(value ?? "")} placeholder="Search flows" />
                         </TableToolbarContent>
                       </TableToolbar>
                       <div style={{ overflowX: "auto" }}>
@@ -275,23 +295,40 @@ export default function Dashboard() {
                                 <TableCell>{row.status === "live" ? (row.deployed ? 1 : row.instances.length) : row.instances.length}</TableCell>
                                 <TableCell>{runs}</TableCell>
                                 <TableCell>
-                                  <div style={{ display: "flex", gap: "0.25rem", alignItems: "center", justifyContent: "flex-end", width: 272, whiteSpace: "nowrap" }}>
-                                    <Button kind="ghost" size="sm" renderIcon={ArrowRight} onClick={() => handleOpen(row.agent.id)}>
+                                  <div style={{ display: "flex", gap: "0.25rem", alignItems: "center", whiteSpace: "nowrap" }}>
+                                    <Button
+                                      kind="ghost"
+                                      size="sm"
+                                      renderIcon={ArrowRight}
+                                      onClick={() => handleOpen(row.agent.id)}
+                                      style={{ minWidth: 76, justifyContent: "flex-start" }}
+                                    >
                                       Open
                                     </Button>
-                                    <Button kind="ghost" size="sm" onClick={() => navigate(`/dashboard/runs?agent=${encodeURIComponent(row.agent.id)}`)}>
+                                    <Button kind="ghost" size="sm" onClick={() => navigate(`/dashboard/runs?agent=${encodeURIComponent(row.agent.id)}`)} style={{ minWidth: 76, justifyContent: "flex-start" }}>
                                       Runs
                                     </Button>
                                     {row.status === "live" || row.status === "inactive" ? (
-                                      <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)} style={{ minWidth: 88 }}>
+                                      <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)} style={{ minWidth: 96, justifyContent: "flex-start" }}>
                                         {row.status === "live" ? "Unpublish" : "Activate"}
                                       </Button>
                                     ) : (
-                                      <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)} style={{ minWidth: 88 }}>
+                                      <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)} style={{ minWidth: 96, justifyContent: "flex-start" }}>
                                         {busyId === row.agent.id ? "Working…" : "Deploy"}
                                       </Button>
                                     )}
-                                    <Button kind="ghost" size="sm" renderIcon={TrashCan} iconDescription="Delete flow" hasIconOnly onClick={() => handleDelete(row)} />
+                                    <TrashCan
+                                      size={16}
+                                      aria-label="Delete flow"
+                                      onClick={() => handleDelete(row)}
+                                      style={{ cursor: "pointer", color: "var(--cds-text-secondary)", flexShrink: 0 }}
+                                      onMouseEnter={(e) => {
+                                        e.currentTarget.style.color = "var(--cds-support-error)";
+                                      }}
+                                      onMouseLeave={(e) => {
+                                        e.currentTarget.style.color = "var(--cds-text-secondary)";
+                                      }}
+                                    />
                                   </div>
                                 </TableCell>
                               </TableRow>

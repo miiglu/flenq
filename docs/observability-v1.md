@@ -201,3 +201,46 @@ volume ever hurts).
 
 - Logpush setup (independent Cloudflare config)
 - Other connectors' alert wiring (same 4 spots, when they ship)
+
+## Scale path: D1 quotas before D1 locks (2026-10-08)
+
+Question on the table: does the shared engine D1 lock up at ~1000 users × several flows ×
+several instances?
+
+**Locking is not the wall.** Each D1 database is backed by a single Durable Object and
+processes queries one at a time — writers queue instead of stampeding. Engine writes are
+tiny indexed single-row inserts; bursts (parallel branch fan-out) surface as latency, not
+lock errors.
+
+**Quotas and billing are the wall** (Cloudflare pricing; Free limits hard-enforced since
+Sep 2026 — queries fail past the cap):
+
+| | Workers Free | Workers Paid |
+|---|---|---|
+| Rows written | 100k/day (hard fail) | 50M/month included, then $1/M |
+| Rows read | 5M/day | 25B/month included |
+| Storage | 5 GB | 5 GB included, $0.75/GB-mo, 10 GB/db max |
+
+Worked example: 1000 users × 10 flows × 3 instances × 50 runs/day = **1.5M runs/day**.
+Full journaling ≈ 15-20 written rows per run including index rows ≈ 30M writes/day
+(~$850/month paid overage). Runs-spine only (1 row per run, after AE takes journals)
+≈ 45M/month ≈ at the included 50M.
+
+**Committed escape order:**
+
+1. **Verbosity control** (`off/errors/full` per flow, Phase 2) — hot flows journal
+   failures only; ~95% fewer journal writes.
+2. **AE write path** — node results go to Analytics Engine; D1 keeps only the pruned runs
+   spine (30/90d) → ~10× fewer D1 writes.
+3. **Shard by owner** — Cloudflare's own guidance: D1 is designed for horizontal scale-out
+   across smaller per-tenant databases (up to 50k databases/account on paid). The API
+   already force-scopes every query by owner, so no cross-database join is ever needed —
+   consistent with the earlier "no cross-D1 join" decision.
+4. **Pruning** keeps storage flat. Batching inserts reduces per-statement overhead but not
+   billing: row count is what costs.
+
+**Realtime transport note:** dashboard polling (Option A) is cursor-based and
+visibility-gated — an idle tab costs ~0 rows read, so it does not meaningfully add to the
+read quota. The Phase 3 upgrade is push (engine → queue → **per-tenant** DO hub →
+WebSocket), deliberately per-tenant rather than one global DO so we stay under per-DO
+connection caps; the existing ChatSession DO broadcast is the pattern to copy.

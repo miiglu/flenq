@@ -8,7 +8,7 @@
  */
 import { and, desc, eq } from "drizzle-orm";
 import { buildRegistry, Interpreter } from "@flenq/engine";
-import type { DataAdapter, NodeResult, Step } from "@flenq/engine";
+import type { DataAdapter, NodeAttemptInfo, NodeResult, Step } from "@flenq/engine";
 import { fireAlert } from "@flenq/observability";
 import type { FlowGraph } from "@flenq/shared";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type WorkflowStepEvent, type WorkflowSleepDuration } from "cloudflare:workers";
@@ -251,6 +251,8 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
             }
           }
         : undefined;
+    // Retried attempts this run (sum across nodes) — stamped onto the runs spine.
+    let retries = 0;
     const interpreter = new Interpreter({
       registry,
       step,
@@ -262,6 +264,12 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       log: (msg) => console.log(`[interpret] ${msg}`),
       onNodeStart: (info) => void this.journalStart(info, db, instanceId, turn),
       onNode: (r) => void this.journal(r, db, instanceId),
+      // Retry attempts: journaled as their own rows so the run timeline shows
+      // "Attempt 1/3 failed …" live, not just the final outcome.
+      onNodeAttempt: (info) => {
+        retries += 1;
+        void this.journalAttempt(info, db, instanceId, turn);
+      },
       // Live streaming sink: progressive events (thinking status, stream deltas)
       // are pushed to the ChatSession DO for broadcast to the connected client.
       emit: chat.sendEvent
@@ -319,6 +327,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           error,
           failedNodeId: failed.nodeId,
           failedCount: journal.filter((r) => !r.success).length,
+          retries,
         });
         recordRun(db, {
           instanceId,
@@ -327,6 +336,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           status: "error",
           error,
           failedNode: failed.nodeId,
+          retries,
           turn,
           durationMs: Date.now() - runStartedAt,
           startedAt: new Date(runStartedAt).toISOString(),
@@ -334,12 +344,13 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         // Platform alert (fire-and-forget, throttled, never throws) — docs/observability-v1.md.
         fireAlert(this.env, { kind: "run", source: "engine", error, instanceId, agentId, ownerId, turn, node: failed.nodeId });
       } else {
-        await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true });
+        await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true, retries });
         recordRun(db, {
           instanceId,
           agentId,
           ownerId,
           status: "success",
+          retries,
           turn,
           durationMs: Date.now() - runStartedAt,
           startedAt: new Date(runStartedAt).toISOString(),
@@ -354,6 +365,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         ownerId,
         status: "error",
         error,
+        retries,
         turn,
         durationMs: Date.now() - runStartedAt,
         startedAt: new Date(runStartedAt).toISOString(),
@@ -392,6 +404,28 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           turn,
           outputJson: "{}",
           startedAt: new Date().toISOString(),
+        })
+        .run();
+    } catch {
+      // Journaling must never break the run.
+    }
+  }
+
+  /** One row per failed retry attempt, written before the backoff sleep so the
+   *  timeline shows retries live. Never throws (same discipline as journal()). */
+  private async journalAttempt(info: NodeAttemptInfo, db: EngineDb, instanceId: string, turn: number): Promise<void> {
+    try {
+      await db
+        .insert(journals)
+        .values({
+          instanceId,
+          nodeId: info.nodeId,
+          success: 0,
+          status: "error",
+          error: `Attempt ${info.attempt + 1}/${info.maxAttempts} failed: ${info.error}`,
+          outputJson: JSON.stringify({ attempt: info.attempt + 1, maxAttempts: info.maxAttempts, retrying: true }),
+          fromEdge: info.fromEdge ?? null,
+          turn,
         })
         .run();
     } catch {

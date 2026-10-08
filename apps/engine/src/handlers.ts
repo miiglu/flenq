@@ -15,10 +15,11 @@
  */
 import { InboundEvent, MediaKind, createLogger, errorFields, kindFor } from "@flenq/shared";
 import { fireAlert } from "@flenq/observability";
-import { and, asc, desc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, sql } from "drizzle-orm";
 import { INBOUND_ALERT_MIN_ATTEMPTS, alertQueueName, consumeAlerts } from "./alerts";
 import { createEngineDb } from "./db/client";
-import { journals, runs } from "./db/schema";
+import { dbEvents, journals, runs } from "./db/schema";
+import { recordDbEvent } from "./dbEvents";
 import { INBOUND_EVENT_TYPE, routeInboundEvent } from "./inbound";
 import type { AgentParams } from "./params";
 import type { PollConfig } from "./poll/poll-core";
@@ -572,6 +573,46 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     const scopeKey = connection && connection !== "platform" ? `${ownerId}:${connection}` : ownerId;
     const stub = env.DATA_STORE.get(env.DATA_STORE.idFromName(scopeKey));
     const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
+    // Database trail: one fire-and-forget row per console op or mutation
+    // (browse GETs stay out to keep the signal high). Never blocks the op.
+    const db = createEngineDb(env.DB);
+    const trail = (action: string, tableName: string | null | undefined, ok: boolean, error?: string | null) =>
+      recordDbEvent(db, { ownerId, connection: connection ?? "platform", action, tableName, ok, error });
+
+    // Quota + totals snapshot for one database (rail Database card).
+    if (url.pathname === "/internal/database/usage" && request.method === "GET") {
+      try {
+        return json(await stub.usage({ ownerId }));
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        log.warn("internal.database.usage.failed", "platform database usage failed", { ownerId, error: msg });
+        return json({ error: msg }, 500);
+      }
+    }
+
+    // Database trail — recent actions for the rail Database card, force-filtered
+    // to the caller's owner like /internal/runs (owner_id is required above).
+    if (url.pathname === "/internal/database/events" && request.method === "GET") {
+      const since = url.searchParams.get("since") ?? new Date(Date.now() - 7 * 86400000).toISOString();
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 100, 1), 500);
+      const rows = await db
+        .select()
+        .from(dbEvents)
+        .where(and(eq(dbEvents.ownerId, ownerId), gte(dbEvents.at, since)))
+        .orderBy(desc(dbEvents.id))
+        .limit(limit);
+      const out = rows.map((r) => ({
+        id: r.id,
+        connection: r.connection,
+        action: r.action,
+        tableName: r.tableName,
+        ok: r.ok,
+        error: r.error,
+        at: r.at,
+        createdAt: r.createdAt,
+      }));
+      return json(out);
+    }
 
     // Query console — scoped SELECT over JSON records (no raw SQL). Safe: owner_id + table_name
     // are always bound, `where` goes through buildPlatformWhere allow-list, `columns` is split allow-list.
@@ -583,10 +624,13 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
         const where = body.where !== undefined && body.where !== null && String(body.where).trim() !== "" ? String(typeof body.where === "string" ? body.where : JSON.stringify(body.where)) : undefined;
         const columns = body.columns !== undefined && body.columns !== null && String(body.columns).trim() !== "" ? String(body.columns) : undefined;
         const limit = body.limit !== undefined ? Math.min(Math.max(Number(body.limit) || 50, 1), 1000) : 50;
-        return json(await stub.query({ ownerId, tableName, where, columns, limit }));
+        const res = await stub.query({ ownerId, tableName, where, columns, limit });
+        trail("query", tableName, true);
+        return json(res);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         log.warn("internal.database.query.failed", "platform database query failed", { ownerId, error: msg });
+        trail("query", null, false, msg);
         return json({ error: msg }, 400);
       }
     }
@@ -598,10 +642,12 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
         const sqlText = String(body.sql ?? "").trim();
         if (!sqlText) return json({ error: "sql is required" }, 400);
         const res = await (stub as unknown as { sqlConsole: (req: { ownerId: string; sql: string }) => Promise<unknown> }).sqlConsole({ ownerId, sql: sqlText });
+        trail("sql", null, true);
         return json(res);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         log.warn("internal.database.sql.failed", "platform database sql failed", { ownerId, error: msg });
+        trail("sql", null, false, msg);
         return json({ error: msg }, 400);
       }
     }
@@ -621,7 +667,10 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
       }
       if (request.method === "POST" && !table) {
         const body = (await request.json().catch(() => ({}))) as { name?: unknown; columns?: unknown };
-        return json(await stub.createTable({ ownerId, tableName: String(body.name ?? ""), columns: body.columns }), 201);
+        const created = String(body.name ?? "");
+        const res = await stub.createTable({ ownerId, tableName: created, columns: body.columns });
+        trail("create_table", created, true);
+        return json(res, 201);
       }
       if (request.method === "GET" && table && !isRowsList) {
         const info = await stub.getTableInfo({ ownerId, tableName: table });
@@ -629,7 +678,9 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
         return json(info);
       }
       if (request.method === "DELETE" && table && !isRowsList && !rowId) {
-        return json(await stub.dropTable({ ownerId, tableName: table }));
+        const res = await stub.dropTable({ ownerId, tableName: table });
+        trail("drop_table", table, true);
+        return json(res);
       }
       if (request.method === "GET" && table && isRowsList) {
         const limit = Number(url.searchParams.get("limit")) || 20;
@@ -639,15 +690,23 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
       if (request.method === "POST" && table && isRowsList) {
         const body = (await request.json().catch(() => ({}))) as { values?: unknown };
         const res = await stub.store({ ownerId, tableName: table, operation: "insert", values: body.values ?? {} });
+        trail("insert_row", table, true);
         return json(res, 201);
       }
       if (request.method === "DELETE" && table && rowId) {
-        return json(await stub.deleteRow({ ownerId, tableName: table, rowId }));
+        const res = await stub.deleteRow({ ownerId, tableName: table, rowId });
+        trail("delete_row", table, true);
+        return json(res);
       }
       return json({ error: "Not found" }, 404);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       log.warn("internal.database.failed", "platform database op failed", { ownerId, table, error: msg });
+      // Failed mutations join the trail (browse GETs stay out).
+      if (request.method === "POST" || request.method === "DELETE") {
+        const action = rowId ? "delete_row" : isRowsList ? "insert_row" : request.method === "DELETE" ? "drop_table" : "create_table";
+        trail(action, table, false, msg);
+      }
       return json({ error: msg }, 400);
     }
   }
@@ -712,7 +771,82 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
       .orderBy(desc(runs.createdAt), desc(runs.id))
       .limit(limit)
       .offset(offset);
-    return new Response(JSON.stringify(rows), { status: 200, headers: { "content-type": "application/json" } });
+    // D1 defaults stamp UTC "YYYY-MM-DD HH:MM:SS" — hand clients real ISO-8601
+    // (with the Z the naive `new Date()` parse would otherwise miss).
+    const iso = (v: string) => (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(v) ? `${v.replace(" ", "T")}Z` : v);
+    return new Response(JSON.stringify(rows.map((r) => ({ ...r, createdAt: iso(r.createdAt) }))), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  // In-flight runs (started, no run.finished yet) for the Runs realtime
+  // surface. `journals` has no owner column, so tenant scoping is an explicit
+  // instance allowlist from the API (`instance_ids`; omit = admin, all
+  // tenants). The 30-minute window drops orphans from crashed/evicted runs —
+  // parked flows always write run.finished before waitForEvent, so they never
+  // look "running" here.
+  if (request.method === "GET" && url.pathname === "/internal/journals/running") {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const allow = new Set((url.searchParams.get("instance_ids") ?? "").split(",").filter(Boolean).slice(0, 2000));
+    const db = createEngineDb(env.DB);
+    const inFlight = await db
+      .select({
+        runId: journals.id,
+        instanceId: journals.instanceId,
+        turn: journals.turn,
+        createdAt: journals.createdAt,
+      })
+      .from(journals)
+      .where(
+        and(
+          eq(journals.nodeId, "run.started"),
+          eq(journals.status, "running"),
+          sql`${journals.createdAt} >= datetime('now', '-30 minutes')`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM journals f
+            WHERE f.instance_id = ${journals.instanceId}
+              AND f.node_id = 'run.finished'
+              AND f.turn = ${journals.turn}
+              AND f.id > ${journals.id}
+          )`,
+        ),
+      )
+      .orderBy(desc(journals.id))
+      .limit(100);
+    const allowed = allow.size > 0 ? inFlight.filter((r) => allow.has(r.instanceId)) : inFlight;
+    // Latest journal row per instance = current state (node, status, output).
+    const current = new Map<string, { nodeId: string; status: string; outputJson: string }>();
+    await Promise.all(
+      allowed.map(async (r) => {
+        const rows = await db
+          .select({ nodeId: journals.nodeId, status: journals.status, outputJson: journals.outputJson })
+          .from(journals)
+          .where(eq(journals.instanceId, r.instanceId))
+          .orderBy(desc(journals.id))
+          .limit(1);
+        if (rows[0]) current.set(r.instanceId, rows[0]);
+      }),
+    );
+    const iso = (v: string) => (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(v) ? `${v.replace(" ", "T")}Z` : v);
+    const payload = allowed.map((r) => {
+      const cur = current.get(r.instanceId);
+      return {
+        runId: r.runId,
+        instanceId: r.instanceId,
+        turn: r.turn,
+        startedAt: iso(r.createdAt),
+        currentNode: cur?.nodeId ?? null,
+        currentStatus: cur?.status ?? null,
+        currentOutput: cur?.outputJson ?? null,
+      };
+    });
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   }
 
   // Single-node test — executes one block in isolation for the binding picker.

@@ -93,6 +93,7 @@ export interface DataStoreStub {
   query(req: DataStoreQueryReq): Promise<{ rows: unknown[] }>;
   listTables(req: { ownerId: string }): Promise<{ tables: string[] }>;
   listTableInfos(req: { ownerId: string }): Promise<{ tables: ImportTableInfo[] }>;
+  usage(req: { ownerId: string }): Promise<{ bytesUsed: number; quotaBytes: number; tables: number; rows: number }>;
   getTableInfo(req: { ownerId: string; tableName: string }): Promise<ImportTableInfo | null>;
   createTable(req: { ownerId: string; tableName: string; columns: unknown }): Promise<ImportTableInfo>;
   dropTable(req: { ownerId: string; tableName: string }): Promise<{ ok: true; removed: number }>;

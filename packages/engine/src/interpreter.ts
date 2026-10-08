@@ -13,6 +13,7 @@ import type {
   CallFlowResult,
   ExecutorRegistry,
   Journal,
+  NodeAttemptInfo,
   NodeResult,
   NodeStartInfo,
   RunContext,
@@ -33,6 +34,9 @@ export interface InterpreterOptions {
   onNode?: (result: NodeResult) => void;
   /** Fired just before a node starts (live execution tracing). */
   onNodeStart?: (info: NodeStartInfo) => void;
+  /** Fired for each failed attempt that will be retried (attempts are journaled
+   *  by the host so retry behavior shows up in run timelines). */
+  onNodeAttempt?: (info: NodeAttemptInfo) => void;
   /** 0-based turn counter (0 = initial run, 1..n = event resumes). */
   turn?: number;
   log?: (msg: string) => void;
@@ -70,6 +74,7 @@ export class Interpreter {
   private cancelCheck?: () => Promise<boolean>;
   private onNode?: (r: NodeResult) => void;
   private onNodeStart?: (info: NodeStartInfo) => void;
+  private onNodeAttempt?: (info: NodeAttemptInfo) => void;
   private turn: number;
   private log: (msg: string) => void;
   private resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
@@ -88,6 +93,7 @@ export class Interpreter {
     this.cancelCheck = options.cancelCheck;
     this.onNode = options.onNode;
     this.onNodeStart = options.onNodeStart;
+    this.onNodeAttempt = options.onNodeAttempt;
     this.turn = options.turn ?? 0;
     this.log = options.log ?? (() => {});
     this.resolveFlow = options.resolveFlow;
@@ -257,8 +263,10 @@ export class Interpreter {
           break;
         } catch (err) {
           if (attempt < retryCount) {
+            const message = err instanceof Error ? err.message : String(err);
             const delayMs = retryBackoff === "exponential" ? 1000 * Math.pow(2, attempt) : 1000;
-            this.log(`Node ${node.type} attempt ${attempt + 1}/${retryCount + 1} failed, retrying in ${delayMs}ms: ${err instanceof Error ? err.message : String(err)}`);
+            this.log(`Node ${node.type} attempt ${attempt + 1}/${retryCount + 1} failed, retrying in ${delayMs}ms: ${message}`);
+            this.onNodeAttempt?.({ nodeId, nodeType, attempt, maxAttempts: retryCount + 1, error: message, fromEdge, turn: this.turn });
             await new Promise((r) => setTimeout(r, delayMs));
             continue;
           }

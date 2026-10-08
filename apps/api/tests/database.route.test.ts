@@ -4,7 +4,7 @@ import { databaseRoute } from "../src/modules/database/database.route";
 import type { Env } from "../src/env";
 import type { AuthUser } from "../src/middleware/auth";
 
-const connService = vi.hoisted(() => ({ getConnectionService: vi.fn() }));
+const connService = vi.hoisted(() => ({ getConnectionService: vi.fn(), listConnectionsService: vi.fn() }));
 vi.mock("../src/modules/connections/connections.service", () => connService);
 
 type Vars = { user?: AuthUser; rbac?: unknown; validated_json?: unknown };
@@ -37,6 +37,7 @@ const jsonRes = (body: unknown, status = 200) =>
 describe("databaseRoute (platform database browser facade)", () => {
   beforeEach(() => {
     (connService.getConnectionService as ReturnType<typeof vi.fn>).mockReset();
+    (connService.listConnectionsService as ReturnType<typeof vi.fn>).mockReset();
   });
 
   it("401 when unauthenticated", async () => {
@@ -102,6 +103,7 @@ describe("databaseRoute (platform database browser facade)", () => {
 describe("databaseRoute — create / rows", () => {
   beforeEach(() => {
     (connService.getConnectionService as ReturnType<typeof vi.fn>).mockReset();
+    (connService.listConnectionsService as ReturnType<typeof vi.fn>).mockReset();
   });
 
   it("forwards the table definition on create and relays the engine 201", async () => {
@@ -146,5 +148,73 @@ describe("databaseRoute — create / rows", () => {
     expect(res.status).toBe(201);
     const [, init] = engineFetch.mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ values: { id: 7, note: "hi" } });
+  });
+});
+describe("databaseRoute /trail (rail Database card aggregate)", () => {
+  beforeEach(() => {
+    (connService.getConnectionService as ReturnType<typeof vi.fn>).mockReset();
+    (connService.listConnectionsService as ReturnType<typeof vi.fn>).mockReset();
+  });
+
+  it("401 when unauthenticated", async () => {
+    const { call } = makeApp(async () => jsonRes({}));
+    const res = await call("/database/trail");
+    expect(res.status).toBe(401);
+  });
+
+  it("aggregates per-database usage + a 7-day trail summary", async () => {
+    connService.listConnectionsService.mockResolvedValue([
+      { id: "p1", ownerId: "u1", name: "Analytics", type: "platform" },
+      { id: "byod", ownerId: "u1", name: "External", type: "postgres" },
+    ]);
+    const { call, engineFetch } = makeApp(
+      async (input) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes("/internal/database/usage")) {
+          const conn = new URL(url).searchParams.get("connection");
+          return jsonRes({ bytesUsed: conn === "p1" ? 500 : 100, quotaBytes: 10 * 1024 * 1024 * 1024, tables: 2, rows: 9 });
+        }
+        if (url.includes("/internal/database/events")) {
+          return jsonRes([
+            { id: 7, connection: "platform", action: "sql", tableName: null, ok: 0, error: "boom", at: new Date().toISOString() },
+            { id: 6, connection: "p1", action: "insert_row", tableName: "orders", ok: 1, error: null, at: new Date(Date.now() - 86400000).toISOString() },
+          ]);
+        }
+        return jsonRes({});
+      },
+      { user: USER },
+    );
+    const res = await call("/database/trail");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      databases: Array<{ id: string; name: string; bytesUsed: number; quotaBytes: number }>;
+      events: Array<{ id: number }>;
+      summary: { today: number; failedToday: number; days: Array<{ d: string; n: number }> };
+    };
+    expect(body.databases.map((d) => d.id)).toEqual(["platform", "p1"]);
+    expect(body.databases[1]).toMatchObject({ name: "Analytics", bytesUsed: 500, quotaBytes: 10 * 1024 * 1024 * 1024 });
+    expect(body.summary.days).toHaveLength(7);
+    expect(body.summary.today).toBe(1);
+    expect(body.summary.failedToday).toBe(1);
+    expect(body.events).toHaveLength(2);
+    // owner force-scoped on every engine call; BYOD connections skipped
+    for (const [url] of engineFetch.mock.calls as Array<[string]>) {
+      expect(url).toContain("owner_id=u1");
+    }
+    expect((engineFetch.mock.calls as Array<[string]>).some(([u]) => u.includes("byod"))).toBe(false);
+  });
+
+  it("degrades to the built-in store when the engine is down", async () => {
+    connService.listConnectionsService.mockResolvedValue([]);
+    const { call } = makeApp(async () => {
+      throw new Error("engine unreachable");
+    }, { user: USER });
+    const res = await call("/database/trail");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { databases: Array<{ id: string; bytesUsed: number }>; events: unknown[] };
+    expect(body.databases).toEqual([
+      { id: "platform", name: "Platform (default)", bytesUsed: 0, quotaBytes: 10 * 1024 * 1024 * 1024, tables: 0, rows: 0 },
+    ]);
+    expect(body.events).toEqual([]);
   });
 });

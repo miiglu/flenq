@@ -6,6 +6,7 @@ import {
   platformQuerySql,
   planWatchEvents,
   listTablesSql,
+  usageSql,
   getTableSql,
   createTableSql,
   dropTableSql,
@@ -92,6 +93,11 @@ export class DataStoreV2 extends DurableObject<Env> {
   /** Rich table list for the Database section (definitions + inferred, with counts). */
   async listTableInfos(req: { ownerId: string }): Promise<{ tables: TableInfo[] }> {
     return listTablesSql(this.sql, req.ownerId);
+  }
+
+  /** Quota + totals snapshot for one database (rail Database card). */
+  async usage(req: { ownerId: string }): Promise<{ bytesUsed: number; quotaBytes: number; tables: number; rows: number }> {
+    return usageSql(this.sql, req.ownerId);
   }
 
   async getTableInfo(req: { ownerId: string; tableName: string }): Promise<TableInfo | null> {

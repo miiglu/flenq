@@ -31,15 +31,19 @@ function timeAgo(iso: string): string {
  */
 export function FlowRail({
   runs,
+  running,
   stats,
   agentNames,
 }: {
   runs: RunRecord[];
+  /** In-flight runs — shown live in Health + pinned atop Recent activity. */
+  running?: RunRecord[];
   /** Omit to hide the statistics rows (Health dot still renders). */
   stats?: FlowRailStats | null;
   agentNames?: Map<string, string>;
 }) {
   const navigate = useNavigate();
+  const live = running ?? [];
 
   const todayKey = new Date().toDateString();
   const todayFails = runs.filter((r) => r.status === "error" && new Date(r.createdAt).toDateString() === todayKey).length;
@@ -88,7 +92,7 @@ export function FlowRail({
     };
   }, [runs]);
 
-  const feed = runs.slice(0, 6);
+  const feed = [...live.slice(0, 3), ...runs].slice(0, 6);
 
   return (
     <>
@@ -107,15 +111,20 @@ export function FlowRail({
             {todayFails ? `${todayFails} failure${todayFails === 1 ? "" : "s"} today` : "All good"}
           </span>
         </div>
-        {stats ? (
+        {running !== undefined && (
           <div style={{ marginTop: "0.75rem" }}>
+            <RailStat label="Running now" value={live.length} />
+          </div>
+        )}
+        {stats ? (
+          <div style={{ marginTop: running !== undefined ? 0 : "0.75rem" }}>
             <RailStat label="Flows" value={stats.total} />
             <RailStat label="Live" value={stats.live} />
             <RailStat label="Drafts" value={stats.drafts} />
             <RailStat label="Instances" value={stats.instances} />
           </div>
         ) : (
-          <div style={{ marginTop: "0.75rem" }}>
+          <div style={{ marginTop: running !== undefined ? 0 : "0.75rem" }}>
             <RailStat label="Runs · 7d" value={winTotal} />
             <RailStat label="Failed" value={winFail} tone={winFail > 0 ? "danger" : undefined} />
             {winPct !== null && <RailStat label="Success rate" value={`${winPct}%`} />}
@@ -225,7 +234,12 @@ export function FlowRail({
                   height: 7,
                   borderRadius: "50%",
                   flexShrink: 0,
-                  background: r.status === "error" ? "var(--cds-support-error)" : "var(--cds-support-success)",
+                  background:
+                    r.status === "error"
+                      ? "var(--cds-support-error)"
+                      : r.status === "running"
+                        ? "var(--cds-info, #0f62fe)"
+                        : "var(--cds-support-success)",
                 }}
               />
               <span
@@ -244,6 +258,9 @@ export function FlowRail({
               </span>
               {r.status === "error" && (
                 <span style={{ fontSize: "0.625rem", fontWeight: 700, color: "var(--cds-support-error)" }}>FAIL</span>
+              )}
+              {r.status === "running" && (
+                <span style={{ fontSize: "0.625rem", fontWeight: 700, color: "var(--cds-info, #0f62fe)" }}>LIVE</span>
               )}
               <span style={{ fontSize: "0.6875rem", color: "var(--cds-text-secondary)", flexShrink: 0 }}>{timeAgo(r.createdAt)}</span>
             </button>

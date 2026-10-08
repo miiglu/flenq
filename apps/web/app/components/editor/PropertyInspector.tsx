@@ -1,4 +1,4 @@
-import { Button, InlineNotification, Stack, Tile, CodeSnippet, TextInput } from "@carbon/react";
+import { Button, InlineNotification, Stack, Tile, CodeSnippet, TextInput, NumberInput, Dropdown } from "@carbon/react";
 import { TrashCan, Close, Download as ExportIcon, ImportExport, TestTool } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import type { FlowNode } from "@flenq/shared";
@@ -357,6 +357,41 @@ export function PropertyInspector({
               )}
             </>
           )}
+          {/* Retries — engine-level (interpreter.ts reads retryCount/retryBackoff
+              from resolved config; 0-5 attempts, fixed 1s or exponential backoff). */}
+          <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", paddingTop: "0.75rem" }}>
+            <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.5rem" }}>
+              Retries
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+              <NumberInput
+                id={`${node.id}-retry-count`}
+                label="Retries"
+                min={0}
+                max={5}
+                step={1}
+                value={Number(node.config.retryCount ?? 0) || 0}
+                onChange={(_e, { value: v }) =>
+                  onChange({ config: { ...node.config, retryCount: Math.max(0, Math.min(5, Number(v) || 0)) } })
+                }
+                helperText="0 = no retry"
+                size="sm"
+                hideSteppers={false}
+              />
+              <Dropdown
+                id={`${node.id}-retry-backoff`}
+                titleText=""
+                label="Backoff"
+                items={["fixed", "exponential"]}
+                selectedItem={node.config.retryBackoff === "exponential" ? "exponential" : "fixed"}
+                onChange={({ selectedItem }) => onChange({ config: { ...node.config, retryBackoff: selectedItem ?? "fixed" } })}
+                size="sm"
+              />
+            </div>
+            <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: "0.4rem 0 0" }}>
+              Failed attempts are journaled and appear live in the run timeline. Backoff delays between retries: fixed 1s, exponential 1s, 2s, 4s…
+            </p>
+          </div>
           {lastOutput !== undefined && (
             <div style={{ background: "var(--cds-layer-02)", border: "1px solid var(--cds-border-subtle-01)", borderRadius: 4, padding: "0.5rem" }}>
               <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.35rem" }}>Last test output</div>

@@ -52,6 +52,8 @@ export const runs = sqliteTable(
     status: text("status").notNull().default("success"),
     error: text("error"),
     failedNode: text("failed_node"),
+    /** Failed attempts that were retried during the run (sum across nodes). */
+    retries: integer("retries").notNull().default(0),
     turn: integer("turn").notNull().default(0),
     durationMs: integer("duration_ms").notNull().default(0),
     startedAt: text("started_at").notNull(),
@@ -97,3 +99,31 @@ export const dataQuota = sqliteTable(
 
 export type DataRecord = typeof dataRecords.$inferSelect;
 export type NewDataRecord = typeof dataRecords.$inferInsert;
+
+/**
+ * `db_events` — the database activity trail behind the rail's Database card.
+ * One row per platform-DB action (query / sql / create / drop / insert /
+ * delete), written fire-and-forget by the engine's `/internal/database/*`
+ * bridge — observability must never block a database operation. Reads are
+ * owner-filtered at the engine (no cross-D1 join).
+ */
+export const dbEvents = sqliteTable(
+  "db_events",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    ownerId: text("owner_id"),
+    /** Connection scope: "platform" (built-in) or a platform connection id. */
+    connection: text("connection").notNull().default("platform"),
+    /** query | sql | create_table | drop_table | insert_row | delete_row */
+    action: text("action").notNull(),
+    tableName: text("table_name"),
+    ok: integer("ok").notNull().default(1),
+    error: text("error"),
+    at: text("at").notNull(),
+    createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  },
+  (t) => [index("idx_db_events_owner").on(t.ownerId, t.at)],
+);
+
+export type DbEventRow = typeof dbEvents.$inferSelect;
+export type NewDbEventRow = typeof dbEvents.$inferInsert;

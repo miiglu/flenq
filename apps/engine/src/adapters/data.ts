@@ -26,7 +26,8 @@ type MySqlConn = {
 import * as schema from "../db/schema";
 import { dataRecords, dataQuota } from "../db/schema";
 
-const DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024;
+/** 10 GB per platform database — product limit, enforced in the DataStore DO. */
+const DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
 
 export const resolversLog = createLogger({ service: "engine" });
 

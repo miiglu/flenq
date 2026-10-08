@@ -6,6 +6,7 @@ import {
   platformStoreSql,
   createTableSql,
   listTablesSql,
+  usageSql,
   getTableSql,
   dropTableSql,
   listRowsSql,
@@ -328,5 +329,22 @@ describe("platform table definitions + schema browser (node:sqlite in-memory)", 
       const idx = sql.exec("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_t_a'").toArray();
       expect(idx.length).toBe(0);
     });
+  });
+});
+describe("usageSql (quota snapshot for the rail Database card)", () => {
+  it("reports bytes used, the 10 GB cap, and table/row totals per owner", async () => {
+    const sql = memStore();
+    createTableSql(sql, "o1", "orders", [{ name: "id", type: "number" }]);
+    await platformStoreSql(sql, { ownerId: "o1", tableName: "orders", operation: "insert", values: { id: 1 } });
+    await platformStoreSql(sql, { ownerId: "o1", tableName: "notes", operation: "insert", values: { text: "hi" } });
+
+    const u = usageSql(sql, "o1");
+    expect(u.quotaBytes).toBe(10 * 1024 * 1024 * 1024);
+    expect(u.bytesUsed).toBeGreaterThan(0);
+    expect(u.tables).toBe(2);
+    expect(u.rows).toBe(2);
+
+    // owner scoping: another owner sees a clean slate
+    expect(usageSql(sql, "o2")).toEqual({ bytesUsed: 0, quotaBytes: 10 * 1024 * 1024 * 1024, tables: 0, rows: 0 });
   });
 });

@@ -41,11 +41,20 @@ describe("runs.recordRun", () => {
       status: "error",
       error: "boom",
       failedNode: "n_h1",
+      retries: 0,
       turn: 2,
       durationMs: 123,
       startedAt: "2026-10-07T00:00:00.000Z",
     });
     expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("stamps the retry count onto the row", async () => {
+    const run = vi.fn().mockResolvedValue(undefined);
+    const { values } = stubDb(run);
+    recordRun({ insert: vi.fn().mockReturnValue({ values }) } as unknown as EngineDb, { ...base, status: "success", retries: 3 });
+    await flush();
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ retries: 3 }));
   });
 
   it("nulls optional fields", async () => {

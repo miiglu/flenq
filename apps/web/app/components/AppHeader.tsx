@@ -11,18 +11,13 @@ import {
   MenuItem,
   Tag,
 } from "@carbon/react";
-import { Sun, Moon, UserAvatar, Settings, Logout } from "@carbon/icons-react";
+import { UserAvatar, Settings, Logout } from "@carbon/icons-react";
 import { currentUser, signOut } from "~/lib/auth";
 import type { AppTheme } from "~/lib/theme";
+import { ThemeToggle, HeaderThemeToggle } from "~/components/ThemeToggle";
 
-/** Theme toggle global action (shared by dashboard/settings/editor headers). */
-export function ThemeToggle({ theme, onToggle }: { theme: AppTheme; onToggle: () => void }) {
-  return (
-    <HeaderGlobalAction aria-label="Toggle theme" tooltipAlignment="end" onClick={onToggle}>
-      {theme === "white" ? <Moon size={20} /> : <Sun size={20} />}
-    </HeaderGlobalAction>
-  );
-}
+/** Shared pill theme switch (one design for the whole app). */
+export { ThemeToggle, HeaderThemeToggle };
 
 /**
  * Profile menu — Carbon-native: HeaderGlobalAction with the UserAvatar icon
@@ -119,7 +114,7 @@ export function AppHeader({
         </HeaderMenuItem>
       </HeaderNavigation>
       <HeaderGlobalBar>
-        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+        <HeaderThemeToggle theme={theme} onToggle={onToggleTheme} />
         <ProfileMenu />
       </HeaderGlobalBar>
     </Header>

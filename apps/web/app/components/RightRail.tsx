@@ -20,10 +20,10 @@ export function ContentWithRail({
 }) {
   return (
     <div style={{ display: "flex", gap: "2rem", alignItems: "flex-start", flexWrap: "wrap", width: "100%" }}>
-      <div style={{ flex: "1 1 640px", minWidth: 0 }}>{children}</div>
+      <div style={{ flex: "1 1 580px", minWidth: 0 }}>{children}</div>
       <aside
         style={{
-          flex: "0 0 340px",
+          flex: "0 0 400px",
           position: "sticky",
           top: stickyTop,
           display: "flex",
@@ -38,21 +38,24 @@ export function ContentWithRail({
 }
 
 /** One card in the rail — a Carbon Tile with a small section heading. */
-export function RailCard({ title, children }: { title: string; children: ReactNode }) {
+export function RailCard({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <Tile style={{ padding: "1rem" }}>
-      <p
-        style={{
-          fontSize: "0.6875rem",
-          fontWeight: 700,
-          letterSpacing: "0.06em",
-          textTransform: "uppercase",
-          color: "var(--cds-text-secondary)",
-          margin: "0 0 0.75rem",
-        }}
-      >zzv
-        {title}
-      </p>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+        <p
+          style={{
+            fontSize: "0.6875rem",
+            fontWeight: 700,
+            letterSpacing: "0.06em",
+            textTransform: "uppercase",
+            color: "var(--cds-text-secondary)",
+            margin: "0 0 0.75rem",
+          }}
+        >
+          {title}
+        </p>
+        {action}
+      </div>
       {children}
     </Tile>
   );

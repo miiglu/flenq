@@ -15,9 +15,13 @@ import {
   Heading,
   Link as CarbonLink,
 } from "@carbon/react";
-import { Sun, Moon, Menu, Close, ArrowRight } from "@carbon/icons-react";
+import { Menu, Close, ArrowRight } from "@carbon/icons-react";
 import { isAuthenticated } from "~/lib/auth";
 import { useAppTheme } from "~/lib/theme";
+import { ThemeToggle } from "~/components/ThemeToggle";
+
+/** Shared pill theme switch (one design for the whole app). */
+export { ThemeToggle };
 
 /** Site-wide marketing nav. Kept here so every page (not just the landing)
  *  stays consistent and the marketplace stays one click from anywhere. */
@@ -50,30 +54,6 @@ export const SITE_LINKS = [
   { href: "/use-cases", label: "Use cases" },
   { href: "/company", label: "Company" },
 ];
-
-/** Pill switch for light/dark, shared by every public page header. */
-export function ThemeToggle({ theme, onToggle }: { theme: "white" | "g100"; onToggle: () => void }) {
-  const isDark = theme === "g100";
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={isDark}
-      aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
-      title={isDark ? "Light theme" : "Dark theme"}
-      className={`flenq-theme-switch${isDark ? " is-dark" : ""}`}
-      onClick={onToggle}
-    >
-      <span className="flenq-theme-switch__knob" aria-hidden="true" />
-      <span className={`flenq-theme-switch__icon${!isDark ? " is-active" : ""}`} aria-hidden="true">
-        <Sun size={14} />
-      </span>
-      <span className={`flenq-theme-switch__icon${isDark ? " is-active" : ""}`} aria-hidden="true">
-        <Moon size={14} />
-      </span>
-    </button>
-  );
-}
 
 export function MarketingShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();

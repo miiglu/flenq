@@ -188,6 +188,19 @@ describe("Interpreter", () => {
     expect(journal[1]).toMatchObject({ nodeId: "b", fromEdge: "e1", turn: 3 });
   });
 
+  it("emits onNodeAttempt for each failed attempt that will be retried", async () => {
+    const attempts: Array<{ nodeId: string; attempt: number; maxAttempts: number; error: string }> = [];
+    // http_request with no url: requireField throws inside the executor on every
+    // attempt, which is what the retry loop wraps. One retry → one attempt event
+    // (the final failure travels via onNode instead).
+    const g = graph([{ id: "a", type: "http_request", config: { retryCount: 1 } }]);
+    const journal = await run(g, { onNodeAttempt: (info) => attempts.push(info) });
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({ nodeId: "a", attempt: 0, maxAttempts: 2 });
+    expect(attempts[0]!.error).toContain("url");
+    expect(journal[0]).toMatchObject({ nodeId: "a", success: false });
+  });
+
   it("visual on fabric of true/false: numeric equals routes true", async () => {
     const g = graph(
       [

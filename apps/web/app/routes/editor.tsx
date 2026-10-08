@@ -5,7 +5,7 @@ import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, Flow,
 import { InspectorShell } from "~/components/editor/InspectorShell";
 import { FlowTemplates } from "~/components/editor/FlowTemplates";
 import { TEMPLATES, type Template } from "~/components/editor/templates";
-import { ThemeToggle, ProfileMenu } from "~/components/AppHeader";
+import { HeaderThemeToggle, ProfileMenu } from "~/components/AppHeader";
 import { BlockPalette } from "~/components/editor/BlockPalette";
 import { PropertyInspector } from "~/components/editor/PropertyInspector";
 import { computeBindSources } from "~/components/editor/property-renderers/bindings";
@@ -1768,7 +1768,7 @@ export default function Editor() {
             </Button>
           </div>
           <HeaderGlobalBar>
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            <HeaderThemeToggle theme={theme} onToggle={toggleTheme} />
             <ProfileMenu />
           </HeaderGlobalBar>
         </Header>

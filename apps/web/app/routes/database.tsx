@@ -28,9 +28,12 @@ import {
   listTableRows,
   insertTableRow,
   deleteTableRow,
+  getDatabaseTrail,
 } from "~/lib/api";
 import { SqlConsole } from "~/components/database/SqlConsole";
-import type { ConnectionRecord, DatabaseTableInfo, TableColumn, TableColumnType, TableRowRecord } from "~/lib/api";
+import { DatabaseTrailCard } from "~/components/database/DatabaseTrailCard";
+import { ContentWithRail } from "~/components/RightRail";
+import type { ConnectionRecord, DatabaseTrail, DatabaseTableInfo, TableColumn, TableColumnType, TableRowRecord } from "~/lib/api";
 import { buildExportContent, downloadFile, fetchAllRows } from "~/lib/export";
 import type { ExportFormat } from "~/lib/export";
 import { AppHeader } from "~/components/AppHeader";
@@ -137,7 +140,19 @@ export default function Database() {
   const [exportSel, setExportSel] = useState<{ id: ExportFormat; text: string } | null>(null);
   const [exporting, setExporting] = useState(false);
 
+  const [trail, setTrail] = useState<DatabaseTrail | null>(null);
+  const [trailLoading, setTrailLoading] = useState(false);
+
+  const refreshTrail = useCallback(() => {
+    setTrailLoading(true);
+    getDatabaseTrail()
+      .then((t) => setTrail(t))
+      .catch(() => {})
+      .finally(() => setTrailLoading(false));
+  }, []);
+
   const refreshTables = useCallback(async () => {
+    void refreshTrail();
     try {
       const res = await listDatabaseTables(connId);
       setTables(res.tables);
@@ -146,7 +161,7 @@ export default function Database() {
       setError(e instanceof Error ? e.message : "Failed to list tables");
       return [];
     }
-  }, [connId]);
+  }, [connId, refreshTrail]);
 
   const loadRows = useCallback(
     async (table: DatabaseTableInfo, nextOffset: number) => {
@@ -186,6 +201,10 @@ export default function Database() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    refreshTrail();
+  }, [refreshTrail]);
 
   useEffect(() => {
     setTablesLoading(true);
@@ -408,13 +427,14 @@ export default function Database() {
     try {
       await insertTableRow(connId, selected.name, values);
       setRowOpen(false);
+      void refreshTrail();
       await loadRows(selected, offset);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to insert row");
     } finally {
       setBusy(false);
     }
-  }, [selected, displayColumns, rowValues, connId, loadRows, offset]);
+  }, [selected, displayColumns, rowValues, connId, loadRows, offset, refreshTrail]);
 
   const handleExport = useCallback(
     async (fmt: ExportFormat) => {
@@ -451,7 +471,8 @@ export default function Database() {
       <DashboardNav current="database" />
 
       <main style={{ padding: "7.5rem clamp(1.25rem, 6vw, 7rem) 3rem", background: "var(--cds-background)", minHeight: "100vh" }}>
-        <div style={{ maxWidth: 1200, width: "100%" }}>
+        <div style={{ width: "100%" }}>
+          <ContentWithRail stickyTop={104} rail={<DatabaseTrailCard trail={trail} onRefresh={refreshTrail} refreshing={trailLoading} />}>
           <Stack gap={6}>
             <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
               <div>
@@ -687,6 +708,7 @@ export default function Database() {
               />
             )}
           </Stack>
+          </ContentWithRail>
         </div>
       </main>
 

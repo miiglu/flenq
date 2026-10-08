@@ -3,7 +3,7 @@ import { createApiDb } from "../../db/client";
 import type { Env } from "../../env";
 import type { AuthUser } from "../../middleware/auth";
 import { hasPermission } from "../../rbac/roles";
-import { getConnectionService } from "../connections/connections.service";
+import { getConnectionService, listConnectionsService } from "../connections/connections.service";
 import { createTableSchema, insertRowSchema, listRowsQuerySchema, queryConsoleSchema, sqlConsoleSchema } from "./database.validator";
 
 type Variables = { user?: AuthUser; rbac?: unknown; validated_json?: unknown };
@@ -312,4 +312,125 @@ databaseRoute.openapi(sqlConsoleRoute, async (c) => {
   if (denied) return c.json(denied.body as never, denied.status as never);
   const body = c.req.valid("json");
   return engineProxy(c, "sql", "POST", { sql: body.sql });
+});
+const dbUsageSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  bytesUsed: z.number(),
+  quotaBytes: z.number(),
+  tables: z.number(),
+  rows: z.number(),
+});
+
+const dbEventSchema = z.object({
+  id: z.number(),
+  connection: z.string(),
+  action: z.string(),
+  tableName: z.string().nullable().optional(),
+  ok: z.number(),
+  error: z.string().nullable().optional(),
+  at: z.string(),
+});
+
+const trailRoute = createRoute({
+  method: "get",
+  path: "/trail",
+  tags: ["database"],
+  summary: "Per-database usage + 7-day activity trail (rail Database card)",
+  responses: {
+    200: {
+      description: "Trail",
+      content: {
+        "application/json": {
+          schema: z.object({
+            databases: z.array(dbUsageSchema),
+            events: z.array(dbEventSchema),
+            summary: z.object({
+              today: z.number(),
+              failedToday: z.number(),
+              days: z.array(z.object({ d: z.string(), n: z.number() })),
+            }),
+          }),
+        },
+      },
+    },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+  },
+});
+
+databaseRoute.openapi(trailRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "records:manage:own")) return c.json({ error: "Forbidden" } as never, 403);
+  const apiDb = createApiDb(c.env.DB);
+  const conns = await listConnectionsService(apiDb, user);
+  const targets = [
+    { id: "platform", name: "Platform (default)" },
+    ...(conns as Array<{ id: string; name: string; type: string }>)
+      .filter((r) => r.type === "platform")
+      .map((r) => ({ id: r.id, name: r.name })),
+  ];
+
+  const call = async (path: string, params: Record<string, string>): Promise<unknown> => {
+    const qs = new URLSearchParams({ owner_id: user.id, ...params });
+    const res = await c.env.ENGINE.fetch(`https://api/internal/database/${path}?${qs.toString()}`, {
+      headers: { "x-flenq-internal-token": c.env.INTERNAL_TOKEN ?? "" },
+    });
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  };
+
+  const since = new Date(Date.now() - 7 * 86400000).toISOString();
+  const [databases, eventsRaw] = await Promise.all([
+    Promise.all(
+      targets.map(async (t) => {
+        const u = (await call("usage", { connection: t.id }).catch(() => null)) as {
+          bytesUsed?: number;
+          quotaBytes?: number;
+          tables?: number;
+          rows?: number;
+        } | null;
+        return {
+          id: t.id,
+          name: t.name,
+          bytesUsed: u?.bytesUsed ?? 0,
+          quotaBytes: u?.quotaBytes ?? 10 * 1024 * 1024 * 1024,
+          tables: u?.tables ?? 0,
+          rows: u?.rows ?? 0,
+        };
+      }),
+    ),
+    (await call("events", { since, limit: "500" }).catch(() => [])) as Array<{
+      id: number;
+      connection: string;
+      action: string;
+      tableName?: string | null;
+      ok: number;
+      error?: string | null;
+      at: string;
+    }>,
+  ]);
+
+  const events = Array.isArray(eventsRaw) ? eventsRaw : [];
+  // 7-day buckets (UTC day keys) + today counters over the full window.
+  const days: Array<{ d: string; n: number }> = [];
+  const now = new Date();
+  for (let i = 6; i >= 0; i--) {
+    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
+    days.push({ d: day.toISOString().slice(5, 10), n: 0 });
+  }
+  const todayKey = days[days.length - 1]?.d ?? "";
+  let today = 0;
+  let failedToday = 0;
+  for (const e of events) {
+    const key = String(e.at ?? "").slice(5, 10);
+    const bucket = days.find((b) => b.d === key);
+    if (bucket) bucket.n += 1;
+    if (key === todayKey) {
+      today += 1;
+      if (!e.ok) failedToday += 1;
+    }
+  }
+  return c.json({ databases, events: events.slice(0, 40), summary: { today, failedToday, days } } as never);
 });

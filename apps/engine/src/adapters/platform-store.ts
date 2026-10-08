@@ -16,7 +16,8 @@ export interface SqlLike {
   exec(query: string, ...params: unknown[]): SqlCursor;
 }
 
-export const DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024;
+/** 10 GB per platform database — product limit, enforced in the DataStore DO. */
+export const DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
 
 export interface StoreReq {
   ownerId: string;
@@ -456,6 +457,21 @@ export function listTablesSql(sql: SqlLike, ownerId: string): { tables: TableInf
   }
   tables.sort((a, b) => a.name.localeCompare(b.name));
   return { tables };
+}
+
+/** Quota snapshot + totals for one platform database (rail Database card). */
+export function usageSql(sql: SqlLike, ownerId: string): { bytesUsed: number; quotaBytes: number; tables: number; rows: number } {
+  ensureSchemaSql(sql);
+  const bytes = currentQuota(sql, ownerId);
+  const t = sql
+    .exec(
+      "SELECT COUNT(*) AS c FROM (SELECT table_name FROM data_tables WHERE owner_id = ? UNION SELECT DISTINCT table_name FROM data_records WHERE owner_id = ?)",
+      ownerId,
+      ownerId,
+    )
+    .toArray() as Array<{ c: number }>;
+  const r = sql.exec("SELECT COUNT(*) AS c FROM data_records WHERE owner_id = ?", ownerId).toArray() as Array<{ c: number }>;
+  return { bytesUsed: bytes, quotaBytes: DEFAULT_QUOTA_BYTES, tables: Number(t[0]?.c ?? 0), rows: Number(r[0]?.c ?? 0) };
 }
 
 /** Table metadata + row count; null only when the table is neither defined nor used. */

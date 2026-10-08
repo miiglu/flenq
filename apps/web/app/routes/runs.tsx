@@ -21,7 +21,7 @@ import {
   Modal,
 } from "@carbon/react";
 import { ArrowRight, ArrowLeft } from "@carbon/icons-react";
-import { listRuns, listJournals, getAgent, listAgents } from "~/lib/api";
+import { listRuns, listRunningRuns, listJournals, getAgent, listAgents } from "~/lib/api";
 import type { RunRecord, JournalRecord, AgentRecord } from "~/lib/api";
 import { AppHeader } from "~/components/AppHeader";
 import { DashboardNav } from "~/components/DashboardNav";
@@ -44,9 +44,10 @@ function fmtTime(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
-const STATUS_TAG: Record<string, { label: string; kind: "green" | "red" }> = {
+const STATUS_TAG: Record<string, { label: string; kind: "green" | "red" | "teal" }> = {
   success: { label: "Success", kind: "green" },
   error: { label: "Error", kind: "red" },
+  running: { label: "Running", kind: "teal" },
 };
 
 export default function Runs() {
@@ -56,6 +57,7 @@ export default function Runs() {
   const agentId = searchParams.get("agent");
 
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [running, setRunning] = useState<RunRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [failuresOnly, setFailuresOnly] = useState(true);
@@ -86,24 +88,31 @@ export default function Runs() {
   }, []);
 
   const railNames = useMemo(() => new Map(railAgents.map((a) => [a.id, a.name])), [railAgents]);
-  const rail = <FlowRail runs={railRuns} agentNames={railNames} />;
+  const rail = <FlowRail runs={railRuns} running={running} agentNames={railNames} />;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const rows = await listRuns({
-        agentId: agentId ?? undefined,
-        status: failuresOnly ? "error" : undefined,
-        limit: 100,
-      });
-      setRuns(Array.isArray(rows) ? rows : []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load runs");
-    } finally {
-      setLoading(false);
-    }
-  }, [agentId, failuresOnly]);
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setLoading(true);
+      setError(null);
+      try {
+        const [rows, runRows] = await Promise.all([
+          listRuns({
+            agentId: agentId ?? undefined,
+            status: failuresOnly ? "error" : undefined,
+            limit: 100,
+          }),
+          listRunningRuns().catch(() => [] as RunRecord[]),
+        ]);
+        setRuns(Array.isArray(rows) ? rows : []);
+        setRunning(Array.isArray(runRows) ? runRows : []);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Failed to load runs");
+      } finally {
+        if (!opts?.silent) setLoading(false);
+      }
+    },
+    [agentId, failuresOnly],
+  );
 
   useEffect(() => {
     if (!isAuthenticated()) {
@@ -112,6 +121,23 @@ export default function Runs() {
     }
     void load();
   }, [load, navigate]);
+
+  // Realtime (Option A): silent refresh every 8s while the tab is visible —
+  // hidden tabs skip it entirely, so an idle tab costs ~0 rows read.
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if (!document.hidden) void load({ silent: true });
+    }, 8000);
+    return () => clearInterval(iv);
+  }, [load]);
+
+  // Live duration tick for in-flight rows (off when nothing is running).
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (running.length === 0) return;
+    const iv = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(iv);
+  }, [running.length]);
 
   useEffect(() => {
     if (!agentId) {
@@ -147,17 +173,38 @@ export default function Runs() {
     }
   }, []);
 
+  // Live timeline: while a RUNNING run's timeline is open, re-poll journals
+  // every 2s (visible tabs only) so node states and outputs land in realtime.
+  // The SSE journal stream still works untouched — polling here is deliberate:
+  // the modal is short-lived and the SSE loop polls D1 continuously per viewer.
+  useEffect(() => {
+    if (!selected || selected.status !== "running") return;
+    const iv = setInterval(() => {
+      if (document.hidden) return;
+      void listJournals(selected.instanceId, 100)
+        .then((rows) => setTimeline([...(Array.isArray(rows) ? rows : [])].reverse()))
+        .catch(() => {
+          /* keep last good timeline */
+        });
+    }, 2000);
+    return () => clearInterval(iv);
+  }, [selected]);
+
   const headers = useMemo(
     () => [
       { key: "started", header: "Started" },
       { key: "status", header: "Status" },
-      { key: "failedNode", header: "Failed node" },
+      { key: "failedNode", header: "Failed / current node" },
       { key: "duration", header: "Duration" },
+      { key: "retries", header: "Retries" },
       { key: "instance", header: "Instance" },
       { key: "actions", header: "" },
     ],
     [],
   );
+
+  // In-flight runs pinned above finished ones.
+  const displayRows = useMemo(() => [...running, ...runs], [running, runs]);
 
   return (
     <Theme theme={theme}>
@@ -188,7 +235,7 @@ export default function Runs() {
                 <InlineLoading description="Loading runs…" />
               </div>
             ) : (
-              <DataTable rows={runs.map((r) => ({ id: String(r.id) })) as never} headers={headers as never}>
+              <DataTable rows={displayRows.map((r) => ({ id: String(r.id) })) as never} headers={headers as never}>
                 {({ rows: trows, getHeaderProps, getTableProps, getRowProps }) => (
                   <TableContainer title="" description="">
                     <TableToolbar>
@@ -214,19 +261,21 @@ export default function Runs() {
                         </TableHead>
                         <TableBody>
                           {trows.map((tr) => {
-                            const run = runs.find((r) => String(r.id) === tr.id);
+                            const run = displayRows.find((r) => String(r.id) === tr.id);
                             if (!run) return null;
                             const rp = getRowProps({ row: tr }) as Record<string, unknown>;
                             const { key: _rk, ...rowRest } = rp;
                             const tag = STATUS_TAG[run.status] ?? { label: run.status, kind: "gray" as const };
+                            const isRunning = run.status === "running";
                             return (
                               <TableRow key={run.id} {...(rowRest as object)}>
                                 <TableCell>{fmtTime(run.startedAt)}</TableCell>
                                 <TableCell>
                                   <Tag type={tag.kind as never} size="sm">{tag.label}</Tag>
                                 </TableCell>
-                                <TableCell>{run.failedNode ?? (run.status === "error" ? "run error" : "n/a")}</TableCell>
-                                <TableCell>{fmtDuration(run.durationMs)}</TableCell>
+                                <TableCell>{run.failedNode ?? (run.status === "error" ? "run error" : isRunning ? "…" : "n/a")}</TableCell>
+                                <TableCell>{isRunning ? fmtDuration(Math.max(0, now - Date.parse(run.startedAt))) : fmtDuration(run.durationMs)}</TableCell>
+                                <TableCell>{isRunning ? "—" : run.retries}</TableCell>
                                 <TableCell style={{ fontFamily: "monospace", fontSize: "0.75rem" }}>{run.instanceId}</TableCell>
                                 <TableCell>
                                   <Button kind="ghost" size="sm" renderIcon={ArrowRight} onClick={() => void openRun(run)}>
@@ -239,7 +288,7 @@ export default function Runs() {
                         </TableBody>
                       </Table>
                     </div>
-                    {runs.length === 0 && (
+                    {displayRows.length === 0 && (
                       <div style={{ padding: "2rem", textAlign: "center", color: "var(--cds-text-secondary)", fontSize: "0.875rem" }}>
                         {failuresOnly ? "No failures. Uncheck “Failures only” to see all runs." : "No runs yet — runs appear here once a flow executes."}
                       </div>
@@ -257,13 +306,18 @@ export default function Runs() {
         size="lg"
         onRequestClose={() => setSelected(null)}
         onRequestSubmit={() => setSelected(null)}
-        modalHeading={selected ? `Run timeline · ${selected.status === "error" ? "failed" : "ok"}` : "Run timeline"}
+        modalHeading={
+          selected
+            ? `Run timeline · ${selected.status === "running" ? "running" : selected.status === "error" ? "failed" : "ok"}`
+            : "Run timeline"
+        }
         primaryButtonText="Close"
       >
         {selected && (
           <Stack gap={3}>
             <p style={{ color: "var(--cds-text-secondary)", fontSize: "0.8125rem", margin: 0 }}>
-              {fmtTime(selected.startedAt)} · turn {selected.turn} · {fmtDuration(selected.durationMs)} · {selected.instanceId}
+              {fmtTime(selected.startedAt)} · turn {selected.turn} · {fmtDuration(selected.durationMs)} · {selected.retries} retries ·{" "}
+              {selected.instanceId}
             </p>
             {selected.status === "error" && selected.error && (
               <InlineNotification

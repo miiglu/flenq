@@ -14,6 +14,8 @@ export interface RunRecord {
   status: "success" | "error";
   error?: string | null;
   failedNode?: string | null;
+  /** Failed attempts that were retried across all nodes of this run. */
+  retries?: number;
   turn: number;
   durationMs: number;
   startedAt: string;
@@ -32,6 +34,7 @@ export function recordRun(db: EngineDb, run: RunRecord): void {
           status: run.status,
           error: run.error ?? null,
           failedNode: run.failedNode ?? null,
+          retries: run.retries ?? 0,
           turn: run.turn,
           durationMs: run.durationMs,
           startedAt: run.startedAt,

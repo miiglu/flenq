@@ -300,13 +300,18 @@ export interface RunRecord {
   id: number;
   instanceId: string;
   agentId: string | null;
-  status: "success" | "error";
+  status: "success" | "error" | "running";
   error: string | null;
   failedNode: string | null;
+  /** Failed attempts that were retried (finished runs). */
+  retries: number;
   turn: number;
   durationMs: number;
   startedAt: string;
   createdAt: string;
+  /** Running rows only: latest journal node state (id/status/output). */
+  currentStatus?: string | null;
+  currentOutput?: string | null;
 }
 
 export function listRuns(params: { agentId?: string; instanceId?: string; status?: "error" | "success"; limit?: number; offset?: number } = {}) {
@@ -318,6 +323,44 @@ export function listRuns(params: { agentId?: string; instanceId?: string; status
   if (params.offset) q.set("offset", String(params.offset));
   const qs = q.toString();
   return apiFetch<RunRecord[]>(`/runs${qs ? `?${qs}` : ""}`);
+}
+
+/** In-flight runs (started, not finished) with current node state — realtime. */
+export function listRunningRuns() {
+  return apiFetch<RunRecord[]>(`/runs/running`);
+}
+
+/** One platform database's quota snapshot (built-in or a Settings connection). */
+export interface DatabaseUsage {
+  id: string;
+  name: string;
+  bytesUsed: number;
+  quotaBytes: number;
+  tables: number;
+  rows: number;
+}
+
+/** One database-trail action (query / sql / create / drop / insert / delete). */
+export interface DatabaseEvent {
+  id: number;
+  connection: string;
+  action: string;
+  tableName?: string | null;
+  ok: number;
+  error?: string | null;
+  at: string;
+}
+
+export interface DatabaseTrail {
+  databases: DatabaseUsage[];
+  /** Latest 40 events (7-day window, newest first). */
+  events: DatabaseEvent[];
+  summary: { today: number; failedToday: number; days: { d: string; n: number }[] };
+}
+
+/** Per-database usage + 7-day activity trail (rail Database card). */
+export function getDatabaseTrail() {
+  return apiFetch<DatabaseTrail>(`/database/trail`);
 }
 
 export type JournalStreamEvent = { kind: "journal"; journal: JournalRecord } | { kind: "end"; reason: string };

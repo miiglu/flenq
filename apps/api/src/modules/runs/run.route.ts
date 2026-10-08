@@ -16,10 +16,13 @@ const runSchema = z.object({
   status: z.string(),
   error: z.string().nullable(),
   failedNode: z.string().nullable(),
+  retries: z.number(),
   turn: z.number(),
   durationMs: z.number(),
   startedAt: z.string(),
   createdAt: z.string(),
+  currentStatus: z.string().nullable().optional(),
+  currentOutput: z.string().nullable().optional(),
 });
 
 const listRoute = createRoute({
@@ -64,5 +67,28 @@ runsRoute.openapi(listRoute, async (c) => {
       offset: q.offset ?? 0,
     },
   );
+  return c.json(rows as never, 200);
+});
+
+const runningRoute = createRoute({
+  method: "get",
+  path: "/running",
+  tags: ["runs"],
+  summary: "In-flight runs with current node state (realtime)",
+  responses: {
+    200: { description: "Running runs", content: { "application/json": { schema: z.array(runSchema) } } },
+    401: { description: "Unauthorized" },
+    403: { description: "Forbidden" },
+  },
+});
+
+runsRoute.openapi(runningRoute, async (c) => {
+  const user = c.get("user") as AuthUser;
+  if (!user) return c.json({ error: "Unauthorized" } as never, 401);
+  if (!hasPermission(user.role, "journals:read:own") && !hasPermission(user.role, "journals:read:all")) {
+    return c.json({ error: "Forbidden" } as never, 403);
+  }
+  const db = createApiDb(c.env.DB);
+  const rows = await service.listRunningService(db, c.env, user);
   return c.json(rows as never, 200);
 });
