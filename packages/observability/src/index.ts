@@ -2,10 +2,22 @@
  * Flenq platform failure alerting.
  *
  * One normalized event, two delivery modes (generic webhook or Telegram),
- * configured purely from worker env secrets — no UI, no DB. Every export here
- * is safe to call from a hot path: `emitFailure` never throws and never blocks
+ * configured purely from worker env secrets — no UI, no DB. Every entry point
+ * is safe to call from a hot path: `fireAlert` never throws and never blocks
  * the caller's work (callers void it), and `shouldEmit` fails open so alert
  * bookkeeping can never suppress an alert or break a run.
+ *
+ * Delivery has two modes:
+ *   1. **Queue (preferred)** — when the worker env has an `ALERT_QUEUE`
+ *      binding, `fireAlert` enqueues the event and the worker's queue consumer
+ *      (`consumeAlertBatch`) delivers it. The runtime holds the message until
+ *      it is acked, retries on failure (max_retries) and parks exhausted
+ *      messages on a dead-letter queue, so delivery is at-least-once.
+ *   2. **Direct (fallback)** — no queue binding (tests, local dev): one
+ *      best-effort fetch, at-most-once, failure only warns.
+ *
+ * Queue mode is at-least-once, so every webhook body carries a stable
+ * `dedupKey` (same value as the throttle key) receivers can collapse replays on.
  */
 
 export type FailureKind = "run" | "trigger" | "cron" | "dormant" | "queue";
@@ -15,6 +27,9 @@ export interface FailureEvent {
   error: string;
   /** ISO timestamp. Filled by emitFailure when omitted. */
   ts?: string;
+  /** Which worker fired it ("engine" | "telegram"). Renders in the text prefix
+   *  `[flenq:<source>:<kind>]` and as a JSON field on webhook bodies. */
+  source?: string;
   agentId?: string;
   instanceId?: string;
   ownerId?: string;
@@ -41,7 +56,7 @@ const SUMMARY_ERROR_MAX = 800;
 
 /** One-line human summary. Carried as `text` for webhook targets (Slack renders it as-is). */
 export function summaryText(event: FailureEvent): string {
-  const bits: string[] = [`[flenq:${event.kind}]`];
+  const bits: string[] = [event.source ? `[flenq:${event.source}:${event.kind}]` : `[flenq:${event.kind}]`];
   if (event.agentId) bits.push(`agent=${event.agentId}`);
   if (event.instanceId) bits.push(`instance=${event.instanceId}`);
   if (event.turn !== undefined) bits.push(`turn=${event.turn}`);
@@ -64,7 +79,11 @@ export function deliveryFor(dest: AlertDestination, event: FailureEvent): { url:
     url: dest.url,
     body: JSON.stringify({
       text,
+      // Stable across re-deliveries (queue redelivery / cross-isolate dupes):
+      // receivers use this to collapse replays of the same failure.
+      dedupKey: throttleKey(event),
       kind: event.kind,
+      source: event.source,
       error: event.error,
       ts: event.ts,
       agentId: event.agentId,
@@ -80,30 +99,44 @@ export function deliveryFor(dest: AlertDestination, event: FailureEvent): { url:
 const DELIVERY_TIMEOUT_MS = 5_000;
 
 /**
- * Fire the alert. NEVER throws: network errors, aborts, and bad destinations
- * are swallowed with a single `console.warn("alert.delivery.failed", ...)`.
- * Callers should `void` this — it must not gate or delay workflow execution.
+ * STRICT delivery: resolves on HTTP 2xx, THROWS on network error, abort, or
+ * non-2xx response. This is what queue consumers use — a throw makes the
+ * runtime retry the message (then dead-letter it after max_retries).
+ */
+export async function deliverFailure(
+  dest: AlertDestination | undefined,
+  event: FailureEvent,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (!dest) return;
+  const { url, body } = deliveryFor(dest, { ts: new Date().toISOString(), ...event });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DELIVERY_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`alert delivery HTTP ${res.status}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Best-effort delivery: NEVER throws — network errors, aborts, and non-2xx
+ * responses are swallowed with a single `console.warn("alert.delivery.failed")`.
+ * Used by the direct (no-queue) path. Callers should `void` it.
  */
 export async function emitFailure(
   dest: AlertDestination | undefined,
   event: FailureEvent,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  if (!dest) return;
   try {
-    const { url, body } = deliveryFor(dest, { ts: new Date().toISOString(), ...event });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), DELIVERY_TIMEOUT_MS);
-    try {
-      await fetchImpl(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body,
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+    await deliverFailure(dest, event, fetchImpl);
   } catch (err) {
     console.warn("alert.delivery.failed", err instanceof Error ? err.message : String(err));
   }
@@ -167,6 +200,10 @@ export const memoryThrottle: ThrottleKv = {
  * worker env, throttle, and fire. Returns immediately (fire-and-forget) and
  * never throws, so it is always safe to `void` from a hot path.
  *
+ * With an `ALERT_QUEUE` binding the event is enqueued for at-least-once
+ * delivery by the worker's consumer; without one it falls back to a single
+ * direct fetch (tests, local dev).
+ *
  *   void fireAlert(env, { kind: "run", error, instanceId });
  */
 export function fireAlert(env: object, event: Omit<FailureEvent, "ts">, kv?: ThrottleKv): void {
@@ -182,12 +219,54 @@ export function fireAlert(env: object, event: Omit<FailureEvent, "ts">, kv?: Thr
     }
     void (async () => {
       if (kv && !(await shouldEmit(key, ALERT_THROTTLE_MS, kv))) return;
-      await emitFailure(dest, full);
+      const queue = (env as { ALERT_QUEUE?: { send(payload: unknown): Promise<unknown> } }).ALERT_QUEUE;
+      if (queue && typeof queue.send === "function") {
+        // Queue mode: the runtime holds the message until the consumer acks,
+        // retries on failure and dead-letters after max_retries.
+        await queue.send({ ...full, dedupKey: key });
+      } else {
+        await emitFailure(dest, full);
+      }
     })().catch((err) => {
       console.warn("alert.emit.failed", err instanceof Error ? err.message : String(err));
     });
   } catch (err) {
     console.warn("alert.emit.failed", err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** Shape of an enqueued alert message (FailureEvent + stable dedup key). */
+export interface QueuedAlert extends FailureEvent {
+  dedupKey?: string;
+}
+
+/**
+ * Queue consumer shared by the engine and the telegram connector. For each
+ * message: deliver STRICTLY (throw = runtime retry), ack on success
+ * (implicit), `msg.retry()` on failure. Exhausted retries dead-letter
+ * (wrangler `dead_letter_queue`) instead of vanishing.
+ *
+ * With no destination configured on the worker it acks everything (nothing to
+ * deliver to — same "absent secret = off" contract as the producer).
+ */
+export async function consumeAlertBatch(
+  batch: MessageBatch<unknown>,
+  env: object,
+  opts?: { fetchImpl?: typeof fetch },
+): Promise<void> {
+  const dest = destFromEnv(env as Record<string, string | undefined>);
+  for (const msg of batch.messages) {
+    try {
+      if (!dest) continue;
+      const raw = msg.body as QueuedAlert | null;
+      if (!raw || typeof raw.kind !== "string" || typeof raw.error !== "string") {
+        throw new Error("malformed alert payload");
+      }
+      await deliverFailure(dest, raw, opts?.fetchImpl);
+    } catch (err) {
+      console.warn("alert.consumer.retry", err instanceof Error ? err.message : String(err));
+      msg.retry();
+    }
   }
 }
 

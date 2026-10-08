@@ -239,3 +239,45 @@ describe("handleQueue dispatch", () => {
     expect(env.CHAT_QUEUE.send).not.toHaveBeenCalled();
   });
 });
+describe("handleQueue alert delivery", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("routes alert-queue batches to the strict consumer (deliver, no retry on success)", async () => {
+    const env = makeEnv();
+    env.ALERT_WEBHOOK_URL = "https://hooks.example/alerts";
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("ok"));
+    vi.stubGlobal("fetch", fetchImpl);
+    const { batch, messages } = makeBatch("flenq-connector-telegram-alerts", [
+      { kind: "queue", error: "send failed (attempt 1)", ts: "t" },
+    ]);
+    await handleQueue(batch, env);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+  });
+
+  it("retries on failed delivery so the message dead-letters instead of vanishing", async () => {
+    const env = makeEnv();
+    env.ALERT_WEBHOOK_URL = "https://hooks.example/alerts";
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("err", { status: 503 }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const { batch, messages } = makeBatch("flenq-connector-telegram-alerts", [
+      { kind: "queue", error: "send failed (attempt 1)", ts: "t" },
+    ]);
+    await handleQueue(batch, env);
+    expect(messages[0]?.retry).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
+  });
+
+  it("acks (drops) alert batches when no destination is configured", async () => {
+    const env = makeEnv(); // no ALERT_WEBHOOK_URL / TELEGRAM pair
+    const fetchImpl = vi.fn();
+    vi.stubGlobal("fetch", fetchImpl);
+    const { batch, messages } = makeBatch("flenq-connector-telegram-alerts", [
+      { kind: "queue", error: "x", ts: "t" },
+    ]);
+    await handleQueue(batch, env);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(messages[0]?.retry).not.toHaveBeenCalled();
+  });
+});

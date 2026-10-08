@@ -164,6 +164,7 @@ export class PollTrigger extends DurableObject<Env> {
     }
     fireAlert(this.env, {
       kind,
+      source: "engine",
       error: msg,
       instanceId: cfg?.instanceId,
       ownerId: cfg?.ownerId,

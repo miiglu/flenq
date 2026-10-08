@@ -170,6 +170,10 @@ export interface Env {
   ALERT_WEBHOOK_URL?: string;
   ALERT_TELEGRAM_BOT_TOKEN?: string;
   ALERT_TELEGRAM_CHAT_ID?: string;
+  /** Platform alert delivery queue (at-least-once): fireAlert enqueues here,
+   *  the worker's queue consumer delivers with retry + dead-letter queue.
+   *  Absent (tests/local) = direct best-effort fetch fallback. */
+  ALERT_QUEUE?: Queue<unknown>;
   /** Fault-injection demo flag: set to "1" (wrangler secret) to make the
    *  scheduler's queue write throw once per fire, exercising the
    *  cron alert path (schedule.queue.failed). Absent/other = normal. */

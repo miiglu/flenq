@@ -14,14 +14,17 @@ describe("env helpers", () => {
     expect(queueNamesFor("development")).toEqual({
       tgIn: "flenq-connector-telegram-in",
       tgOut: "flenq-connector-telegram-out",
+      alerts: "flenq-connector-telegram-alerts",
     });
     expect(queueNamesFor("staging")).toEqual({
       tgIn: "flenq-connector-telegram-in-staging",
       tgOut: "flenq-connector-telegram-out-staging",
+      alerts: "flenq-connector-telegram-alerts-staging",
     });
     expect(queueNamesFor("production")).toEqual({
       tgIn: "flenq-connector-telegram-in-prod",
       tgOut: "flenq-connector-telegram-out-prod",
+      alerts: "flenq-connector-telegram-alerts-prod",
     });
   });
 

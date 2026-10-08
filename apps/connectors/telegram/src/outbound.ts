@@ -430,6 +430,7 @@ export async function handleTelegramOut(batch: MessageBatch<unknown>, env: Env, 
         // this connection are what a drop looks like from here. docs/observability-v1.md.
         fireAlert(env, {
           kind: "queue",
+          source: "telegram",
           error: `telegram send failed (attempt ${attempt}): ${err instanceof Error ? err.message : String(err)}`,
           instanceId: request.chat.sessionId,
           extra: { connectionId: request.chat.connectionId, attempt },

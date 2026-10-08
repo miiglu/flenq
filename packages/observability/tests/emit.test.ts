@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ALERT_THROTTLE_MS,
+  consumeAlertBatch,
+  deliverFailure,
   deliveryFor,
   destFromEnv,
   emitFailure,
@@ -8,6 +10,7 @@ import {
   shouldEmit,
   summaryText,
   throttleKey,
+  type AlertDestination,
   type FailureEvent,
   type ThrottleKv,
 } from "../src/index";
@@ -194,5 +197,131 @@ describe("fireAlert", () => {
     await new Promise((r) => setTimeout(r, 10));
     vi.unstubAllGlobals();
     warn.mockRestore();
+  });
+});
+
+describe("delivery dedup key", () => {
+  it("includes a stable dedupKey in the webhook body (same event → same key)", () => {
+    const dest: AlertDestination = { mode: "webhook", url: "https://hooks.example/x" };
+    const ev: FailureEvent = { kind: "cron", error: "queue write failed", instanceId: "i1", ts: "2026-01-01T00:00:00.000Z" };
+    const a = JSON.parse(deliveryFor(dest, ev).body);
+    const b = JSON.parse(deliveryFor(dest, { ...ev, ts: "2026-01-02T00:00:00.000Z" }).body);
+    expect(a.dedupKey).toBe(throttleKey(ev));
+    expect(a.dedupKey).toBe(b.dedupKey);
+    expect(typeof a.dedupKey).toBe("string");
+  });
+});
+
+describe("deliverFailure (strict)", () => {
+  it("resolves on 2xx", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("ok"));
+    await expect(
+      deliverFailure({ mode: "webhook", url: "https://h.example/x" }, { kind: "run", error: "e" }, fetchImpl as never),
+    ).resolves.toBeUndefined();
+  });
+
+  it("throws on non-2xx (queue consumer will retry)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("nope", { status: 500 }));
+    await expect(
+      deliverFailure({ mode: "webhook", url: "https://h.example/x" }, { kind: "run", error: "e" }, fetchImpl as never),
+    ).rejects.toThrow("alert delivery HTTP 500");
+  });
+
+  it("throws on network error", async () => {
+    const fetchImpl = vi.fn().mockRejectedValue(new Error("net down"));
+    await expect(
+      deliverFailure({ mode: "telegram", botToken: "t", chatId: "1" }, { kind: "run", error: "e" }, fetchImpl as never),
+    ).rejects.toThrow("net down");
+  });
+});
+
+function fakeBatch(bodies: unknown[]): { batch: MessageBatch<unknown>; retried: boolean[] } {
+  const retried = bodies.map(() => false);
+  const messages = bodies.map((body, i) => ({
+    body,
+    retry: () => {
+      retried[i] = true;
+    },
+    ack: () => {},
+  }));
+  return { batch: { queue: "alerts", messages } as unknown as MessageBatch<unknown>, retried };
+}
+
+describe("consumeAlertBatch", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("delivers and does not retry on success", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("ok"));
+    const { batch, retried } = fakeBatch([{ kind: "run", error: "boom", ts: "t" }]);
+    await consumeAlertBatch(batch, { ALERT_WEBHOOK_URL: "https://h.example/x" }, { fetchImpl: fetchImpl as never });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(retried).toEqual([false]);
+  });
+
+  it("retries the message when delivery fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("err", { status: 503 }));
+    const { batch, retried } = fakeBatch([{ kind: "queue", error: "send failed", ts: "t" }]);
+    await consumeAlertBatch(batch, { ALERT_WEBHOOK_URL: "https://h.example/x" }, { fetchImpl: fetchImpl as never });
+    expect(retried).toEqual([true]);
+    vi.restoreAllMocks();
+  });
+
+  it("acks (drops) everything when no destination is configured", async () => {
+    const fetchImpl = vi.fn();
+    const { batch, retried } = fakeBatch([{ kind: "run", error: "boom" }]);
+    await consumeAlertBatch(batch, {}, { fetchImpl: fetchImpl as never });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(retried).toEqual([false]);
+  });
+
+  it("retries malformed payloads so they end on the DLQ, not silently dropped", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { batch, retried } = fakeBatch([null, { nope: true }]);
+    await consumeAlertBatch(batch, { ALERT_WEBHOOK_URL: "https://h.example/x" });
+    expect(retried).toEqual([true, true]);
+    vi.restoreAllMocks();
+  });
+});
+
+describe("fireAlert queue mode", () => {
+  it("enqueues with dedupKey instead of fetching when ALERT_QUEUE is bound", async () => {
+    const fetchImpl = vi.fn();
+    vi.stubGlobal("fetch", fetchImpl);
+    const sent: unknown[] = [];
+    const env = {
+      ALERT_WEBHOOK_URL: "https://hooks.example/alerts",
+      ALERT_QUEUE: { send: async (p: unknown) => void sent.push(p) },
+    };
+    fireAlert(env, { kind: "cron", error: "queue write failed", instanceId: "inst-q" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(1);
+    const payload = sent[0] as { kind: string; dedupKey: string; ts: string };
+    expect(payload.kind).toBe("cron");
+    expect(payload.dedupKey).toContain("alert:cron:inst-q:");
+    expect(typeof payload.ts).toBe("string");
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to a direct fetch when no queue binding exists", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("ok"));
+    vi.stubGlobal("fetch", fetchImpl);
+    fireAlert({ ALERT_WEBHOOK_URL: "https://hooks.example/alerts" }, { kind: "run", error: "fb", instanceId: "inst-fb" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("source tagging", () => {
+  it("renders the source in the summary text and the webhook JSON body", () => {
+    expect(summaryText({ kind: "queue", source: "telegram", error: "x" })).toBe("[flenq:telegram:queue]\nx");
+    expect(summaryText({ kind: "run", error: "x" })).toBe("[flenq:run]\nx");
+    const body = JSON.parse(
+      deliveryFor({ mode: "webhook", url: "https://h.example" }, { kind: "cron", source: "engine", error: "x" }).body,
+    );
+    expect(body.source).toBe("engine");
+    expect(body.text).toContain("[flenq:engine:cron]");
   });
 });

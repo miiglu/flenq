@@ -1124,9 +1124,9 @@ export const TEMPLATES: Template[] = [
     id: "analytics-reporter",
     name: "Analytics Reporter",
     business: "Analytics / Ops",
-    description: "Daily scheduler → fetch live market metrics → AI insights → save + archive → notify",
+    description: "Every-2-min scheduler → fetch live market metrics → AI insights → save + archive → notify",
     nodes: [
-      { id: "n_sched1", type: "trigger_scheduler", position: { x: 0, y: 80 }, data: { label: "Daily 9am", config: { mode: "cron", cron: "0 9 * * *", timezone: "UTC" } } },
+      { id: "n_sched1", type: "trigger_scheduler", position: { x: 0, y: 80 }, data: { label: "Every 2 min", config: { mode: "cron", cron: "*/2 * * * *", timezone: "UTC" } } },
       { id: "n_http1", type: "http_request", position: { x: 260, y: 80 }, data: { label: "Fetch FX rates", config: { method: "GET", url: "https://open.er-api.com/v6/latest/USD", headers: { "Accept": "application/json" }, retryCount: 1 } } },
       { id: "n_ai1", type: "ai", position: { x: 520, y: 80 }, data: { label: "Market Insights", config: { operation: "generate", provider: "workers-ai", model: "@cf/meta/llama-3.2-3b-instruct", prompt: "You are a market analyst. USD base rates: EUR {{ step.n_http1.body.rates.EUR }}, GBP {{ step.n_http1.body.rates.GBP }}, NGN {{ step.n_http1.body.rates.NGN }}, JPY {{ step.n_http1.body.rates.JPY }}. Write a 2-sentence daily cross-currency note on relative strength and any notable levels.", temperature: 0.4, retryCount: 1 } } },
       { id: "n_ds1", type: "data_store", position: { x: 780, y: 20 }, data: { label: "Save Report", config: { operation: "insert", connection: "platform", table: "fx_reports", values: { base: "{{ step.n_http1.body.base_code }}", eur: "{{ step.n_http1.body.rates.EUR }}", gbp: "{{ step.n_http1.body.rates.GBP }}", ngn: "{{ step.n_http1.body.rates.NGN }}", note: "{{ step.n_ai1.text }}" }, retryCount: 1 } } },
@@ -1717,10 +1717,10 @@ export const TEMPLATES: Template[] = [
     id: "alert-run-failure",
     name: "Alert Test (Run Failure)",
     business: "Ops",
-    description: "Deliberate failure demo: Telegram On → HTTP request to a dead host. Send one message and the run fails at the HTTP node, firing the platform's [run] failure alert (docs/observability-v1.md). Fix or delete the HTTP node when you're done testing.",
+    description: "Deliberate platform-failure demo: Telegram On → HTTP request with an unparseable URL (fetch throws TypeError, the node fails for real, not an ok:false response). Send one message and the run fails at the HTTP node, firing the platform's [run] failure alert (docs/observability-v1.md). Fix or delete the HTTP node when you're done testing.",
     nodes: [
       { id: "n_tg1", type: "telegram_input", position: { x: 0, y: 80 }, data: { label: "Telegram On", config: {} } },
-      { id: "n_h1", type: "http_request", position: { x: 320, y: 80 }, data: { label: "Fails On Purpose", config: { method: "GET", url: "https://no-such-host.invalid/always-fails" } } },
+      { id: "n_h1", type: "http_request", position: { x: 320, y: 80 }, data: { label: "Fails On Purpose", config: { method: "GET", url: "not-a-url" } } },
       { id: "n_out1", type: "telegram_output", position: { x: 640, y: 80 }, data: { label: "Telegram Out", config: { text: "never reached — the run fails at the HTTP node" } } },
     ],
     edges: [

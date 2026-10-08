@@ -51,6 +51,8 @@ export interface Env {
   ALERT_WEBHOOK_URL?: string;
   ALERT_TELEGRAM_BOT_TOKEN?: string;
   ALERT_TELEGRAM_CHAT_ID?: string;
+  /** Platform alert delivery queue (at-least-once) — see docs/observability-v1.md. */
+  ALERT_QUEUE?: Queue<unknown>;
 }
 
 /** Per-env suffix for account-level queue names (dev has none). */
@@ -61,11 +63,12 @@ export function queueSuffixFor(env: string): string {
 }
 
 /** Full queue names the `queue` handler dispatches on (see handleQueue). */
-export function queueNamesFor(env: string): { tgIn: string; tgOut: string } {
+export function queueNamesFor(env: string): { tgIn: string; tgOut: string; alerts: string } {
   const suffix = queueSuffixFor(env);
   return {
     tgIn: `flenq-connector-telegram-in${suffix}`,
     tgOut: `flenq-connector-telegram-out${suffix}`,
+    alerts: `flenq-connector-telegram-alerts${suffix}`,
   };
 }
 

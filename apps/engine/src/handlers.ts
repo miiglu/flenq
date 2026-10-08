@@ -14,7 +14,9 @@
  *                  instance is always waiting and every inbound is a plain resume.
  */
 import { InboundEvent, MediaKind, createLogger, errorFields, kindFor } from "@flenq/shared";
+import { fireAlert } from "@flenq/observability";
 import { and, asc, desc, eq, gt } from "drizzle-orm";
+import { INBOUND_ALERT_MIN_ATTEMPTS, alertQueueName, consumeAlerts } from "./alerts";
 import { createEngineDb } from "./db/client";
 import { journals } from "./db/schema";
 import { INBOUND_EVENT_TYPE, routeInboundEvent } from "./inbound";
@@ -823,10 +825,23 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
 }
 
 export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+  // Platform alert delivery (docs/observability-v1.md): its own queue so an
+  // inbound-event parse can never touch alert messages and vice versa.
+  if (batch.queue === alertQueueName(env)) return consumeAlerts(batch, env);
   for (const msg of batch.messages) {
     const parsed = InboundEvent.safeParse(msg.body);
     if (!parsed.success) {
       log.warn("inbound.invalid", "retrying malformed inbound event", errorFields(parsed.error));
+      // Poison message: retrying it again and again will never succeed —
+      // alert once we are on the final deliveries (docs/observability-v1.md).
+      if (msg.attempts >= INBOUND_ALERT_MIN_ATTEMPTS) {
+        fireAlert(env, {
+          kind: "queue",
+          source: "engine",
+          error: "inbound queue poison: unparseable message",
+          extra: { queue: batch.queue, attempts: msg.attempts, reason: parsed.error.message },
+        });
+      }
       msg.retry();
       continue;
     }
@@ -837,12 +852,26 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
 
     // Dedup: at-least-once means the same event id may arrive more than once.
     const dedupKey = `dedup:${ev.instance_id}:${ev.event_id}`;
-    const seen = await env.SESSION_STATE.get(dedupKey);
-    if (seen) {
-      elog.debug("inbound.dedup", "already processed");
-      continue;
+    try {
+      const seen = await env.SESSION_STATE.get(dedupKey);
+      if (seen) {
+        elog.debug("inbound.dedup", "already processed");
+        continue;
+      }
+      await env.SESSION_STATE.put(dedupKey, "1", { expirationTtl: 60 * 60 * 24 });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (msg.attempts >= INBOUND_ALERT_MIN_ATTEMPTS) {
+        fireAlert(env, {
+          kind: "queue",
+          source: "engine",
+          error: `inbound dedup state failed: ${errMsg}`,
+          instanceId: ev.instance_id,
+          extra: { queue: batch.queue, attempts: msg.attempts },
+        });
+      }
+      throw err;
     }
-    await env.SESSION_STATE.put(dedupKey, "1", { expirationTtl: 60 * 60 * 24 });
 
     const targetId = ev.instance_id;
 
@@ -908,15 +937,26 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
       await handle!.sendEvent({ type: INBOUND_EVENT_TYPE, payload });
       resumed = true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const errMsg = err instanceof Error ? err.message : String(err);
       // Instance reached a finite state between the status check and the send
       // (e.g. a one-shot that completed mid-flight) — drop safely.
-      if (isTerminalError(msg)) {
+      if (isTerminalError(errMsg)) {
         elog.warn("inbound.instance.finite", "instance terminal — inbound event dropped", {
           instanceId: targetId,
-          error: msg,
+          error: errMsg,
         });
         continue;
+      }
+      // Final deliveries: this message is about to be given up on — alert
+      // before the runtime drops it (docs/observability-v1.md).
+      if (msg.attempts >= INBOUND_ALERT_MIN_ATTEMPTS) {
+        fireAlert(env, {
+          kind: "queue",
+          source: "engine",
+          error: `inbound processing failed: ${errMsg}`,
+          instanceId: ev.instance_id,
+          extra: { queue: batch.queue, attempts: msg.attempts },
+        });
       }
       throw err;
     }

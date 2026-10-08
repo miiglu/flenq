@@ -34,6 +34,10 @@
       {
         "queue": "flenq-inbound-chat",
         "binding": "CHAT_QUEUE"
+      },
+      {
+        "queue": "flenq-connector-telegram-alerts",
+        "binding": "ALERT_QUEUE"
       }
     ],
     "consumers": [
@@ -50,6 +54,15 @@
         "max_batch_timeout": 1,
         "max_retries": 5,
         "max_concurrency": 20
+      },
+      {
+        // Platform failure alerts (docs/observability-v1.md): retry failed
+        // deliveries, dead-letter after max_retries instead of dropping.
+        "queue": "flenq-connector-telegram-alerts",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "dead_letter_queue": "flenq-connector-telegram-alerts-dlq"
       }
     ]
   },
@@ -111,6 +124,10 @@
           {
             "queue": "flenq-inbound-chat-staging",
             "binding": "CHAT_QUEUE"
+          },
+          {
+            "queue": "flenq-connector-telegram-alerts-staging",
+            "binding": "ALERT_QUEUE"
           }
         ],
         "consumers": [
@@ -127,6 +144,13 @@
             "max_batch_timeout": 1,
             "max_retries": 5,
             "max_concurrency": 20
+          },
+          {
+            "queue": "flenq-connector-telegram-alerts-staging",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "dead_letter_queue": "flenq-connector-telegram-alerts-dlq-staging"
           }
         ]
       }
@@ -175,6 +199,10 @@
           {
             "queue": "flenq-inbound-chat-prod",
             "binding": "CHAT_QUEUE"
+          },
+          {
+            "queue": "flenq-connector-telegram-alerts-prod",
+            "binding": "ALERT_QUEUE"
           }
         ],
         "consumers": [
@@ -191,6 +219,13 @@
             "max_batch_timeout": 1,
             "max_retries": 5,
             "max_concurrency": 20
+          },
+          {
+            "queue": "flenq-connector-telegram-alerts-prod",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "dead_letter_queue": "flenq-connector-telegram-alerts-dlq-prod"
           }
         ]
       }

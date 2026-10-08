@@ -5,6 +5,7 @@
  * inlet (token-gated, enqueues TG_OUT); `/install-webhook` + `/test` are
  * operator helpers until P4 wires them from the UI.
  */
+import { consumeAlertBatch } from "@flenq/observability";
 import { createLogger } from "@flenq/shared";
 import {
   TelegramClient,
@@ -202,7 +203,8 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
  * env (`-staging`/`-prod` suffixes), so derive them from FLENQ_ENV.
  */
 export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
-  const { tgIn, tgOut } = queueNamesFor(env.FLENQ_ENV);
+  const { tgIn, tgOut, alerts } = queueNamesFor(env.FLENQ_ENV);
+  if (batch.queue === alerts) return consumeAlertBatch(batch, env);
   if (batch.queue === tgIn) return handleTelegramIn(batch, env);
   if (batch.queue === tgOut) return handleTelegramOut(batch, env);
   log.warn("queue.unknown", "batch from an unconsumed queue — dropping", { queue: batch.queue });

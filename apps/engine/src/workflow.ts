@@ -319,14 +319,14 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           failedCount: journal.filter((r) => !r.success).length,
         });
         // Platform alert (fire-and-forget, throttled, never throws) — docs/observability-v1.md.
-        fireAlert(this.env, { kind: "run", error, instanceId, agentId, ownerId, turn, node: failed.nodeId });
+        fireAlert(this.env, { kind: "run", source: "engine", error, instanceId, agentId, ownerId, turn, node: failed.nodeId });
       } else {
         await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true });
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: false, error });
-      fireAlert(this.env, { kind: "run", error, instanceId, agentId, ownerId, turn });
+      fireAlert(this.env, { kind: "run", source: "engine", error, instanceId, agentId, ownerId, turn });
       throw err;
     } finally {
       // The turn is over (stopped or completed) — the cancel flag has served its

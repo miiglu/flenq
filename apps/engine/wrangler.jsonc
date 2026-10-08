@@ -41,6 +41,10 @@
       {
         "queue": "flenq-inbound-webhook",
         "binding": "WEBHOOK_QUEUE"
+      },
+      {
+        "queue": "flenq-platform-alerts",
+        "binding": "ALERT_QUEUE"
       }
     ],
     "consumers": [
@@ -64,6 +68,15 @@
         "max_batch_timeout": 1,
         "max_retries": 3,
         "max_concurrency": 250
+      },
+      {
+        // Platform failure alerts (docs/observability-v1.md): retry failed
+        // deliveries, dead-letter after max_retries instead of dropping.
+        "queue": "flenq-platform-alerts",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "dead_letter_queue": "flenq-platform-alerts-dlq"
       }
     ]
   },
@@ -303,6 +316,10 @@
           {
             "queue": "flenq-inbound-webhook-staging",
             "binding": "WEBHOOK_QUEUE"
+          },
+          {
+            "queue": "flenq-platform-alerts-staging",
+            "binding": "ALERT_QUEUE"
           }
         ],
         "consumers": [
@@ -326,6 +343,13 @@
             "max_batch_timeout": 1,
             "max_retries": 3,
             "max_concurrency": 250
+          },
+          {
+            "queue": "flenq-platform-alerts-staging",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "dead_letter_queue": "flenq-platform-alerts-dlq-staging"
           }
         ]
       },
@@ -433,6 +457,10 @@
           {
             "queue": "flenq-inbound-webhook-prod",
             "binding": "WEBHOOK_QUEUE"
+          },
+          {
+            "queue": "flenq-platform-alerts-prod",
+            "binding": "ALERT_QUEUE"
           }
         ],
         "consumers": [
@@ -456,6 +484,13 @@
             "max_batch_timeout": 1,
             "max_retries": 3,
             "max_concurrency": 250
+          },
+          {
+            "queue": "flenq-platform-alerts-prod",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "dead_letter_queue": "flenq-platform-alerts-dlq-prod"
           }
         ]
       },

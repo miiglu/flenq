@@ -156,6 +156,7 @@ export class SchedulerTrigger extends DurableObject<Env> {
       });
       fireAlert(this.env, {
         kind: "cron",
+        source: "engine",
         error: `schedule queue write failed: ${error}`,
         instanceId: cfg.instanceId,
         agentId: cfg.agentId,
