@@ -426,6 +426,9 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
 
   private async journal(result: NodeResult, db: EngineDb, instanceId: string): Promise<void> {
     try {
+      // Failed rows always carry an error string — the same fallback the
+      // run-level banner/alert use, so every surface shows one message.
+      const error = result.success ? (result.error ?? null) : result.error || `Node ${result.nodeId} failed`;
       // Insert a completion row (new id) so the SSE tail (`id > lastId`) sees it.
       // Keep the original `running` row for live pulse; completion carries same startedAt.
       const pending = await db
@@ -448,7 +451,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
             nodeId: result.nodeId,
             success: result.success ? 1 : 0,
             status: result.success ? "success" : "error",
-            error: result.error ?? null,
+            error,
             outputJson: JSON.stringify(result.output),
             fromEdge: result.fromEdge ?? null,
             turn: result.turn ?? 0,
@@ -465,7 +468,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           nodeId: result.nodeId,
           success: result.success ? 1 : 0,
           status: result.success ? "success" : "error",
-          error: result.error ?? null,
+          error,
           outputJson: JSON.stringify(result.output),
           fromEdge: result.fromEdge ?? null,
           turn: result.turn ?? 0,

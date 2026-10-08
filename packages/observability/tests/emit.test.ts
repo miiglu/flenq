@@ -65,7 +65,9 @@ describe("summaryText / deliveryFor", () => {
 
   it("truncates very long errors", () => {
     const text = summaryText({ ...baseEvent, error: "x".repeat(5000) });
-    expect(text.length).toBeLessThan(1000);
+    // Under Telegram's 4096-char message cap, but much more than the old 800.
+    expect(text.length).toBeLessThan(4096);
+    expect(text.length).toBeGreaterThan(1000);
     expect(text).toContain("…");
   });
 

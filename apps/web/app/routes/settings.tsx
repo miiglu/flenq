@@ -26,12 +26,14 @@ import {
   StructuredListBody,
   StructuredListRow,
   StructuredListCell,
+  Tag,
 } from "@carbon/react";
 import { Add, Download, Link } from "@carbon/icons-react";
 import { listConnections, createConnection, deleteConnection, createSecret, listAgents } from "~/lib/api";
 import type { ConnectionRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
 import { AppHeader } from "~/components/AppHeader";
+import { ContentWithRail, RailCard } from "~/components/RightRail";
 import { SecretModal } from "~/components/SecretModal";
 import TelegramIntegrations from "~/components/TelegramIntegrations";
 import { useAppTheme } from "~/lib/theme";
@@ -214,12 +216,56 @@ export default function Settings() {
     { key: "actions", header: "" },
   ];
 
+  const settingsRail = (
+    <>
+      <RailCard title="Account">
+        <p style={{ fontFamily: "Geist, sans-serif", fontSize: "0.875rem", fontWeight: 600, margin: 0, color: "var(--cds-text-primary)" }}>
+          {user.name ?? user.email ?? user.id}
+        </p>
+        <p style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)", margin: "0.25rem 0 0" }}>{user.email ?? user.id}</p>
+        <div style={{ marginTop: "0.5rem" }}>
+          <Tag type="teal" size="sm">
+            {user.role}
+          </Tag>
+        </div>
+      </RailCard>
+
+      <RailCard title="Quick actions">
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+          <Button size="sm" kind="ghost" onClick={() => navigate("/dashboard")}>
+            Flows
+          </Button>
+          <Button size="sm" kind="ghost" onClick={() => navigate("/dashboard/runs")}>
+            View Runs
+          </Button>
+          <Button size="sm" kind="ghost" onClick={() => navigate("/editor")}>
+            Open Editor
+          </Button>
+          <Button size="sm" kind="ghost" onClick={() => navigate("/database")}>
+            Database
+          </Button>
+        </div>
+      </RailCard>
+
+      <RailCard title="Resources">
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+          <Button size="sm" kind="ghost" renderIcon={Link} onClick={() => navigate("/marketplace")}>
+            Marketplace
+          </Button>
+          <Button size="sm" kind="ghost" renderIcon={Link} onClick={() => navigate("/docs")}>
+            Docs
+          </Button>
+        </div>
+      </RailCard>
+    </>
+  );
+
   return (
     <Theme theme={theme}>
       <AppHeader theme={theme} onToggleTheme={toggleTheme} current="settings" />
 
       <main style={{ padding: "6rem clamp(1.25rem, 6vw, 7rem) 3rem", background: "var(--cds-background)", minHeight: "100vh" }}>
-        <div style={{ maxWidth: 1080, width: "100%" }}>
+        <ContentWithRail stickyTop={64} rail={settingsRail}>
           <Stack gap={6}>
               <div>
                 <h1 style={{ fontFamily: "Geist", fontSize: "1.75rem", fontWeight: 700, margin: 0 }}>Settings</h1>
@@ -473,7 +519,7 @@ export default function Settings() {
                 </TabPanels>
               </Tabs>
             </Stack>
-        </div>
+        </ContentWithRail>
       </main>
 
       <Modal

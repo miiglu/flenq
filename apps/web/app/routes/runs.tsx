@@ -21,10 +21,12 @@ import {
   Modal,
 } from "@carbon/react";
 import { ArrowRight, ArrowLeft } from "@carbon/icons-react";
-import { listRuns, listJournals, getAgent } from "~/lib/api";
-import type { RunRecord, JournalRecord } from "~/lib/api";
+import { listRuns, listJournals, getAgent, listAgents } from "~/lib/api";
+import type { RunRecord, JournalRecord, AgentRecord } from "~/lib/api";
 import { AppHeader } from "~/components/AppHeader";
 import { DashboardNav } from "~/components/DashboardNav";
+import { ContentWithRail } from "~/components/RightRail";
+import { FlowRail } from "~/components/FlowRail";
 import { useAppTheme } from "~/lib/theme";
 import { isAuthenticated } from "~/lib/auth";
 
@@ -64,6 +66,27 @@ export default function Runs() {
   const [timeline, setTimeline] = useState<JournalRecord[] | null>(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
+
+  // Rail data: independent of the table filters (always all statuses, all flows).
+  const [railRuns, setRailRuns] = useState<RunRecord[]>([]);
+  const [railAgents, setRailAgents] = useState<AgentRecord[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([listRuns({ limit: 200 }).catch(() => [] as RunRecord[]), listAgents().catch(() => [] as AgentRecord[])]).then(
+      ([railRows, agents]) => {
+        if (!alive) return;
+        setRailRuns(Array.isArray(railRows) ? railRows : []);
+        setRailAgents(Array.isArray(agents) ? agents : []);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const railNames = useMemo(() => new Map(railAgents.map((a) => [a.id, a.name])), [railAgents]);
+  const rail = <FlowRail runs={railRuns} agentNames={railNames} />;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -142,7 +165,7 @@ export default function Runs() {
       <DashboardNav current="runs" />
 
       <main style={{ padding: "7.5rem clamp(1.25rem, 6vw, 7rem) 3rem", background: "var(--cds-background)", minHeight: "100vh" }}>
-        <div style={{ maxWidth: 1080, width: "100%" }}>
+        <ContentWithRail stickyTop={104} rail={rail}>
           <Stack gap={6}>
             <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
               <div>
@@ -226,7 +249,7 @@ export default function Runs() {
               </DataTable>
             )}
           </Stack>
-        </div>
+        </ContentWithRail>
       </main>
 
       <Modal

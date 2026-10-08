@@ -52,7 +52,9 @@ export function destFromEnv(env: Record<string, string | undefined>): AlertDesti
   return undefined;
 }
 
-const SUMMARY_ERROR_MAX = 800;
+// Telegram messages cap at 4096 chars; keep the header + full-ish error under it
+// so the alert text matches what the Runs timeline shows (payload always full).
+const SUMMARY_ERROR_MAX = 3500;
 
 /** One-line human summary. Carried as `text` for webhook targets (Slack renders it as-is). */
 export function summaryText(event: FailureEvent): string {

@@ -21,11 +21,13 @@ import {
   Dropdown,
 } from "@carbon/react";
 import { Add, ArrowRight, TrashCan } from "@carbon/icons-react";
-import { listAgents, listInstances, deleteAgent, controlInstance, createInstance } from "~/lib/api";
+import { listAgents, listInstances, deleteAgent, controlInstance, createInstance, listRuns } from "~/lib/api";
 import { AppHeader } from "~/components/AppHeader";
 import { DashboardNav } from "~/components/DashboardNav";
+import { ContentWithRail } from "~/components/RightRail";
+import { FlowRail } from "~/components/FlowRail";
 import { useAppTheme } from "~/lib/theme";
-import type { AgentRecord, InstanceRecord } from "~/lib/api";
+import type { AgentRecord, InstanceRecord, RunRecord } from "~/lib/api";
 import { isAuthenticated } from "~/lib/auth";
 
 export function meta() {
@@ -66,12 +68,18 @@ export default function Dashboard() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | FlowStatus>("all");
+  const [recentRuns, setRecentRuns] = useState<RunRecord[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [agents, instances] = await Promise.all([listAgents(), listInstances()]);
+      const [agents, instances, recent] = await Promise.all([
+        listAgents(),
+        listInstances(),
+        listRuns({ limit: 200 }).catch(() => [] as RunRecord[]),
+      ]);
+      setRecentRuns(recent);
       const byAgent = new Map<string, InstanceRecord[]>();
       for (const inst of instances) {
         const list = byAgent.get(inst.agentId) ?? [];
@@ -144,12 +152,31 @@ export default function Dashboard() {
   }, [load]);
 
   const headers = [
-  { key: "flow", header: "Flow" },
+  { key: "flow", header: "Flows" },
   { key: "status", header: "Status" },
   { key: "instances", header: "Instances" },
   { key: "runs", header: "Runs" },
-  { key: "actions", header: "Actions" },
+  { key: "actions", header: "" },
 ];
+
+  // Right-rail derivations — everything here comes from data already loaded.
+  const agentNames = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const r of rows) m.set(r.agent.id, r.agent.name);
+    return m;
+  }, [rows]);
+
+  const railStats = useMemo(
+    () => ({
+      total: rows.length,
+      live: rows.filter((r) => r.status === "live").length,
+      drafts: rows.filter((r) => r.status === "draft").length,
+      instances: rows.reduce((n, r) => n + r.instances.length, 0),
+    }),
+    [rows],
+  );
+
+  const rail = <FlowRail runs={recentRuns} stats={railStats} agentNames={agentNames} />;
 
   return (
     <Theme theme={theme}>
@@ -157,7 +184,7 @@ export default function Dashboard() {
       <DashboardNav current="flows" />
 
       <main style={{ padding: "7.5rem clamp(1.25rem, 6vw, 7rem) 3rem", background: "var(--cds-background)", minHeight: "100vh" }}>
-        <div style={{ maxWidth: 1080, width: "100%" }}>
+        <ContentWithRail stickyTop={104} rail={rail}>
           <Stack gap={6}>
             <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
               <div>
@@ -248,7 +275,7 @@ export default function Dashboard() {
                                 <TableCell>{row.status === "live" ? (row.deployed ? 1 : row.instances.length) : row.instances.length}</TableCell>
                                 <TableCell>{runs}</TableCell>
                                 <TableCell>
-                                  <div style={{ display: "flex", gap: "0.25rem" }}>
+                                  <div style={{ display: "flex", gap: "0.25rem", alignItems: "center", justifyContent: "flex-end", width: 272, whiteSpace: "nowrap" }}>
                                     <Button kind="ghost" size="sm" renderIcon={ArrowRight} onClick={() => handleOpen(row.agent.id)}>
                                       Open
                                     </Button>
@@ -256,11 +283,11 @@ export default function Dashboard() {
                                       Runs
                                     </Button>
                                     {row.status === "live" || row.status === "inactive" ? (
-                                      <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)}>
+                                      <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)} style={{ minWidth: 88 }}>
                                         {row.status === "live" ? "Unpublish" : "Activate"}
                                       </Button>
                                     ) : (
-                                      <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)}>
+                                      <Button kind="ghost" size="sm" disabled={busyId === row.agent.id} onClick={() => handleDeploy(row)} style={{ minWidth: 88 }}>
                                         {busyId === row.agent.id ? "Working…" : "Deploy"}
                                       </Button>
                                     )}
@@ -285,7 +312,7 @@ export default function Dashboard() {
                 </DataTable>
               )}
             </Stack>
-        </div>
+        </ContentWithRail>
       </main>
     </Theme>
   );
