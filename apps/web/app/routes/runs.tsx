@@ -22,8 +22,8 @@ import {
   Modal,
 } from "@carbon/react";
 import { ArrowRight, ArrowLeft } from "@carbon/icons-react";
-import { listRuns, listRunningRuns, listJournals, getAgent, listAgents } from "~/lib/api";
-import type { RunRecord, JournalRecord, AgentRecord } from "~/lib/api";
+import { listRuns, listRunningRuns, listJournals, getAgent, listAgents, listInstances } from "~/lib/api";
+import type { RunRecord, JournalRecord, AgentRecord, InstanceRecord } from "~/lib/api";
 import { AppHeader } from "~/components/AppHeader";
 import { DashboardNav } from "~/components/DashboardNav";
 import { ContentWithRail } from "~/components/RightRail";
@@ -70,6 +70,7 @@ export default function Runs() {
   const [flowName, setFlowName] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
+  const [instances, setInstances] = useState<InstanceRecord[]>([]);
 
   // Timeline drawer (large modal): journals of the selected run's instance.
   const [selected, setSelected] = useState<RunRecord | null>(null);
@@ -122,6 +123,53 @@ export default function Runs() {
     },
     [navigate],
   );
+
+  // Instance filter — scoped to the selected flow's instances (all of the
+  // caller's instances when no flow is picked). URL-driven (?instance=).
+  useEffect(() => {
+    let alive = true;
+    listInstances()
+      .catch(() => [] as InstanceRecord[])
+      .then((rows) => {
+        if (alive) setInstances(Array.isArray(rows) ? rows : []);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const instanceScope = useMemo(() => (agentId ? instances.filter((i) => i.agentId === agentId) : instances), [instances, agentId]);
+  const instanceItems = useMemo(
+    () => [{ id: "all", text: "All instances" }, ...instanceScope.map((i) => ({ id: i.id, text: i.id }))],
+    [instanceScope],
+  );
+  const selectedInstance = instanceItems.find((i) => i.id === (instanceId ?? "all")) ?? instanceItems[0];
+  const gotoInstance = useCallback(
+    (id: string) => {
+      if (id === "all") {
+        navigate(agentId ? `/dashboard/runs?agent=${encodeURIComponent(agentId)}` : "/dashboard/runs");
+        return;
+      }
+      // Keep both filters in sync: an instance always belongs to one flow.
+      const flow = agentId ?? instances.find((i) => i.id === id)?.agentId;
+      const q = new URLSearchParams();
+      if (flow) q.set("agent", flow);
+      q.set("instance", id);
+      navigate(`/dashboard/runs?${q.toString()}`);
+    },
+    [navigate, agentId, instances],
+  );
+
+  // Arriving from the Instances tab (?instance= only): pull the flow into the
+  // URL so the flow dropdown and the instance list stay in sync.
+  useEffect(() => {
+    if (!instanceId || agentId) return;
+    const inst = instances.find((i) => i.id === instanceId);
+    if (inst?.agentId) {
+      const q = new URLSearchParams({ agent: inst.agentId, instance: instanceId });
+      navigate(`/dashboard/runs?${q.toString()}`, { replace: true });
+    }
+  }, [instanceId, agentId, instances, navigate]);
 
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -313,6 +361,18 @@ export default function Runs() {
                           selectedItem={selectedFlow}
                           onChange={({ selectedItem }) => {
                             if (selectedItem?.id) gotoFlow(String(selectedItem.id));
+                          }}
+                        />
+                        <Dropdown
+                          id="runs-instance-filter"
+                          titleText=""
+                          label="All instances"
+                          size="sm"
+                          items={instanceItems}
+                          itemToString={(i) => (i ? i.text : "")}
+                          selectedItem={selectedInstance}
+                          onChange={({ selectedItem }) => {
+                            if (selectedItem?.id) gotoInstance(String(selectedItem.id));
                           }}
                         />
                         <Checkbox

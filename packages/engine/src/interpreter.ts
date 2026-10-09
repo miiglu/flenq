@@ -13,11 +13,12 @@ import type {
   CallFlowResult,
   ExecutorRegistry,
   Journal,
-  NodeAttemptInfo,
   NodeResult,
   NodeStartInfo,
   RunContext,
   Step,
+  StepAttemptContext,
+  StepOptions,
 } from "./types";
 
 const DEFAULT_MAX_STEPS = 200;
@@ -34,9 +35,6 @@ export interface InterpreterOptions {
   onNode?: (result: NodeResult) => void;
   /** Fired just before a node starts (live execution tracing). */
   onNodeStart?: (info: NodeStartInfo) => void;
-  /** Fired for each failed attempt that will be retried (attempts are journaled
-   *  by the host so retry behavior shows up in run timelines). */
-  onNodeAttempt?: (info: NodeAttemptInfo) => void;
   /** 0-based turn counter (0 = initial run, 1..n = event resumes). */
   turn?: number;
   log?: (msg: string) => void;
@@ -54,9 +52,26 @@ export interface InterpreterOptions {
   emit?: (evt: { type: string; [k: string]: unknown }) => void;
 }
 
-/** Default step surface: run inline (used in tests and lightweight local runs). */
-function inlineStep<T>(_id: string, fn: () => Promise<T>): Promise<T> {
-  return fn();
+/** Default step surface: run inline (tests, lightweight local).
+ *  Mirrors the durable layer's contract — a single attempt per `fn` call is
+ *  NOT enough here (there is no Cloudflare runtime), so the retry policy
+ *  passed by the caller is executed in place with the same semantics:
+ *  `limit` retries, `delay` ms base, constant/linear/exponential backoff. */
+function inlineStep<T>(_id: string, fn: (ctx?: StepAttemptContext) => Promise<T>, opts?: StepOptions): Promise<T> {
+  const limit = Math.max(0, opts?.retries?.limit ?? 0);
+  const base = Math.max(0, opts?.retries?.delay ?? 0);
+  const backoff = opts?.retries?.backoff ?? "constant";
+  return (async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await fn({ attempt, retryLimit: limit });
+      } catch (err) {
+        if (attempt > limit) throw err;
+        const delayMs = backoff === "exponential" ? base * 2 ** (attempt - 1) : backoff === "linear" ? base * attempt : base;
+        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  })();
 }
 
 /**
@@ -74,7 +89,6 @@ export class Interpreter {
   private cancelCheck?: () => Promise<boolean>;
   private onNode?: (r: NodeResult) => void;
   private onNodeStart?: (info: NodeStartInfo) => void;
-  private onNodeAttempt?: (info: NodeAttemptInfo) => void;
   private turn: number;
   private log: (msg: string) => void;
   private resolveFlow?: (id: string) => Promise<import("@flenq/shared").FlowGraph | null> | import("@flenq/shared").FlowGraph | null;
@@ -93,7 +107,6 @@ export class Interpreter {
     this.cancelCheck = options.cancelCheck;
     this.onNode = options.onNode;
     this.onNodeStart = options.onNodeStart;
-    this.onNodeAttempt = options.onNodeAttempt;
     this.turn = options.turn ?? 0;
     this.log = options.log ?? (() => {});
     this.resolveFlow = options.resolveFlow;
@@ -165,7 +178,7 @@ export class Interpreter {
     const visited = new Set<string>();
     let steps = 0;
 
-    // Execute a single node (durable step + retry + journal) and return its
+    // Execute a single node (durable step + journal) and return its
     // routed, unvisited successors so the caller can schedule or parallelize
     // them. Everything that touches shared run state (outputs, journal, the
     // visited set, the step budget) lives here so a node can be launched
@@ -235,48 +248,37 @@ export class Interpreter {
         }
       }
 
-      const retryCount = Math.max(0, Math.min(5, Number((resolved as Record<string, unknown>).retryCount ?? 0) || 0));
-      const retryBackoff = (resolved as Record<string, unknown>).retryBackoff === "exponential" ? "exponential" : "fixed";
+      // One attempt here — the durable step (Cloudflare Workflows `step.do`)
+      // owns the retry policy built from the block config (retryCount /
+      // retryBackoff / stepTimeout), and the host journals each attempt from
+      // inside the step callback using CF's real `ctx.attempt`.
       const start = Date.now();
-      let result: NodeResult | null = null;
-      for (let attempt = 0; attempt <= retryCount; attempt++) {
-        try {
-          const output = await executor({
-            nodeId,
-            nodeType,
-            config: resolved,
-            outputs,
-            step: nodeStep,
-            log: this.log,
-            signal: this.signal,
-            cancelCheck: this.cancelCheck,
-            toolRunner: (blockType, cfg) => this.runTool(nodeStep, blockType, cfg, outputs),
-            callFlow,
-            resolveScript: this.resolveScript,
-            globals: context.globals,
-            secrets: this.secrets,
-            input: context.input,
-            emit: this.emit,
-          });
-          outputs[nodeId] = output;
-          result = { nodeId, success: true, output, durationMs: Date.now() - start, fromEdge, turn: this.turn };
-          break;
-        } catch (err) {
-          if (attempt < retryCount) {
-            const message = err instanceof Error ? err.message : String(err);
-            const delayMs = retryBackoff === "exponential" ? 1000 * Math.pow(2, attempt) : 1000;
-            this.log(`Node ${node.type} attempt ${attempt + 1}/${retryCount + 1} failed, retrying in ${delayMs}ms: ${message}`);
-            this.onNodeAttempt?.({ nodeId, nodeType, attempt, maxAttempts: retryCount + 1, error: message, fromEdge, turn: this.turn });
-            await new Promise((r) => setTimeout(r, delayMs));
-            continue;
-          }
-          const message = err instanceof Error ? err.message : String(err);
-          this.log(`Node ${node.type} failed after ${retryCount + 1} attempts: ${message}`);
-          result = { nodeId, success: false, output: {}, error: message, durationMs: Date.now() - start, fromEdge, turn: this.turn };
-        }
+      let result: NodeResult;
+      try {
+        const output = await executor({
+          nodeId,
+          nodeType,
+          config: resolved,
+          outputs,
+          step: nodeStep,
+          log: this.log,
+          signal: this.signal,
+          cancelCheck: this.cancelCheck,
+          toolRunner: (blockType, cfg) => this.runTool(nodeStep, blockType, cfg, outputs),
+          callFlow,
+          resolveScript: this.resolveScript,
+          globals: context.globals,
+          secrets: this.secrets,
+          input: context.input,
+          emit: this.emit,
+        });
+        outputs[nodeId] = output;
+        result = { nodeId, success: true, output, durationMs: Date.now() - start, fromEdge, turn: this.turn };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.log(`Node ${node.type} failed: ${message}`);
+        result = { nodeId, success: false, output: {}, error: message, durationMs: Date.now() - start, fromEdge, turn: this.turn };
       }
-      // result is always set after loop
-      result = result!;
       journal.push(result);
       this.onNode?.(result);
 
@@ -335,11 +337,11 @@ export class Interpreter {
  */
 export function guardedStep(base: Step): Step {
   let inside = false;
-  return <T>(id: string, fn: () => Promise<T>): Promise<T> => {
+  return <T>(id: string, fn: (ctx?: StepAttemptContext) => Promise<T>, opts?: StepOptions): Promise<T> => {
     if (inside) return fn();
     inside = true;
     try {
-      return base(id, () => fn()) as Promise<T>;
+      return base(id, (ctx) => fn(ctx), opts) as Promise<T>;
     } finally {
       inside = false;
     }

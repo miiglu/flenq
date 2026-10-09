@@ -56,6 +56,9 @@ function importNode(node: FlowNode, onImportNode: (n: FlowNode) => void) {
  * e.g. trigger_scheduler in "cron" mode hides `fireAt`; "fireAt" hides `cron`.
  */
 function isPropertyVisible(node: FlowNode, propName: string): boolean {
+  // Retries/timeout render in their own dedicated section at the bottom —
+  // never in the generic list (the catalog injects them into block properties).
+  if (propName === "retryCount" || propName === "retryBackoff" || propName === "stepTimeout") return false;
   const cfg = node.config ?? {};
   if (node.type === "trigger_scheduler") {
     const mode = cfg.mode ?? "cron";
@@ -357,13 +360,14 @@ export function PropertyInspector({
               )}
             </>
           )}
-          {/* Retries — engine-level (interpreter.ts reads retryCount/retryBackoff
-              from resolved config; 0-5 attempts, fixed 1s or exponential backoff). */}
+          {/* Retries — ONE system: runExecutor passes retryCount/retryBackoff/
+              stepTimeout to the durable step, which executes the retries and
+              reports its real attempt count to the timeline and Runs column. */}
           <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", paddingTop: "0.75rem" }}>
             <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.5rem" }}>
-              Retries
+              Retries & timeout
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
               <NumberInput
                 id={`${node.id}-retry-count`}
                 label="Retries"
@@ -377,6 +381,7 @@ export function PropertyInspector({
                 helperText="0 = no retry"
                 size="sm"
                 hideSteppers={false}
+                style={{ width: "100%" }}
               />
               <Dropdown
                 id={`${node.id}-retry-backoff`}
@@ -386,10 +391,26 @@ export function PropertyInspector({
                 selectedItem={node.config.retryBackoff === "exponential" ? "exponential" : "fixed"}
                 onChange={({ selectedItem }) => onChange({ config: { ...node.config, retryBackoff: selectedItem ?? "fixed" } })}
                 size="sm"
+                style={{ width: "100%" }}
+              />
+              <Dropdown
+                id={`${node.id}-step-timeout`}
+                titleText=""
+                label="Timeout"
+                items={["default", "30 seconds", "1 minute", "5 minutes", "30 minutes"]}
+                selectedItem={typeof node.config.stepTimeout === "string" && node.config.stepTimeout ? node.config.stepTimeout : "default"}
+                onChange={({ selectedItem }) => {
+                  const next = { ...node.config };
+                  if (selectedItem && selectedItem !== "default") next.stepTimeout = selectedItem;
+                  else delete next.stepTimeout;
+                  onChange({ config: next });
+                }}
+                size="sm"
+                style={{ width: "100%" }}
               />
             </div>
             <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)", margin: "0.4rem 0 0" }}>
-              Failed attempts are journaled and appear live in the run timeline. Backoff delays between retries: fixed 1s, exponential 1s, 2s, 4s…
+              Failed attempts are journaled and appear live in the run timeline, and the Runs page counts them per run. Backoff: fixed 1s, exponential 1s, 2s, 4s… Timeout applies per attempt (default 10 minutes).
             </p>
           </div>
           {lastOutput !== undefined && (

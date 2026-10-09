@@ -6,9 +6,9 @@
  *   turn 1   run(graph, input=initial) → journal → waitForEvent("flenq_inbound")
  *   resumed  run(graph, input=message) → journal → waitForEvent(...)  …
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { buildRegistry, Interpreter } from "@flenq/engine";
-import type { DataAdapter, NodeAttemptInfo, NodeResult, Step } from "@flenq/engine";
+import type { DataAdapter, NodeResult, Step } from "@flenq/engine";
 import { fireAlert } from "@flenq/observability";
 import type { FlowGraph } from "@flenq/shared";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent, type WorkflowStepEvent, type WorkflowSleepDuration } from "cloudflare:workers";
@@ -252,10 +252,30 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
           }
         : undefined;
     // Retried attempts this run (sum across nodes) — stamped onto the runs spine.
-    let retries = 0;
+    // Single retry system: the durable step (Cloudflare step.do) executes the
+    // block's policy, and this wrapper journals each REAL attempt from inside
+    // the step callback — using CF's own ctx.attempt — before rethrowing.
+    // Nested (guarded/inline) step calls never reach it, so each attempt of
+    // each top-level node journales exactly once.
+    const countedStep: Step = (id, fn, opts) =>
+      step(
+        id,
+        async (ctx) => {
+          try {
+            return await fn(ctx);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            const attempt = ctx?.attempt ?? 1;
+            const retryLimit = opts?.retries?.limit ?? ctx?.retryLimit ?? 0;
+            await this.journalStepAttempt(db, instanceId, turn, opts?.nodeId ?? id, attempt, retryLimit, message);
+            throw err;
+          }
+        },
+        opts,
+      );
     const interpreter = new Interpreter({
       registry,
-      step,
+      step: countedStep,
       resolveFlow: apiFlowResolver(this.env, ownerId),
       resolveScript: apiScriptResolver(this.env, ownerId),
       secrets,
@@ -264,12 +284,6 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       log: (msg) => console.log(`[interpret] ${msg}`),
       onNodeStart: (info) => void this.journalStart(info, db, instanceId, turn),
       onNode: (r) => void this.journal(r, db, instanceId),
-      // Retry attempts: journaled as their own rows so the run timeline shows
-      // "Attempt 1/3 failed …" live, not just the final outcome.
-      onNodeAttempt: (info) => {
-        retries += 1;
-        void this.journalAttempt(info, db, instanceId, turn);
-      },
       // Live streaming sink: progressive events (thinking status, stream deltas)
       // are pushed to the ChatSession DO for broadcast to the connected client.
       emit: chat.sendEvent
@@ -322,6 +336,8 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       const failed = journal.find((r) => !r.success);
       if (failed) {
         const error = failed.error ?? `Node ${failed.nodeId} failed`;
+        // The REAL retry count: journal attempt rows stamped with CF's ctx.attempt.
+        const retries = await this.countStepRetries(db, instanceId, turn);
         await this.journalLifecycle(db, instanceId, turn, "run.finished", {
           ok: false,
           error,
@@ -344,6 +360,7 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
         // Platform alert (fire-and-forget, throttled, never throws) — docs/observability-v1.md.
         fireAlert(this.env, { kind: "run", source: "engine", error, instanceId, agentId, ownerId, turn, node: failed.nodeId });
       } else {
+        const retries = await this.countStepRetries(db, instanceId, turn);
         await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: true, retries });
         recordRun(db, {
           instanceId,
@@ -358,7 +375,8 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
-      await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: false, error });
+      const retries = await this.countStepRetries(db, instanceId, turn);
+      await this.journalLifecycle(db, instanceId, turn, "run.finished", { ok: false, error, retries });
       recordRun(db, {
         instanceId,
         agentId,
@@ -411,25 +429,57 @@ export class AgentWorkflow extends WorkflowEntrypoint<Env, AgentParams> {
     }
   }
 
-  /** One row per failed retry attempt, written before the backoff sleep so the
-   *  timeline shows retries live. Never throws (same discipline as journal()). */
-  private async journalAttempt(info: NodeAttemptInfo, db: EngineDb, instanceId: string, turn: number): Promise<void> {
+  /** One row per failed step attempt, written from inside the step callback
+   *  (before the error is rethrown) so the timeline shows retries live and the
+   *  rows persist across CF step retries. `retrying: attempt <= limit` marks
+   *  the attempts the durable layer WILL retry — exactly Cloudflare's counter.
+   *  Never throws (same discipline as journal()). */
+  private async journalStepAttempt(
+    db: EngineDb,
+    instanceId: string,
+    turn: number,
+    nodeId: string,
+    attempt: number,
+    retryLimit: number,
+    error: string,
+  ): Promise<void> {
     try {
       await db
         .insert(journals)
         .values({
           instanceId,
-          nodeId: info.nodeId,
+          nodeId,
           success: 0,
           status: "error",
-          error: `Attempt ${info.attempt + 1}/${info.maxAttempts} failed: ${info.error}`,
-          outputJson: JSON.stringify({ attempt: info.attempt + 1, maxAttempts: info.maxAttempts, retrying: true }),
-          fromEdge: info.fromEdge ?? null,
+          error: `Attempt ${attempt}/${retryLimit + 1} failed: ${error}`,
+          outputJson: JSON.stringify({ attempt, maxAttempts: retryLimit + 1, retrying: attempt <= retryLimit }),
+          fromEdge: null,
           turn,
         })
         .run();
     } catch {
       // Journaling must never break the run.
+    }
+  }
+
+  /** The real retry count for a turn: how many step attempts CF re-ran
+   *  (rows stamped `retrying: true`). Read at run.finished and stamped onto
+   *  the runs spine — one source of truth, matching the CF dashboard. */
+  private async countStepRetries(db: EngineDb, instanceId: string, turn: number): Promise<number> {
+    try {
+      const rows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(journals)
+        .where(
+          and(
+            eq(journals.instanceId, instanceId),
+            eq(journals.turn, turn),
+            sql`${journals.outputJson} LIKE '%"retrying":true%'`,
+          ),
+        );
+      return Number(rows[0]?.n ?? 0);
+    } catch {
+      return 0;
     }
   }
 

@@ -31,22 +31,28 @@ export interface NodeStartInfo {
   turn?: number;
 }
 
-/** A failed attempt on a retryable node — emitted before the retry sleep so
- *  hosts can journal it (the final outcome still arrives via onNode). */
-export interface NodeAttemptInfo {
-  nodeId: string;
-  nodeType: string;
-  /** 0-based index of the attempt that just failed. */
+/** Step attempt context surfaced by the durable layer (CF `ctx.attempt`).
+ *  The durable layer executes the retries; hosts journal them for the timeline. */
+export interface StepAttemptContext {
+  /** 1-indexed attempt: 1 = first try, 2 = first retry, … */
   attempt: number;
-  maxAttempts: number;
-  error: string;
-  fromEdge?: string;
-  turn?: number;
+  /** Resolved retry limit for this step (undefined = durable-layer default). */
+  retryLimit?: number;
+}
+
+/** Retry/timeout policy for a durable step — executed by the durable layer
+ *  (Cloudflare Workflows `StepConfig`), built from the block's config. */
+export interface StepOptions {
+  /** Owning node — attribution for per-attempt journaling by the host. */
+  nodeId?: string;
+  retries?: { limit: number; delay: number; backoff?: "constant" | "linear" | "exponential" };
+  /** Per-attempt timeout (CF duration string or milliseconds). */
+  timeout?: string | number;
 }
 
 /** What the engine should do to make a node durable/retryable (Workflows step). */
 export interface Step {
-  <T>(id: string, fn: () => Promise<T>): Promise<T>;
+  <T>(id: string, fn: (ctx?: StepAttemptContext) => Promise<T>, opts?: StepOptions): Promise<T>;
 }
 
 /** The interpreter's runtime. */

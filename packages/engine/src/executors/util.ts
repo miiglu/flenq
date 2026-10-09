@@ -1,6 +1,6 @@
 import type { MediaAttachment } from "@flenq/shared";
 import { kindFor } from "@flenq/shared";
-import type { ExecutorInput } from "../types";
+import type { ExecutorInput, StepOptions } from "../types";
 
 /**
  * Extract media attachments from an arbitrary block/tool result by SHAPE, not
@@ -98,5 +98,21 @@ export async function runExecutor(
   if (input.signal.aborted) {
     throw new Error(`Node ${input.nodeType} aborted`);
   }
-  return input.step(`${input.nodeType}:${input.nodeId}`, () => fn(input.config, input.step));
+  // Retry policy lives in ONE place: the block's inspector config, executed by
+  // the durable step (Cloudflare Workflows step.do). limit 0 must be passed
+  // explicitly — omitting the config would fall back to CF's default of 5
+  // retries + 10s exponential backoff, which no block asked for.
+  const cfg = input.config;
+  const limit = Math.max(0, Math.min(5, Number(cfg.retryCount ?? 0) || 0));
+  const opts: StepOptions = {
+    nodeId: input.nodeId,
+    retries: {
+      limit,
+      delay: 1000,
+      backoff: cfg.retryBackoff === "exponential" ? "exponential" : "constant",
+    },
+  };
+  const timeout = typeof cfg.stepTimeout === "string" ? cfg.stepTimeout.trim() : "";
+  if (timeout) opts.timeout = timeout;
+  return input.step(`${input.nodeType}:${input.nodeId}`, () => fn(cfg, input.step), opts);
 }

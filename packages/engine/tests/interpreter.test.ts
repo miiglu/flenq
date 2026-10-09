@@ -188,17 +188,47 @@ describe("Interpreter", () => {
     expect(journal[1]).toMatchObject({ nodeId: "b", fromEdge: "e1", turn: 3 });
   });
 
-  it("emits onNodeAttempt for each failed attempt that will be retried", async () => {
-    const attempts: Array<{ nodeId: string; attempt: number; maxAttempts: number; error: string }> = [];
-    // http_request with no url: requireField throws inside the executor on every
-    // attempt, which is what the retry loop wraps. One retry → one attempt event
-    // (the final failure travels via onNode instead).
-    const g = graph([{ id: "a", type: "http_request", config: { retryCount: 1 } }]);
-    const journal = await run(g, { onNodeAttempt: (info) => attempts.push(info) });
-    expect(attempts).toHaveLength(1);
-    expect(attempts[0]).toMatchObject({ nodeId: "a", attempt: 0, maxAttempts: 2 });
-    expect(attempts[0]!.error).toContain("url");
+  it("hands the durable step the retry policy built from block config", async () => {
+    const seen: Array<{ limit?: number; delay?: number; backoff?: string }> = [];
+    // http_request with no url: requireField throws inside the executor. The
+    // interpreter makes ONE attempt — the step (CF step.do) owns retries, so
+    // the policy built from the block's config must ride on the step call.
+    const g = graph([{ id: "a", type: "http_request", config: { retryCount: 2, retryBackoff: "exponential" } }]);
+    const journal = await run(g, {
+      step: (_id, fn, opts) => {
+        seen.push({ ...opts?.retries });
+        return fn({ attempt: 1, retryLimit: opts?.retries?.limit });
+      },
+    });
+    expect(seen).toEqual([{ limit: 2, delay: 1000, backoff: "exponential" }]);
     expect(journal[0]).toMatchObject({ nodeId: "a", success: false });
+    expect(journal[0]!.error).toContain("url");
+  });
+
+  it("counts block retry attempts through the step ctx (CF attempt contract)", async () => {
+    const attempts: number[] = [];
+    const g = graph([{ id: "a", type: "http_request", config: { retryCount: 1 } }]);
+    // Simulate what Cloudflare does with the policy: re-run the callback with
+    // ctx.attempt advancing, until the limit is exhausted.
+    const journal = await run(g, {
+      step: (_id, fn, opts) => {
+        const limit = opts?.retries?.limit ?? 0;
+        return (async () => {
+          for (let attempt = 1; attempt <= limit + 1; attempt++) {
+            try {
+              return await fn({ attempt, retryLimit: limit });
+            } catch (err) {
+              if (attempt > limit) throw err;
+              attempts.push(attempt);
+            }
+          }
+          throw new Error("unreachable");
+        })();
+      },
+    });
+    expect(attempts).toEqual([1]);
+    expect(journal[0]).toMatchObject({ nodeId: "a", success: false });
+    expect(journal[0]!.error).toContain("url");
   });
 
   it("visual on fabric of true/false: numeric equals routes true", async () => {
