@@ -803,6 +803,80 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     });
   }
 
+  // Live workflow status for a batch of instances (Instances page tags).
+  // `status()` is a cheap DO read; batched so one list page resolves in a
+  // single round trip. Token-gated like the other internal reads.
+  if (request.method === "GET" && url.pathname === "/internal/instances/status") {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const ids = (url.searchParams.get("ids") ?? "").split(",").filter(Boolean).slice(0, 200);
+    const out = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const handle = await env.AGENT_WORKFLOW.get(id);
+          const s = await handle.status();
+          return { id, status: s?.status ?? null };
+        } catch {
+          return { id, status: null };
+        }
+      }),
+    );
+    return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
+  }
+
+  // Mass decommission (flow delete): terminate a batch of instances and clear
+  // their deploy-snapshot/rotation caches in one call. Chunked parallel inside
+  // so thousands of instances finish in seconds instead of 2N sequential HTTP
+  // round trips at the API. Idempotent — already-finished instances count as
+  // ok. Orphan SchedulerTriggers self-dispose on their next alarm once the
+  // workflow is gone.
+  if (request.method === "POST" && url.pathname === "/internal/instances/terminate-batch") {
+    const token = request.headers.get("x-flenq-internal-token");
+    const expected = env.INTERNAL_TOKEN;
+    if (!expected || token !== expected) {
+      log.warn("internal.token.invalid", "x-flenq-internal-token missing or mismatched", {});
+      return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    const body = (await request.json().catch(() => ({}))) as { ids?: unknown };
+    const ids = (Array.isArray(body.ids) ? body.ids : []).filter((v): v is string => typeof v === "string").slice(0, 2000);
+    const results: Array<{ id: string; ok: boolean }> = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
+      const out = await Promise.all(
+        chunk.map(async (id) => {
+          try {
+            const handle = await env.AGENT_WORKFLOW.get(id);
+            await handle.terminate();
+          } catch (err) {
+            // Already complete/terminated/missing is a success (idempotent).
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!/complete|terminat|not found|404|410/i.test(msg)) {
+              log.warn("instance.batch.terminate.failed", undefined, { instanceId: id, error: msg });
+              return { id, ok: false };
+            }
+          }
+          try {
+            await env.SESSION_STATE.delete(`${INSTANCE_PARAMS_PREFIX}${id}`);
+            await env.SESSION_STATE.delete(`instanceAlias:${id}`);
+            await env.SESSION_STATE.delete(`instanceRot:${id}`);
+          } catch {
+            // Cache teardown is best-effort — the row delete below is the fence.
+          }
+          return { id, ok: true };
+        }),
+      );
+      results.push(...out);
+    }
+    return new Response(
+      JSON.stringify({ total: ids.length, ok: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).map((r) => r.id) }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }
+
   // In-flight runs (started, no run.finished yet) for the Runs realtime
   // surface. `journals` has no owner column, so tenant scoping is an explicit
   // instance allowlist from the API (`instance_ids`; omit = admin, all

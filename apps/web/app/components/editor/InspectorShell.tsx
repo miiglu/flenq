@@ -34,6 +34,8 @@ export function InspectorShell({
   chatRunError,
   livePageUrl,
   onRefreshScripts,
+  telegram,
+  onConnectTelegram,
 }: {
   collapsed: boolean;
   locked: boolean;
@@ -59,6 +61,8 @@ export function InspectorShell({
   chatRunError?: string | null;
   livePageUrl?: string | null;
   onRefreshScripts?: () => void;
+  telegram?: { connected: boolean; botUsername: string | null } | null;
+  onConnectTelegram?: () => void;
 }) {
   if (collapsed) {
     return (
@@ -156,6 +160,8 @@ export function InspectorShell({
               flowId={flowId}
               onOpenChat={() => onTabChange("chat")}
               onRefreshScripts={onRefreshScripts}
+              telegram={telegram}
+              onConnectTelegram={onConnectTelegram}
             />
           )}
         </div>

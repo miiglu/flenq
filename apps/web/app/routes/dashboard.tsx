@@ -170,7 +170,7 @@ export default function Dashboard() {
   }, [load]);
 
   const handleDelete = useCallback(async (row: FlowRow) => {
-    if (!window.confirm(`Delete flow "${row.agent.name}"? This does not delete its instances.`)) return;
+    if (!window.confirm(`Delete flow "${row.agent.name}"? This stops all its live instances and removes them.`)) return;
     setBusyId(row.agent.id);
     setError(null);
     try {
@@ -235,7 +235,7 @@ export default function Dashboard() {
                   Your automation flows and their live instances.
                 </p>
               </div>
-              <Button renderIcon={Add} onClick={() => navigate("/editor")}>
+              <Button renderIcon={Add} onClick={() => navigate("/editor?new=1")}>
                 New Flow
               </Button>
             </div>

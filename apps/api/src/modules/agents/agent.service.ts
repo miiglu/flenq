@@ -7,7 +7,6 @@ import { HttpError } from "../../lib/errors";
 import type { AuthUser } from "../../middleware/auth";
 import { hasPermission } from "../../rbac/roles";
 import type { Env } from "../../env";
-import { controlInstanceService } from "../instances/instance.service";
 
 const log = createLogger({ service: "api" });
 
@@ -50,22 +49,31 @@ export async function deleteAgentService(db: ApiDb, env: Env, user: AuthUser, id
   const canManageAll = hasPermission(user.role, "agents:manage:all");
   const canManageOwn = hasPermission(user.role, "agents:manage:own") && isOwner;
   if (!canManageAll && !canManageOwn) throw new HttpError(403, "Forbidden");
-  // Take the live bots down with the flow: terminate each parked Workflow (which
-  // also disposes its SchedulerTriggers) and clear the engine's deploy-snapshot
-  // + rotation caches so the queue consumer can never revive a deleted agent.
+  // Mass decommission: terminate every live instance + clear the engine's
+  // deploy-snapshot/rotation caches in ONE batched call (chunked parallel on
+  // the engine side). The old per-instance loop was O(instances) sequential
+  // round trips — it timed out partway on large flows, leaving half-deleted
+  // state. Orphan SchedulerTriggers self-dispose on their next alarm once the
+  // workflow is gone.
   const rows = await db.select({ id: instances.id }).from(instances).where(eq(instances.agentId, id));
-  for (const row of rows) {
+  if (rows.length > 0 && env.ENGINE) {
     try {
-      await controlInstanceService(db, env, user, row.id, "terminate");
-    } catch (e) {
-      log.warn("agent.delete.terminate.failed", undefined, { agentId: id, instanceId: row.id, error: String(e) });
-    }
-    try {
-      const req = new Request(`http://engine/instances/${encodeURIComponent(row.id)}`, { method: "DELETE" }) as unknown as never;
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (env.INTERNAL_TOKEN) headers["x-flenq-internal-token"] = env.INTERNAL_TOKEN;
+      const req = new Request("http://engine/internal/instances/terminate-batch", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ids: rows.map((r) => r.id) }),
+      }) as unknown as never;
       const res = (await env.ENGINE.fetch(req as never)) as Response;
-      if (!res.ok) log.warn("agent.delete.cache.failed", undefined, { agentId: id, instanceId: row.id, status: res.status });
+      if (!res.ok) {
+        log.warn("agent.delete.batch.failed", undefined, { agentId: id, count: rows.length, status: res.status });
+      } else {
+        const out = (await res.json().catch(() => null)) as { failed?: string[] } | null;
+        if (out?.failed?.length) log.warn("agent.delete.batch.partial", undefined, { agentId: id, failed: out.failed.length });
+      }
     } catch (e) {
-      log.warn("agent.delete.cache.error", undefined, { agentId: id, instanceId: row.id, error: String(e) });
+      log.warn("agent.delete.batch.error", undefined, { agentId: id, count: rows.length, error: String(e) });
     }
   }
   // FK: instances.agent_id -> agents.id. Delete child rows first so the

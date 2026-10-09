@@ -20,8 +20,8 @@ import {
   InlineNotification,
   Tag,
 } from "@carbon/react";
-import { ArrowLeft } from "@carbon/icons-react";
-import { listAgents, listInstances, listRuns, listRunningRuns } from "~/lib/api";
+import { ArrowLeft, Pause, Play, Restart, Stop } from "@carbon/icons-react";
+import { listAgents, listInstances, listRuns, listRunningRuns, controlInstance } from "~/lib/api";
 import type { AgentRecord, InstanceRecord, RunRecord } from "~/lib/api";
 import { AppHeader } from "~/components/AppHeader";
 import { DashboardNav } from "~/components/DashboardNav";
@@ -35,6 +35,37 @@ function fmtTime(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
+
+/**
+ * Live status tag: the workflow's real state (queued/running/waiting/paused/
+ * complete/…) when the engine reports it, with the active-flag fallback for
+ * instances whose workflow no longer exists (e.g. pruned test runs).
+ */
+function statusTag(inst: InstanceRecord, isRunning: boolean): { label: string; kind: string } {
+  switch (inst.workflowStatus) {
+    case "running":
+      return { label: "Running", kind: "teal" };
+    case "queued":
+      return { label: "Queued", kind: "gray" };
+    case "waiting":
+      return { label: "Waiting", kind: "blue" };
+    case "waitingForPause":
+      return { label: "Pausing", kind: "gray" };
+    case "paused":
+      return { label: "Paused", kind: "gray" };
+    case "complete":
+      return { label: "Completed", kind: "green" };
+    case "terminated":
+      return { label: "Terminated", kind: "gray" };
+    case "errored":
+      return { label: "Errored", kind: "red" };
+  }
+  if (isRunning) return { label: "Running", kind: "teal" };
+  if (inst.active === false) return { label: "Inactive", kind: "gray" };
+  return { label: "Active", kind: "green" };
+}
+
+const TERMINAL_STATUSES = new Set(["complete", "terminated", "errored"]);
 
 const headers = [
   { key: "instance", header: "Instance" },
@@ -62,6 +93,7 @@ export default function Instances() {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   // Any flow/search change returns to the first page.
   useEffect(() => {
@@ -89,6 +121,25 @@ export default function Instances() {
     }
   }, []);
 
+  // Instance lifecycle control (pause/resume/restart/terminate) — engine
+  // workflow binding via the API. Refreshes the list so tags reflect the new
+  // live status immediately.
+  const runAction = useCallback(
+    async (id: string, action: "pause" | "resume" | "restart" | "terminate") => {
+      setBusyId(id);
+      setError(null);
+      try {
+        await controlInstance(id, action);
+        await load();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : `Failed to ${action} instance`);
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [load],
+  );
+
   useEffect(() => {
     if (!isAuthenticated()) {
       navigate("/login", { replace: true });
@@ -97,15 +148,18 @@ export default function Instances() {
     void load();
   }, [load, navigate]);
 
-  // Realtime (Option A): refresh the run feed every 10s while the tab is
-  // visible — running status and counts stay live without a table reload.
+  // Realtime (Option A): refresh the run feed + live instance statuses every
+  // 10s while the tab is visible — status tags and counts stay current
+  // without a manual table reload.
   useEffect(() => {
     const iv = setInterval(() => {
       if (document.hidden) return;
       void Promise.all([
+        listInstances().catch(() => null as InstanceRecord[] | null),
         listRuns({ limit: 200 }).catch(() => [] as RunRecord[]),
         listRunningRuns().catch(() => [] as RunRecord[]),
-      ]).then(([recent, runRows]) => {
+      ]).then(([instRows, recent, runRows]) => {
+        if (Array.isArray(instRows)) setInstances(instRows);
         if (Array.isArray(recent)) setRecentRuns(recent);
         if (Array.isArray(runRows)) setRunningRuns(runRows);
       });
@@ -240,11 +294,12 @@ export default function Instances() {
                             const inst = paged.find((i) => i.id === tr.id);
                             if (!inst) return null;
                             const isRunning = runningSet.has(inst.id);
-                            const status = isRunning
-                              ? { label: "Running", kind: "teal" }
-                              : inst.active === false
-                                ? { label: "Inactive", kind: "gray" }
-                                : { label: "Active", kind: "green" };
+                            const status = statusTag(inst, isRunning);
+                            const ws = inst.workflowStatus;
+                            const terminal = ws != null && TERMINAL_STATUSES.has(ws);
+                            const canPause = !terminal && ws !== "paused" && ws !== "waitingForPause";
+                            const canResume = ws === "paused" || ws === "waitingForPause";
+                            const busy = busyId === inst.id;
                             const rp = getRowProps({ row: tr }) as Record<string, unknown>;
                             const { key: _rk, ...rowRest } = rp;
                             return (
@@ -259,14 +314,43 @@ export default function Instances() {
                                 <TableCell>{fmtTime(inst.createdAt)}</TableCell>
                                 <TableCell>{runsByInstance.get(inst.id) ?? 0}</TableCell>
                                 <TableCell>
-                                  <Button
-                                    kind="ghost"
-                                    size="sm"
-                                    onClick={() => navigate(`/dashboard/runs?instance=${encodeURIComponent(inst.id)}`)}
-                                    style={{ minWidth: 76, justifyContent: "flex-start" }}
-                                  >
-                                    View runs
-                                  </Button>
+                                  <div style={{ display: "flex", gap: "0.25rem", alignItems: "center" }}>
+                                    <Button
+                                      kind="ghost"
+                                      size="sm"
+                                      onClick={() => navigate(`/dashboard/runs?instance=${encodeURIComponent(inst.id)}`)}
+                                      style={{ minWidth: 76, justifyContent: "flex-start" }}
+                                    >
+                                      View runs
+                                    </Button>
+                                    <Button
+                                      kind="ghost"
+                                      size="sm"
+                                      hasIconOnly
+                                      renderIcon={canResume ? Play : Pause}
+                                      iconDescription={canResume ? "Resume" : "Pause"}
+                                      disabled={busy || !(canPause || canResume)}
+                                      onClick={() => void runAction(inst.id, canResume ? "resume" : "pause")}
+                                    />
+                                    <Button
+                                      kind="ghost"
+                                      size="sm"
+                                      hasIconOnly
+                                      renderIcon={Restart}
+                                      iconDescription="Restart"
+                                      disabled={busy}
+                                      onClick={() => void runAction(inst.id, "restart")}
+                                    />
+                                    <Button
+                                      kind="ghost"
+                                      size="sm"
+                                      hasIconOnly
+                                      renderIcon={Stop}
+                                      iconDescription="Terminate"
+                                      disabled={busy || terminal}
+                                      onClick={() => void runAction(inst.id, "terminate")}
+                                    />
+                                  </div>
                                 </TableCell>
                               </TableRow>
                             );

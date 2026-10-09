@@ -269,7 +269,7 @@ export function FlowRail({
       </RailCard>
 
       <RailCard title="Quick actions">
-        <Button size="sm" renderIcon={Add} style={{ width: "100%" }} onClick={() => navigate("/editor")}>
+        <Button size="sm" renderIcon={Add} style={{ width: "100%" }} onClick={() => navigate("/editor?new=1")}>
           New Flow
         </Button>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", marginTop: "0.5rem" }}>

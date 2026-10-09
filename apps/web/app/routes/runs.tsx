@@ -29,6 +29,8 @@ import { DashboardNav } from "~/components/DashboardNav";
 import { ContentWithRail } from "~/components/RightRail";
 import { FlowRail } from "~/components/FlowRail";
 import { PageNav } from "~/components/PageNav";
+import { RunGraph } from "~/components/RunGraph";
+import type { RunGraphModel, RunGraphNodeStatus } from "~/components/RunGraph";
 import { useAppTheme } from "~/lib/theme";
 import { isAuthenticated } from "~/lib/auth";
 
@@ -77,6 +79,8 @@ export default function Runs() {
   const [timeline, setTimeline] = useState<JournalRecord[] | null>(null);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [runGraph, setRunGraph] = useState<RunGraphModel | null>(null);
+  const [graphSelected, setGraphSelected] = useState<string | null>(null);
 
   // Rail data: independent of the table filters (always all statuses, all flows).
   const [railRuns, setRailRuns] = useState<RunRecord[]>([]);
@@ -116,7 +120,14 @@ export default function Runs() {
     () => [{ id: "all", text: "All flows" }, ...railAgents.map((a) => ({ id: a.id, text: a.name }))],
     [railAgents],
   );
-  const selectedFlow = flowItems.find((i) => i.id === (agentId ?? "all")) ?? flowItems[0];
+  // Effective flow for the current view: explicit ?agent= wins; otherwise the
+  // owning flow of the selected instance (e.g. arriving from the Instances
+  // tab). Derived locally — never rewrites the URL, so no double load.
+  const effectiveAgentId = useMemo(
+    () => agentId ?? instances.find((i) => i.id === instanceId)?.agentId ?? null,
+    [agentId, instances, instanceId],
+  );
+  const selectedFlow = flowItems.find((i) => i.id === (effectiveAgentId ?? "all")) ?? flowItems[0];
   const gotoFlow = useCallback(
     (id: string) => {
       navigate(id === "all" ? "/dashboard/runs" : `/dashboard/runs?agent=${encodeURIComponent(id)}`);
@@ -138,7 +149,10 @@ export default function Runs() {
     };
   }, []);
 
-  const instanceScope = useMemo(() => (agentId ? instances.filter((i) => i.agentId === agentId) : instances), [instances, agentId]);
+  const instanceScope = useMemo(
+    () => (effectiveAgentId ? instances.filter((i) => i.agentId === effectiveAgentId) : instances),
+    [instances, effectiveAgentId],
+  );
   const instanceItems = useMemo(
     () => [{ id: "all", text: "All instances" }, ...instanceScope.map((i) => ({ id: i.id, text: i.id }))],
     [instanceScope],
@@ -157,19 +171,8 @@ export default function Runs() {
       q.set("instance", id);
       navigate(`/dashboard/runs?${q.toString()}`);
     },
-    [navigate, agentId, instances],
+      [navigate, agentId, instances],
   );
-
-  // Arriving from the Instances tab (?instance= only): pull the flow into the
-  // URL so the flow dropdown and the instance list stay in sync.
-  useEffect(() => {
-    if (!instanceId || agentId) return;
-    const inst = instances.find((i) => i.id === instanceId);
-    if (inst?.agentId) {
-      const q = new URLSearchParams({ agent: inst.agentId, instance: instanceId });
-      navigate(`/dashboard/runs?${q.toString()}`, { replace: true });
-    }
-  }, [instanceId, agentId, instances, navigate]);
 
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -239,12 +242,12 @@ export default function Runs() {
   }, [running.length]);
 
   useEffect(() => {
-    if (!agentId) {
+    if (!effectiveAgentId) {
       setFlowName(null);
       return;
     }
     let alive = true;
-    getAgent(agentId)
+    getAgent(effectiveAgentId)
       .then((a) => {
         if (alive) setFlowName(a.name);
       })
@@ -254,23 +257,65 @@ export default function Runs() {
     return () => {
       alive = false;
     };
-  }, [agentId]);
+  }, [effectiveAgentId]);
 
-  const openRun = useCallback(async (run: RunRecord) => {
-    setSelected(run);
-    setTimeline(null);
-    setTimelineError(null);
-    setTimelineLoading(true);
-    try {
-      const rows = await listJournals(run.instanceId, 100);
-      // Oldest first — the timeline reads top-down as the run happened.
-      setTimeline([...(Array.isArray(rows) ? rows : [])].reverse());
-    } catch (e) {
-      setTimelineError(e instanceof Error ? e.message : "Failed to load timeline");
-    } finally {
-      setTimelineLoading(false);
+  const openRun = useCallback(
+    async (run: RunRecord) => {
+      setSelected(run);
+      setTimeline(null);
+      setTimelineError(null);
+      setTimelineLoading(true);
+      setRunGraph(null);
+      setGraphSelected(null);
+      // Schematic for the run modal. Deployed runs draw their deploy-time
+      // snapshot (exact wiring the run executed); test/fresh runs fall back to
+      // the flow's current graph.
+      const toModel = (fg: { nodes?: Array<{ id: string; type?: string; name?: string }>; edges?: Array<{ source: string; target: string }> } | null | undefined) => {
+        if (!Array.isArray(fg?.nodes) || fg.nodes.length === 0) return null;
+        return {
+          nodes: fg.nodes.map((n) => ({ id: n.id, type: n.type, name: n.name })),
+          edges: (Array.isArray(fg.edges) ? fg.edges : []).filter((e) => e?.source && e?.target),
+        };
+      };
+      const snapshot = toModel(
+        (instances.find((i) => i.id === run.instanceId)?.flowGraph ?? null) as {
+          nodes?: Array<{ id: string; type?: string; name?: string }>;
+          edges?: Array<{ source: string; target: string }>;
+        } | null,
+      );
+      if (snapshot) {
+        setRunGraph(snapshot);
+      } else if (run.agentId) {
+        void getAgent(run.agentId)
+          .then((a) => setRunGraph(toModel(a.flowGraph as never)))
+          .catch(() => {
+            /* schematic optional */
+          });
+      }
+      try {
+        const rows = await listJournals(run.instanceId, 100);
+        // Oldest first — the timeline reads top-down as the run happened.
+        setTimeline([...(Array.isArray(rows) ? rows : [])].reverse());
+      } catch (e) {
+        setTimelineError(e instanceof Error ? e.message : "Failed to load timeline");
+      } finally {
+        setTimelineLoading(false);
+      }
+    },
+    [instances],
+  );
+
+  // Node statuses for the schematic: this run's turn only, last write wins
+  // (retries re-journal the same node). Lifecycle rows (run.*) have no box.
+  const graphStatusByNode = useMemo(() => {
+    const m = new Map<string, RunGraphNodeStatus>();
+    if (!selected || !timeline) return m;
+    for (const j of timeline) {
+      if (j.turn !== selected.turn || j.nodeId.startsWith("run.")) continue;
+      m.set(j.nodeId, j.status === "running" ? "running" : j.success ? "success" : "error");
     }
-  }, []);
+    return m;
+  }, [timeline, selected]);
 
   // Live timeline: while a RUNNING run's timeline is open, re-poll journals
   // every 2s (visible tabs only) so node states and outputs land in realtime.
@@ -463,6 +508,14 @@ export default function Runs() {
                 lowContrast
               />
             )}
+            {runGraph && (
+              <div>
+                <div style={{ fontSize: "0.7rem", fontWeight: 600, color: "var(--cds-text-secondary)", marginBottom: "0.15rem" }}>
+                  Flow path
+                </div>
+                <RunGraph graph={runGraph} statusByNode={graphStatusByNode} selectedNodeId={graphSelected} onSelect={setGraphSelected} />
+              </div>
+            )}
             {timelineLoading && <InlineLoading description="Loading timeline…" />}
             {timelineError && (
               <InlineNotification kind="error" title="Timeline unavailable" subtitle={timelineError} lowContrast />
@@ -474,7 +527,16 @@ export default function Runs() {
               const dur =
                 j.startedAt && j.createdAt ? fmtDuration(Math.max(0, new Date(j.createdAt).getTime() - new Date(j.startedAt).getTime())) : null;
               return (
-                <details key={j.id} style={{ borderBottom: "1px solid var(--cds-border-subtle-01)", paddingBottom: "0.5rem" }}>
+                <details
+                  key={j.id}
+                  open={graphSelected === j.nodeId || undefined}
+                  style={{
+                    borderBottom: "1px solid var(--cds-border-subtle-01)",
+                    paddingBottom: "0.5rem",
+                    borderLeft: graphSelected === j.nodeId ? "2px solid var(--cds-accent)" : "2px solid transparent",
+                    paddingLeft: "0.5rem",
+                  }}
+                >
                   <summary style={{ cursor: "pointer", display: "flex", gap: "0.75rem", alignItems: "center", listStyle: "none", fontSize: "0.8125rem" }}>
                     <span style={{ color, fontWeight: 700, width: "1rem" }}>{state}</span>
                     <span style={{ fontFamily: "monospace", fontWeight: isLifecycle ? 400 : 600 }}>{j.nodeId}</span>

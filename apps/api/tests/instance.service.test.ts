@@ -114,11 +114,13 @@ describe("instance.service", () => {
 
   it("listInstances scopes to own id for non-all, all for admin", async () => {
     repo.listInstances.mockResolvedValue([instance]);
-    await service.listInstancesService({} as ApiDb, { id: "u1", role: "user" });
+    const env = fakeEnv(async () => new Response(JSON.stringify([{ id: instance.id, status: "waiting" }]), { status: 200 }));
+    const own = await service.listInstancesService({} as ApiDb, env, { id: "u1", role: "user" });
     expect(repo.listInstances).toHaveBeenCalledWith(expect.anything(), "u1");
+    expect(own[0].workflowStatus).toBe("waiting");
 
     repo.listInstances.mockClear();
-    await service.listInstancesService({} as ApiDb, { id: "admin", role: "admin" });
+    await service.listInstancesService({} as ApiDb, env, { id: "admin", role: "admin" });
     expect(repo.listInstances).toHaveBeenCalledWith(expect.anything());
   });
 

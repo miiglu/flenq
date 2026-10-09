@@ -247,6 +247,7 @@ export interface InstanceRecord {
   agentId: string;
   ownerId: string;
   status?: string;
+  workflowStatus?: string | null;
   config?: unknown;
   flowGraph?: unknown;
   active?: boolean;

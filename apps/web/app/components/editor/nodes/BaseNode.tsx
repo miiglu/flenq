@@ -33,6 +33,7 @@ import {
 import { BLOCK_TYPES } from "@flenq/shared";
 import { NodeMenuContext } from "../nodeMenu";
 import { TelegramBrand } from "../../TelegramBrand";
+import { useTelegramStatus } from "../telegramStatus";
 
 const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   trigger_http_webhook: Plug,
@@ -96,6 +97,8 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
   const label = (props.data as { label?: string })?.label || type;
   const selected = props.selected;
   const execState = data.execState;
+  const tg = useTelegramStatus();
+  const isTelegramNode = props.type === "telegram_input" || props.type === "telegram_output";
   const inputs: string[] =
     (BLOCK_TYPES[type]?.inputs as Array<string> | undefined) ?? ["main"];
   const menu = useContext(NodeMenuContext);
@@ -186,6 +189,23 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
             <Renew size={14} style={{ animation: "flenq-badge-spin 1.2s linear infinite" }} />
           )}
         </div>
+      )}
+      {/* Telegram connection dot — flow-level bot wiring at a glance. */}
+      {isTelegramNode && tg.connected && (
+        <div
+          style={{
+            position: "absolute",
+            bottom: -6,
+            right: -6,
+            width: 12,
+            height: 12,
+            borderRadius: "50%",
+            background: "#24a148",
+            border: "2px solid var(--cds-layer-01)",
+            zIndex: 2,
+          }}
+          title={tg.botUsername ? `Telegram connected as @${tg.botUsername}` : "Telegram connected"}
+        />
       )}
       {inputs.length > 0 && (
         <>

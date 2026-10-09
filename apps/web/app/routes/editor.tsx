@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, ToastNotification, Header, HeaderName, HeaderNavigation, HeaderMenuItem, HeaderGlobalBar, HeaderGlobalAction, Theme, SkipToContent, Modal, TextInput, TextArea, ComboBox, Dropdown, Stack, InlineNotification, IconButton, CodeSnippet, Tag } from "@carbon/react";
-import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close, Rocket, StopOutline, History, Pin, Reset } from "@carbon/icons-react";
+import { Save, Play, PlayFilled, Undo, Redo, GroupObjects, ArrowLeft, Add, Flow, Edit, TrashCan, Restart, Download, Upload, Apps, Close, Rocket, StopOutline, History, Pin, Reset, Terminal } from "@carbon/icons-react";
 import { InspectorShell } from "~/components/editor/InspectorShell";
+import { TelegramStatusContext } from "~/components/editor/telegramStatus";
 import { FlowTemplates } from "~/components/editor/FlowTemplates";
 import { TEMPLATES, type Template } from "~/components/editor/templates";
 import { HeaderThemeToggle, ProfileMenu } from "~/components/AppHeader";
@@ -13,8 +14,8 @@ import { FlowCanvas } from "~/components/editor/FlowCanvas";
 import { LiveViewOverlay } from "~/components/editor/LiveViewOverlay";
 import VoiceBuilder from "~/components/editor/VoiceBuilder";
 import { validateGraph, createNodeId, createEdgeId, fromReactFlow, toReactFlowNodes, toReactFlowEdges } from "~/lib/graph";
-import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listInstances, controlInstance, streamJournals, testNode, listVersions, getVersion, createVersion, updateVersion, deleteVersion, listChatPages, ensureChatPage, publishChatPage, unpublishChatPage } from "~/lib/api";
-import type { JournalRecord } from "~/lib/api";
+import { getAgent, createAgent, updateAgent, listAgents, deleteAgent, createFunction, getFunction, updateFunction, deleteFunction, createInstance, listInstances, getInstance, controlInstance, streamJournals, testNode, listRunningRuns, listVersions, getVersion, createVersion, updateVersion, deleteVersion, listChatPages, ensureChatPage, publishChatPage, unpublishChatPage, listTelegramIntegrations, createTelegramIntegration, connectTelegramIntegration } from "~/lib/api";
+import type { JournalRecord, TelegramBotView, InstanceRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
 import { useAppTheme } from "~/lib/theme";
 import type { AgentRecord, FlowVersionMeta } from "~/lib/api";
@@ -28,6 +29,18 @@ export function meta() {
   return [{ title: "Flenq Flow — Editor" }];
 }
 
+/** User-facing labels for live workflow statuses shown in the Run Console. */
+const RUN_STATUS_LABEL: Record<string, string> = {
+  queued: "Queued",
+  running: "Running",
+  waiting: "Waiting",
+  waitingForPause: "Pausing",
+  paused: "Paused",
+  complete: "Completed",
+  terminated: "Terminated",
+  errored: "Errored",
+};
+
 export default function Editor() {
   const [rfNodes, setRfNodesRaw] = useState<Node[]>([]);
   const [rfEdges, setRfEdgesRaw] = useState<Edge[]>([]);
@@ -35,6 +48,9 @@ export default function Editor() {
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
+  // Display name of the loaded agent (header). Null until loaded — the
+  // header falls back to the agent list, then "Flow".
+  const [headerName, setHeaderName] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<{ ok: boolean; msg: string } | null>(null);
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [functionName, setFunctionName] = useState("");
@@ -76,6 +92,23 @@ export default function Editor() {
   const [edgeExec, setEdgeExec] = useState<Record<string, "active" | "done">>({});
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  // Telegram bot wiring (flow-level): bot list, connect modal, save-then-connect
+  // continuation for flows that aren't saved yet.
+  const [tgBots, setTgBots] = useState<TelegramBotView[]>([]);
+  const [tgConnectOpen, setTgConnectOpen] = useState(false);
+  const [tgPickId, setTgPickId] = useState<string | null>(null);
+  const [tgNewName, setTgNewName] = useState("");
+  const [tgToken, setTgToken] = useState("");
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgError, setTgError] = useState<string | null>(null);
+  const [pendingTg, setPendingTg] = useState<{ kind: "existing"; id: string } | { kind: "new" } | null>(null);
+  // While true, the save pill is mid "Redeploying → Live" — generic clear
+  // timers must not wipe it.
+  const redeployPillRef = useRef(false);
+  // Live instance facts for the open console: workflow status + in-flight
+  // node/turn (same journal signal the canvas edge highlighting uses).
+  const [runLive, setRunLive] = useState<{ status: string | null; currentNode: string | null; turn: number | null } | null>(null);
+  const [flowInstanceCount, setFlowInstanceCount] = useState<number | null>(null);
   const execQueue = useRef<JournalRecord[]>([]);
   const execTimer = useRef<number | null>(null);
 
@@ -106,6 +139,34 @@ export default function Editor() {
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
+  }, [isFlowDirty]);
+
+  // In-app navigation guard: beforeunload only covers reloads/closing the tab,
+  // not SPA link clicks. Intercept same-document link navigation while dirty
+  // and confirm — plain window.confirm, links only (buttons/JS untouched).
+  useEffect(() => {
+    if (!isFlowDirty) return;
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = (e.target as HTMLElement | null)?.closest?.("a[href]");
+      if (!a || a.getAttribute("target") === "_blank" || a.hasAttribute("download")) return;
+      const href = a.getAttribute("href");
+      if (!href || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:")) return;
+      let url: URL;
+      try {
+        url = new URL(href, window.location.origin);
+      } catch {
+        return;
+      }
+      if (url.origin !== window.location.origin) return; // external link
+      if (url.pathname === window.location.pathname && url.search === window.location.search) return; // no-op
+      if (!window.confirm("You have unsaved changes. Leave the editor and discard them?")) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
   }, [isFlowDirty]);
 
   // Track dirty state when editing a function
@@ -646,6 +707,7 @@ export default function Editor() {
       if (renameTarget.type === "flow") {
         await updateAgent(renameTarget.id, { name: renameName.trim() });
         setAgentList((prev) => prev.map((a) => a.id === renameTarget.id ? { ...a, name: renameName.trim() } : a));
+        if (renameTarget.id === agentId) setHeaderName(renameName.trim());
       } else {
         await updateFunction(renameTarget.id, { name: renameName.trim() });
         setFunctionsRefreshKey((k) => k + 1);
@@ -659,7 +721,7 @@ export default function Editor() {
     setShowRenameModal(false);
     setRenameName("");
     setRenameTarget(null);
-  }, [renameTarget, renameName]);
+  }, [renameTarget, renameName, agentId]);
 
   const handleNewFlow = useCallback(() => {
     if (isFlowDirty) {
@@ -678,6 +740,7 @@ export default function Editor() {
           setRfEdges([]);
           setSelectedId(null);
           setAgentId(null);
+          setHeaderName(null);
           localStorage.removeItem("flenq-agent-id");
           const url = new URL(window.location.href);
           url.searchParams.delete("agent");
@@ -692,6 +755,7 @@ export default function Editor() {
     setRfEdges([]);
     setSelectedId(null);
     setAgentId(null);
+    setHeaderName(null);
     localStorage.removeItem("flenq-agent-id");
     const url = new URL(window.location.href);
     url.searchParams.delete("agent");
@@ -834,6 +898,111 @@ export default function Editor() {
     return () => { cancelled = true; };
   }, [agentId]);
 
+  // ── Telegram bot wiring (flow-level) ─────────────────────────────────────
+  const refreshTgBots = useCallback(() => {
+    listTelegramIntegrations()
+      .then((rows) => setTgBots(Array.isArray(rows) ? rows : []))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    refreshTgBots();
+  }, [refreshTgBots]);
+
+  const tgForFlow = useMemo(
+    () => (agentId ? tgBots.find((b) => b.linked?.agentId === agentId) : undefined),
+    [tgBots, agentId],
+  );
+  const tgStatusValue = useMemo(
+    () => ({ connected: !!tgForFlow, botUsername: tgForFlow?.bot?.username ?? null }),
+    [tgForFlow],
+  );
+  const tgUnlinkedBots = useMemo(() => tgBots.filter((b) => !b.linked), [tgBots]);
+
+  /** Connect an existing bot to this flow (prompts save first when unsaved). */
+  const tgConnectExisting = useCallback(
+    async (id: string) => {
+      if (!agentId) {
+        setPendingTg({ kind: "existing", id });
+        setTgConnectOpen(false);
+        setFlowName("");
+        setShowSaveFlowModal(true);
+        return;
+      }
+      setTgBusy(true);
+      setTgError(null);
+      try {
+        await connectTelegramIntegration(id, agentId);
+        refreshTgBots();
+        setTgConnectOpen(false);
+        setSaveState({ ok: true, msg: "Bot connected" });
+        setTimeout(() => setSaveState(null), 4000);
+      } catch (e) {
+        setTgError(e instanceof Error ? e.message : "Connect failed");
+      } finally {
+        setTgBusy(false);
+      }
+    },
+    [agentId, refreshTgBots],
+  );
+
+  /**
+   * Create a bot from a token. `withFlow` also wires it to this flow (and
+   * deploys the flow's instance); without it the token is simply vaulted —
+   * allowed even for unsaved flows.
+   */
+  const tgCreateBot = useCallback(
+    async (withFlow: boolean) => {
+      if (withFlow && !agentId) {
+        setPendingTg({ kind: "new" });
+        setTgConnectOpen(false);
+        setFlowName("");
+        setShowSaveFlowModal(true);
+        return;
+      }
+      setTgBusy(true);
+      setTgError(null);
+      try {
+        await createTelegramIntegration({
+          name: tgNewName.trim() || "Telegram bot",
+          botToken: tgToken.trim(),
+          ...(withFlow && agentId ? { agentId } : {}),
+        });
+        refreshTgBots();
+        setTgConnectOpen(false);
+        setTgToken("");
+        setTgNewName("");
+        setSaveState({ ok: true, msg: withFlow ? "Bot connected" : "Bot added" });
+        setTimeout(() => setSaveState(null), 4000);
+      } catch (e) {
+        setTgError(e instanceof Error ? e.message : "Bot add failed");
+      } finally {
+        setTgBusy(false);
+      }
+    },
+    [agentId, tgNewName, tgToken, refreshTgBots],
+  );
+
+  /**
+   * After a save: graph edits already reach live instances on their next turn
+   * (each turn re-reads the saved canvas) — make that visible. Pill cycles
+   * "Redeploying to N…" → "Live on N". No live instances → no pill.
+   */
+  const announceRedeploy = useCallback(async () => {
+    const rows = await listInstances().catch(() => [] as InstanceRecord[]);
+    const live = (Array.isArray(rows) ? rows : []).filter((i) => i.agentId === agentId && i.active !== false);
+    if (live.length === 0) return;
+    const n = live.length;
+    redeployPillRef.current = true;
+    setSaveState({ ok: true, msg: `Saved · Redeploying to ${n} live instance${n === 1 ? "" : "s"}…` });
+    setTimeout(() => {
+      setSaveState({ ok: true, msg: `Live on ${n} instance${n === 1 ? "" : "s"}` });
+      setTimeout(() => {
+        redeployPillRef.current = false;
+        setSaveState(null);
+      }, 2500);
+    }, 2000);
+  }, [agentId]);
+
   // Discover a chat page already attached to this agent (so the "Open chat page"
 // link survives a reload) — pages are 1:1 with web-chat agents. If the agent is
 // live but was deployed before pages existed (old flow, no page_config row), heal
@@ -889,8 +1058,24 @@ export default function Editor() {
 
   // Resolve which agent to load from the URL (?agent=) or the last-saved id.
   // Done in an effect (client-only) — `window` is unavailable during SSR.
+  // `?new=1` (New Flow buttons) always starts blank: drop the last-saved id so
+  // the previous flow can never bleed into a fresh canvas.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    if (params.get("new")) {
+      params.delete("new");
+      const clean = new URL(window.location.href);
+      clean.search = params.toString();
+      window.history.replaceState({}, "", clean.toString());
+      localStorage.removeItem("flenq-agent-id");
+      setAgentId(null);
+      setHeaderName(null);
+      setRfNodes([]);
+      setRfEdges([]);
+      savedFlowRef.current = null;
+      setIsFlowDirty(false);
+      return;
+    }
     const id = params.get("agent") ?? localStorage.getItem("flenq-agent-id");
     if (id) setAgentId(id);
   }, []);
@@ -922,14 +1107,21 @@ export default function Editor() {
       .then((row) => {
         if (cancelled || !row.flowGraph) return;
         const fg = row.flowGraph as { nodes?: unknown[]; edges?: unknown[] };
-        if (fg.nodes) setRfNodes(toReactFlowNodes(fg.nodes as never));
-        if (fg.edges) setRfEdges(toReactFlowEdges(fg.edges as never));
+        const nodes = fg.nodes ? toReactFlowNodes(fg.nodes as never) : [];
+        const edges = fg.edges ? toReactFlowEdges(fg.edges as never) : [];
+        setRfNodes(nodes);
+        setRfEdges(edges);
+        // A freshly loaded flow is clean: record the baseline the dirty check
+        // compares against, and surface the real name in the header.
+        savedFlowRef.current = { nodes, edges };
+        setHeaderName(row.name ?? null);
       })
       .catch((e) => {
         // Agent doesn't exist here (different db/user or deleted) — drop the stale id
         // so Save/Run create a fresh flow instead of 404ing on it.
         localStorage.removeItem("flenq-agent-id");
         setAgentId(null);
+        setHeaderName(null);
         const url = new URL(window.location.href);
         url.searchParams.delete("agent");
         window.history.replaceState({}, "", url);
@@ -1179,16 +1371,21 @@ export default function Editor() {
         setAgentId(id);
         localStorage.setItem("flenq-agent-id", id);
       }
+      setHeaderName(payload.name);
+      savedFlowRef.current = { nodes: rfNodes, edges: rfEdges };
       setSaveState({ ok: true, msg: "Saved" });
       // Persist a version snapshot of the saved graph (best-effort — history is
       // non-critical; the agent row is the source of truth).
       await createVersion(id || agentId, { snapshot: res.graph }).catch(() => {});
       await refreshVersions();
+      await announceRedeploy();
     } catch (e) {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
     }
-    setTimeout(() => setSaveState(null), 3000);
-  }, [agentId, rfNodes, rfEdges, agentList, refreshVersions]);
+    setTimeout(() => {
+      if (!redeployPillRef.current) setSaveState(null);
+    }, 3000);
+  }, [agentId, rfNodes, rfEdges, agentList, refreshVersions, announceRedeploy]);
 
   const handleSaveNewFlow = useCallback(async () => {
     if (!flowName.trim()) return;
@@ -1206,14 +1403,45 @@ export default function Editor() {
         url.searchParams.set("agent", id);
         window.history.replaceState({}, "", url);
       }
+      setHeaderName(flowName.trim());
+      savedFlowRef.current = { nodes: rfNodes, edges: rfEdges };
       setSaveState({ ok: true, msg: "Saved" });
       setFunctionsRefreshKey((k) => k + 1);
+      // Save-then-connect: the connect modal offered to save first — finish it.
+      if (pendingTg && id) {
+        const pending = pendingTg;
+        setPendingTg(null);
+        void (async () => {
+          try {
+            if (pending.kind === "existing") await connectTelegramIntegration(pending.id, id);
+            else {
+              await createTelegramIntegration({
+                name: tgNewName.trim() || "Telegram bot",
+                botToken: tgToken.trim(),
+                agentId: id,
+              });
+              setTgToken("");
+              setTgNewName("");
+            }
+            refreshTgBots();
+            setSaveState({ ok: true, msg: "Saved · Bot connected" });
+            setTimeout(() => setSaveState(null), 4000);
+          } catch (e) {
+            setSaveState({ ok: false, msg: `Bot connect failed: ${e instanceof Error ? e.message : String(e)}` });
+            setTimeout(() => setSaveState(null), 5000);
+          }
+        })();
+      } else {
+        await announceRedeploy();
+      }
     } catch (e) {
       setSaveState({ ok: false, msg: `Save failed: ${e instanceof Error ? e.message : String(e)}` });
     }
     setFlowName("");
-    setTimeout(() => setSaveState(null), 3000);
-  }, [flowName, rfNodes, rfEdges]);
+    setTimeout(() => {
+      if (!redeployPillRef.current) setSaveState(null);
+    }, 3000);
+  }, [flowName, rfNodes, rfEdges, pendingTg, tgNewName, tgToken, refreshTgBots, announceRedeploy]);
 
   const handleRun = useCallback(async () => {
     // Re-running always clears the previous trace first — one click = clean run.
@@ -1276,6 +1504,8 @@ export default function Editor() {
     try {
       const payload = { name: agentList.find((a) => a.id === agentId)?.name ?? "Flow", flowGraph: res.graph };
       await updateAgent(agentId, payload);
+      setHeaderName(payload.name);
+      savedFlowRef.current = { nodes: rfNodes, edges: rfEdges };
       const instance = await createInstance({ agentId, mode: "resume_or_create" });
       setDeployState({ running: false, ok: true, msg: "Deployed", instanceId: instance.id });
       setDeployedInstance({ id: instance.id, active: true });
@@ -1471,6 +1701,58 @@ export default function Editor() {
     execTimer.current = window.setTimeout(pumpExecQueue, 380);
   }, [applyExecJournal]);
 
+  // Live console facts: poll the current test instance every 5s while the
+  // console is open — workflow status + the node/turn currently executing
+  // (same in-flight journal rows that drive the canvas edge highlighting).
+  useEffect(() => {
+    if (!consoleOpen || !runInstanceId) {
+      setRunLive(null);
+      return;
+    }
+    let alive = true;
+    const tick = () => {
+      void Promise.all([
+        getInstance(runInstanceId).catch(() => null),
+        listRunningRuns().catch(() => []),
+      ]).then(([inst, runningRows]) => {
+        if (!alive) return;
+        const row = (Array.isArray(runningRows) ? runningRows : []).find((r) => r.instanceId === runInstanceId);
+        setRunLive({
+          status: inst && "workflowStatus" in inst ? (inst.workflowStatus ?? null) : null,
+          // Running rows carry the current node in failedNode (API mapping).
+          currentNode: row?.failedNode ?? null,
+          turn: row ? (row.turn ?? null) : null,
+        });
+      });
+    };
+    void tick();
+    const iv = setInterval(tick, 5000);
+    return () => {
+      alive = false;
+      clearInterval(iv);
+    };
+  }, [consoleOpen, runInstanceId]);
+
+  // Flow-level instance count (for the console's "N instances" chip →
+  // Instances tab filtered to this flow). One fetch per console session.
+  useEffect(() => {
+    if (!consoleOpen || !agentId) {
+      setFlowInstanceCount(null);
+      return;
+    }
+    let alive = true;
+    listInstances()
+      .then((rows) => {
+        if (alive) setFlowInstanceCount((Array.isArray(rows) ? rows : []).filter((i) => i.agentId === agentId).length);
+      })
+      .catch(() => {
+        if (alive) setFlowInstanceCount(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [consoleOpen, agentId]);
+
   useEffect(() => {
     if (!runInstanceId) return;
     let cancelled = false;
@@ -1553,6 +1835,7 @@ export default function Editor() {
   }
 
   return (
+    <TelegramStatusContext.Provider value={tgStatusValue}>
     <Theme theme={theme}>
       <div className={styles.editor}>
         <Header aria-label="Flenq">
@@ -1632,7 +1915,7 @@ export default function Editor() {
           {agentId && !editing && (
             <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", marginRight: "1rem" }}>
               <span style={{ fontSize: "0.875rem", color: "var(--cds-text-primary)", fontWeight: 500 }}>
-                {agentList.find((a) => a.id === agentId)?.name ?? "Flow"}
+                {headerName ?? agentList.find((a) => a.id === agentId)?.name ?? "Flow"}
               </span>
               <Button
                 kind="ghost"
@@ -1642,7 +1925,7 @@ export default function Editor() {
                 tooltipPosition="bottom"
                 hasIconOnly
                 onClick={() => {
-                  const name = agentList.find((a) => a.id === agentId)?.name ?? "Flow";
+                  const name = headerName ?? agentList.find((a) => a.id === agentId)?.name ?? "Flow";
                   setRenameTarget({ id: agentId, type: "flow" });
                   setRenameName(name);
                   setShowRenameModal(true);
@@ -1863,6 +2146,11 @@ export default function Editor() {
               onEditFunction={handleEditFunction}
               onDeleteFunction={handleDeleteFunction}
               onRefreshScripts={() => setFunctionsRefreshKey((k) => k + 1)}
+              telegram={tgStatusValue}
+              onConnectTelegram={() => {
+                setTgError(null);
+                setTgConnectOpen(true);
+              }}
               onChange={(patch) => {
                 if (!selectedId) return;
                 setRfNodes((prev) =>
@@ -1914,10 +2202,46 @@ export default function Editor() {
 
           {consoleOpen && (
             <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", background: "var(--cds-layer-02)", flexShrink: 0, display: "flex", flexDirection: "column", maxHeight: "240px", overflow: "hidden" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.35rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-01)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.35rem 1rem", borderBottom: "1px solid var(--cds-border-subtle-01)", flexWrap: "wrap" }}>
                 <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--cds-text-primary)", fontFamily: "Geist" }}>Run Console</span>
-                <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)" }}>{execConsole.length} steps {runInstanceId ? `· ${runInstanceId.slice(0, 8)}` : ""}</span>
+                <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)" }}>
+                  {execConsole.length} steps
+                  {execConsole.filter((j) => j.status === "success").length > 0 ? ` · ${execConsole.filter((j) => j.status === "success").length} ok` : ""}
+                  {execConsole.filter((j) => j.status === "error").length > 0 ? ` · ${execConsole.filter((j) => j.status === "error").length} failed` : ""}
+                </span>
+                {runInstanceId && (
+                  <span style={{ fontSize: "0.7rem", fontFamily: "monospace", color: "var(--cds-text-secondary)" }} title={runInstanceId}>
+                    · {runInstanceId.length > 22 ? `${runInstanceId.slice(0, 20)}…` : runInstanceId}
+                  </span>
+                )}
+                {runLive?.status && (
+                  <span style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)" }}>
+                    · {RUN_STATUS_LABEL[runLive.status] ?? runLive.status}
+                    {runLive.currentNode ? ` · ${runLive.currentNode}` : ""}
+                    {runLive.turn != null ? ` · turn ${runLive.turn}` : ""}
+                  </span>
+                )}
+                {agentId && flowInstanceCount != null && flowInstanceCount > 0 && (
+                  <a
+                    href={`/instances?flow=${encodeURIComponent(agentId)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ fontSize: "0.7rem", color: "var(--cds-link)", textDecoration: "none" }}
+                  >
+                    {flowInstanceCount} instance{flowInstanceCount === 1 ? "" : "s"} ↗
+                  </a>
+                )}
                 <div style={{ flex: 1 }} />
+                {runInstanceId && (
+                  <a
+                    href={`/dashboard/runs?instance=${encodeURIComponent(runInstanceId)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ fontSize: "0.7rem", color: "var(--cds-link)", textDecoration: "none", fontWeight: 600 }}
+                  >
+                    Open run ↗
+                  </a>
+                )}
                 <button type="button" onClick={() => setConsoleOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--cds-text-secondary)", fontSize: "0.75rem" }}>Close</button>
               </div>
               <div style={{ overflowY: "auto", padding: "0.25rem 0" }}>
@@ -1967,11 +2291,34 @@ export default function Editor() {
             </div>
           )}
 
-          <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", padding: "0.5rem 1rem", fontSize: "0.75rem", color: "var(--cds-text-secondary)", background: "var(--cds-layer-01)", flexShrink: 0, display: "flex", justifyContent: "space-between" }}>
+          <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", padding: "0.5rem 1rem", fontSize: "0.75rem", color: "var(--cds-text-secondary)", background: "var(--cds-layer-01)", flexShrink: 0, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span>
               {rfNodes.length} nodes • {rfEdges.length} edges • {validation?.ok ? "Valid ✓" : "Draft"}
             </span>
-            <span style={{ opacity: 0.6 }}>Flenq Flow</span>
+            <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+              <button
+                type="button"
+                onClick={() => setConsoleOpen((v) => !v)}
+                title={consoleOpen ? "Hide run console" : "Show run console"}
+                aria-label="Run console"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "0.3rem",
+                  background: "none",
+                  border: `1px solid ${consoleOpen ? "var(--cds-border-strong-01)" : "var(--cds-border-subtle-01)"}`,
+                  borderRadius: 4,
+                  padding: "0.15rem 0.45rem",
+                  cursor: "pointer",
+                  color: consoleOpen ? "var(--cds-text-primary)" : "var(--cds-text-secondary)",
+                  fontSize: "0.7rem",
+                }}
+              >
+                <Terminal size={16} />
+                {execConsole.length > 0 ? execConsole.length : ""}
+              </button>
+              <span style={{ opacity: 0.6 }}>Flenq Flow</span>
+            </span>
           </div>
         </div>
       </div>
@@ -2175,7 +2522,7 @@ export default function Editor() {
       <Modal
         open={showSaveFlowModal}
         size="sm"
-        onRequestClose={() => { setShowSaveFlowModal(false); setFlowName(""); }}
+        onRequestClose={() => { setShowSaveFlowModal(false); setFlowName(""); setPendingTg(null); }}
         onRequestSubmit={handleSaveNewFlow}
         modalHeading="Save flow"
         primaryButtonText="Save"
@@ -2231,7 +2578,106 @@ export default function Editor() {
         onClose={() => setShowFunctionInputsEditor(false)}
       />
 
+      <Modal
+        open={tgConnectOpen}
+        size="sm"
+        onRequestClose={() => {
+          if (tgBusy) return;
+          setTgConnectOpen(false);
+          setTgError(null);
+        }}
+        onRequestSubmit={() => {
+          if (tgBusy) return;
+          setTgConnectOpen(false);
+          setTgError(null);
+        }}
+        modalHeading="Connect Telegram bot"
+        primaryButtonText={tgBusy ? "Working…" : "Close"}
+      >
+        <Stack gap={4}>
+          {!agentId && (
+            <InlineNotification
+              kind="info"
+              title="Flow not saved yet"
+              subtitle="Connect actions will ask you to save the flow first, then finish automatically."
+              hideCloseButton
+              lowContrast
+            />
+          )}
+          {tgError && (
+            <InlineNotification kind="error" title="Connect failed" subtitle={tgError} hideCloseButton lowContrast />
+          )}
+          {tgForFlow ? (
+            <p style={{ fontSize: "0.8125rem", color: "var(--cds-support-success)", fontWeight: 600 }}>
+              Connected as @{tgForFlow.bot?.username ?? "bot"} ✓
+            </p>
+          ) : (
+            <>
+              <div>
+                <p style={{ fontSize: "0.8125rem", fontWeight: 600, marginBottom: "0.5rem" }}>Your bots</p>
+                {tgUnlinkedBots.length === 0 ? (
+                  <p style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>No unlinked bots — create one below.</p>
+                ) : (
+                  <>
+                    <Dropdown
+                      id="tg-pick-bot"
+                      titleText=""
+                      label="Select a bot"
+                      size="sm"
+                      items={tgUnlinkedBots}
+                      itemToString={(b) => (b ? (b.bot?.username ? `@${b.bot.username} — ${b.name}` : b.name) : "")}
+                      selectedItem={tgUnlinkedBots.find((b) => b.id === tgPickId) ?? tgUnlinkedBots[0]}
+                      onChange={({ selectedItem }) => setTgPickId(selectedItem?.id ?? null)}
+                    />
+                    <Button
+                      size="sm"
+                      disabled={tgBusy || tgUnlinkedBots.length === 0}
+                      onClick={() => void tgConnectExisting(tgPickId ?? tgUnlinkedBots[0]?.id)}
+                      style={{ marginTop: "0.5rem" }}
+                    >
+                      Connect selected bot
+                    </Button>
+                  </>
+                )}
+              </div>
+              <div style={{ borderTop: "1px solid var(--cds-border-subtle-01)", paddingTop: "0.75rem" }}>
+                <p style={{ fontSize: "0.8125rem", fontWeight: 600, marginBottom: "0.5rem" }}>New bot</p>
+                <Stack gap={3}>
+                  <TextInput
+                    id="tg-new-name"
+                    labelText="Bot name"
+                    size="sm"
+                    value={tgNewName}
+                    onChange={(e) => setTgNewName((e.target as HTMLInputElement).value)}
+                  />
+                  <TextInput
+                    id="tg-new-token"
+                    labelText="Bot token (from BotFather)"
+                    size="sm"
+                    type="password"
+                    value={tgToken}
+                    onChange={(e) => setTgToken((e.target as HTMLInputElement).value)}
+                  />
+                  <div style={{ display: "flex", gap: "0.5rem" }}>
+                    <Button size="sm" disabled={tgBusy || !tgToken.trim()} onClick={() => void tgCreateBot(true)}>
+                      Create &amp; connect
+                    </Button>
+                    <Button kind="ghost" size="sm" disabled={tgBusy || !tgToken.trim()} onClick={() => void tgCreateBot(false)}>
+                      Add bot only
+                    </Button>
+                  </div>
+                </Stack>
+              </div>
+            </>
+          )}
+          <p style={{ fontSize: "0.7rem", color: "var(--cds-text-secondary)" }}>
+            Connecting makes the bot live immediately — messages start reaching this flow. Later edits still apply: every turn re-reads your saved canvas.
+          </p>
+        </Stack>
+      </Modal>
+
       <VoiceBuilder userId={voiceUserId} flowId={agentId} onAgentMessage={applyAgentPatch} />
     </Theme>
+    </TelegramStatusContext.Provider>
   );
 }

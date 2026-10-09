@@ -191,9 +191,29 @@ export async function createInstanceService(
   return row;
 }
 
-export async function listInstancesService(db: ApiDb, user: AuthUser) {
-  if (hasPermission(user.role, "instances:read:all")) return repo.listInstances(db);
-  return repo.listInstances(db, user.id);
+export async function listInstancesService(db: ApiDb, env: Env, user: AuthUser) {
+  const rows = hasPermission(user.role, "instances:read:all") ? await repo.listInstances(db) : await repo.listInstances(db, user.id);
+  if (rows.length === 0) return rows;
+  // Live workflow status (queued/running/waiting/paused/terminated/…) from
+  // the engine. Best effort — on any failure the list still renders with the
+  // active flag alone.
+  try {
+    const headers: Record<string, string> = {};
+    if (env.INTERNAL_TOKEN) headers["x-flenq-internal-token"] = env.INTERNAL_TOKEN;
+    const req = new Request(
+      `http://engine/internal/instances/status?ids=${encodeURIComponent(rows.map((r) => r.id).join(","))}`,
+      { headers },
+    ) as unknown as never;
+    const res = (await env.ENGINE.fetch(req as never)) as Response;
+    if (res.ok) {
+      const statuses = (await res.json()) as Array<{ id: string; status: string | null }>;
+      const byId = new Map(statuses.map((s) => [s.id, s.status]));
+      return rows.map((r) => ({ ...r, workflowStatus: byId.get(r.id) ?? null }));
+    }
+  } catch {
+    // engine unreachable — fall through to rows without live status
+  }
+  return rows;
 }
 
 export async function getInstanceService(db: ApiDb, user: AuthUser, id: string) {

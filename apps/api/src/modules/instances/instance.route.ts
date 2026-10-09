@@ -15,6 +15,7 @@ const instanceSchema = z.object({
   agentId: z.string(),
   ownerId: z.string(),
   status: z.string(),
+  workflowStatus: z.string().nullable().optional(),
   config: z.record(z.unknown()).optional(),
   runId: z.string().nullable().optional(),
   createdAt: z.string(),
@@ -40,7 +41,7 @@ instancesRoute.openapi(listRoute, async (c) => {
     return c.json({ error: "Forbidden" } as never, 403);
   }
   const db = createApiDb(c.env.DB);
-  const rows = await service.listInstancesService(db, user);
+  const rows = await service.listInstancesService(db, c.env, user);
   return c.json(rows as never, 200);
 });
 

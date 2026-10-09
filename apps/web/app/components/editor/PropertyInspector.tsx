@@ -213,6 +213,8 @@ export function PropertyInspector({
   flowId,
   onOpenChat,
   onRefreshScripts,
+  telegram,
+  onConnectTelegram,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
@@ -228,6 +230,9 @@ export function PropertyInspector({
   flowId?: string;
   onOpenChat?: () => void;
   onRefreshScripts?: () => void;
+  /** Flow-level Telegram bot wiring (input/output blocks show connect state). */
+  telegram?: { connected: boolean; botUsername: string | null } | null;
+  onConnectTelegram?: () => void;
 }) {
   if (!node) {
     return (
@@ -287,6 +292,34 @@ export function PropertyInspector({
           {onTest && <Button kind="ghost" size="sm" renderIcon={TestTool} iconDescription="Test this block" tooltipPosition="bottom" hasIconOnly onClick={() => onTest(node.id)} />}
         </div>
       </div>
+      {(node.type === "telegram_input" || node.type === "telegram_output") && telegram && (
+        <div
+          style={{
+            padding: "0.5rem 1rem",
+            borderBottom: "1px solid var(--cds-border-subtle-01)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.5rem",
+            flexShrink: 0,
+          }}
+        >
+          {telegram.connected ? (
+            <span style={{ fontSize: "0.75rem", color: "var(--cds-support-success)", fontWeight: 600 }}>
+              Connected{telegram.botUsername ? ` as @${telegram.botUsername}` : ""} ✓
+            </span>
+          ) : (
+            <>
+              <span style={{ fontSize: "0.75rem", color: "var(--cds-text-secondary)" }}>Not connected</span>
+              {onConnectTelegram && (
+                <Button size="sm" onClick={onConnectTelegram}>
+                  Connect bot
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      )}
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "0.75rem" }}>
         <Stack gap={4}>
           <TextInput
