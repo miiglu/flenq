@@ -200,7 +200,16 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
         if (body.initialInput && status!.status === "waiting") {
           await existing!.sendEvent({
             type: INBOUND_EVENT_TYPE,
-            payload: { event_id: crypto.randomUUID(), channel: "resume", payload: body.initialInput, timestamp: new Date().toISOString() },
+            // Owner/flow stamp — resumed turns keep tenant scoping on the runs
+            // spine (same contract as the queue consumer's payload).
+            payload: {
+              event_id: crypto.randomUUID(),
+              channel: "resume",
+              payload: body.initialInput,
+              timestamp: new Date().toISOString(),
+              ...(body.ownerId ? { ownerId: body.ownerId } : {}),
+              ...(body.agentId ? { agentId: body.agentId } : {}),
+            },
           });
         }
       } else if (body.instanceId === targetId) {
@@ -223,7 +232,15 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
             if (st.status === "waiting") {
               await fresh.sendEvent({
                 type: INBOUND_EVENT_TYPE,
-                payload: { event_id: crypto.randomUUID(), channel: "resume", payload: body.initialInput, timestamp: new Date().toISOString() },
+                // Owner/flow stamp (see the resume path above).
+                payload: {
+                  event_id: crypto.randomUUID(),
+                  channel: "resume",
+                  payload: body.initialInput,
+                  timestamp: new Date().toISOString(),
+                  ...(body.ownerId ? { ownerId: body.ownerId } : {}),
+                  ...(body.agentId ? { agentId: body.agentId } : {}),
+                },
               });
             }
           }
@@ -759,10 +776,16 @@ async function handleFetchInner(request: Request, env: Env): Promise<Response> {
     const instanceId = url.searchParams.get("instance_id");
     const ownerId = url.searchParams.get("owner_id");
     const status = url.searchParams.get("status");
+    // Instance allowlist (optional, from the API): runs written before the
+    // queue consumer stamped ownerId/agentId on resumed turns carry NULL in
+    // those columns — the caller's instance ids prove tenancy just as well, so
+    // either proof passes. Admin sends neither param and stays unfiltered.
+    const allow = (url.searchParams.get("instance_ids") ?? "").split(",").filter(Boolean).slice(0, 2000);
+    const inAllow = () => sql`runs.instance_id IN (SELECT value FROM json_each(${JSON.stringify(allow)}))`;
     const conds = [];
-    if (agentId) conds.push(eq(runs.agentId, agentId));
+    if (agentId) conds.push(allow.length > 0 ? sql`(runs.agent_id = ${agentId} OR (runs.agent_id IS NULL AND ${inAllow()}))` : eq(runs.agentId, agentId));
     if (instanceId) conds.push(eq(runs.instanceId, instanceId));
-    if (ownerId) conds.push(eq(runs.ownerId, ownerId));
+    if (ownerId) conds.push(allow.length > 0 ? sql`(runs.owner_id = ${ownerId} OR (runs.owner_id IS NULL AND ${inAllow()}))` : eq(runs.ownerId, ownerId));
     if (status === "error" || status === "success") conds.push(eq(runs.status, status));
     const rows = await createEngineDb(env.DB)
       .select()
@@ -1040,16 +1063,6 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
 
     const targetId = ev.instance_id;
 
-    const payload = {
-      event_id: ev.event_id,
-      type: ev.type,
-      channel: ev.channel,
-      message: ev.message,
-      payload: ev.payload,
-      ...(ev.connectionId ? { connectionId: ev.connectionId } : {}),
-      timestamp: ev.timestamp,
-    };
-
     // B — rotation escape valve (restart/reconnect). Deployed flows park
     // forever, so a plain sendEvent resumes a live instance. When the instance
     // is terminal (errored/terminated/completed — e.g. a Cloudflare redeploy
@@ -1063,6 +1076,21 @@ export async function queueMessages(batch: MessageBatch<unknown>, env: Env): Pro
       const cached = JSON.parse(
         (await env.SESSION_STATE.get(`${INSTANCE_PARAMS_PREFIX}${targetId}`)) ?? "null",
       ) as { agentId: string; graph: Record<string, unknown>; ownerId?: string; parkTimeout?: string } | null;
+      const payload = {
+        event_id: ev.event_id,
+        type: ev.type,
+        channel: ev.channel,
+        message: ev.message,
+        payload: ev.payload,
+        ...(ev.connectionId ? { connectionId: ev.connectionId } : {}),
+        timestamp: ev.timestamp,
+        // Owner/flow stamp from the deploy-params snapshot: resumed turns must
+        // carry the same ownerId/agentId the create event had — the runs spine
+        // tenant filter, the live graph refresh and BYOD scoping all read these
+        // off the payload (editor test runs skip the cache and never resume).
+        ...(cached?.ownerId ? { ownerId: cached.ownerId } : {}),
+        ...(cached?.agentId ? { agentId: cached.agentId } : {}),
+      };
       const alias = await env.SESSION_STATE.get(`instanceAlias:${targetId}`);
       const liveId = alias ?? targetId;
 

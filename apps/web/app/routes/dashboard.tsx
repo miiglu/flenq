@@ -25,6 +25,7 @@ import { listAgents, listInstances, deleteAgent, controlInstance, createInstance
 import { AppHeader } from "~/components/AppHeader";
 import { DashboardNav } from "~/components/DashboardNav";
 import { ContentWithRail } from "~/components/RightRail";
+import { PageNav } from "~/components/PageNav";
 import { FlowRail } from "~/components/FlowRail";
 import { useAppTheme } from "~/lib/theme";
 import type { AgentRecord, InstanceRecord, RunRecord } from "~/lib/api";
@@ -52,6 +53,9 @@ function deriveStatus(row: FlowRow): FlowStatus {
   return "tested";
 }
 
+/** Client-side page size for the flows table (list is fully loaded). */
+const FLOW_PAGE_SIZE = 25;
+
 const STATUS_TAG: Record<FlowStatus, { label: string; kind: "green" | "gray" | "red" | "teal" }> = {
   live: { label: "Live", kind: "green" },
   draft: { label: "Draft", kind: "gray" },
@@ -68,6 +72,12 @@ export default function Dashboard() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | FlowStatus>("all");
+  const [flowPage, setFlowPage] = useState(0);
+
+  // Any search/status change returns to the first page.
+  useEffect(() => {
+    setFlowPage(0);
+  }, [query, filter]);
   const [recentRuns, setRecentRuns] = useState<RunRecord[]>([]);
   const [runningRuns, setRunningRuns] = useState<RunRecord[]>([]);
 
@@ -137,6 +147,8 @@ export default function Dashboard() {
     return out;
   }, [rows, query, filter]);
 
+  const paged = useMemo(() => filtered.slice(flowPage * FLOW_PAGE_SIZE, (flowPage + 1) * FLOW_PAGE_SIZE), [filtered, flowPage]);
+
   const handleOpen = useCallback((id: string) => navigate(`/editor?agent=${id}`), [navigate]);
 
   const handleDeploy = useCallback(async (row: FlowRow) => {
@@ -196,6 +208,16 @@ export default function Dashboard() {
     [rows],
   );
 
+  // Recent + in-flight runs per flow — drives the flows table's Runs column.
+  const runsByAgent = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of [...recentRuns, ...runningRuns]) {
+      if (!r.agentId) continue;
+      m.set(r.agentId, (m.get(r.agentId) ?? 0) + 1);
+    }
+    return m;
+  }, [recentRuns, runningRuns]);
+
   const rail = <FlowRail runs={recentRuns} running={runningRuns} stats={railStats} agentNames={agentNames} />;
 
   return (
@@ -227,7 +249,7 @@ export default function Dashboard() {
                   <InlineLoading description="Loading flows…" />
                 </div>
               ) : (
-                <DataTable rows={filtered.map((r) => ({ id: r.agent.id })) as never} headers={headers as never} isSortable>
+                <DataTable rows={paged.map((r) => ({ id: r.agent.id })) as never} headers={headers as never} isSortable>
                   {({ rows: trows, getHeaderProps, getTableProps, getRowProps }) => (
                     <TableContainer title="" description="">
                       <TableToolbar>
@@ -270,10 +292,10 @@ export default function Dashboard() {
                         </TableHead>
                         <TableBody>
                           {trows.map((tr) => {
-                            const row = filtered.find((f) => f.agent.id === tr.id);
+                            const row = paged.find((f) => f.agent.id === tr.id);
                             if (!row) return null;
                             const tag = STATUS_TAG[row.status];
-                            const runs = row.instances.length;
+                            const runs = runsByAgent.get(row.agent.id) ?? 0;
                             const rp = getRowProps({ row: tr }) as Record<string, unknown>;
                             const { key: _rk, ...rowRest } = rp;
                             return (
@@ -292,7 +314,16 @@ export default function Dashboard() {
                                     {tag.label}
                                   </Tag>
                                 </TableCell>
-                                <TableCell>{row.status === "live" ? (row.deployed ? 1 : row.instances.length) : row.instances.length}</TableCell>
+                                <TableCell>
+                                  <button
+                                    type="button"
+                                    onClick={() => navigate(`/instances?flow=${encodeURIComponent(row.agent.id)}`)}
+                                    style={{ background: "none", border: "none", cursor: "pointer", color: "var(--cds-link-primary)", font: "inherit", textAlign: "left" }}
+                                    title="View instances of this flow"
+                                  >
+                                    {row.instances.length}
+                                  </button>
+                                </TableCell>
                                 <TableCell>{runs}</TableCell>
                                 <TableCell>
                                   <div style={{ display: "flex", gap: "0.25rem", alignItems: "center", whiteSpace: "nowrap" }}>
@@ -344,6 +375,15 @@ export default function Dashboard() {
                         </TableBody>
                       </Table>
                       </div>
+                      {filtered.length > FLOW_PAGE_SIZE && (
+                        <PageNav
+                          page={flowPage}
+                          hasPrev={flowPage > 0}
+                          hasNext={(flowPage + 1) * FLOW_PAGE_SIZE < filtered.length}
+                          onPage={setFlowPage}
+                          range={`${flowPage * FLOW_PAGE_SIZE + 1}-${Math.min((flowPage + 1) * FLOW_PAGE_SIZE, filtered.length)} of ${filtered.length}`}
+                        />
+                      )}
                     </TableContainer>
                   )}
                 </DataTable>

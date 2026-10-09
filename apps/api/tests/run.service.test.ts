@@ -5,6 +5,9 @@ import type { ApiDb } from "../src/db/client";
 const repo = vi.hoisted(() => ({
   getAgentOwner: vi.fn(),
   getInstanceOwner: vi.fn(),
+  listInstanceIdsByOwner: vi.fn(),
+  listInstanceIdsByAgent: vi.fn(),
+  mapInstanceAgents: vi.fn(),
 }));
 
 vi.mock("../src/modules/runs/run.repo", () => repo);
@@ -37,6 +40,9 @@ describe("runs.listRunsService", () => {
   beforeEach(() => {
     repo.getAgentOwner.mockReset();
     repo.getInstanceOwner.mockReset();
+    repo.listInstanceIdsByOwner.mockReset();
+    repo.listInstanceIdsByAgent.mockReset();
+    repo.mapInstanceAgents.mockReset();
     engineFetch.mockReset();
   });
 
@@ -106,5 +112,39 @@ describe("runs.listRunsService", () => {
 
   it("502s without an ENGINE binding", async () => {
     await expect(service.listRunsService(db, {} as never, user, {})).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("sends the caller's instance allowlist so NULL-owner rows still match", async () => {
+    repo.listInstanceIdsByOwner.mockResolvedValue(["flow:a1", "i2"]);
+    okEngine([]);
+    await service.listRunsService(db, env, user, {});
+    const url = String(engineFetch.mock.calls[0][0]);
+    expect(url).toContain("owner_id=u1");
+    expect(url).toContain(`instance_ids=${encodeURIComponent("flow:a1,i2")}`);
+  });
+
+  it("agent-scoped queries pass that flow's instances (null-agent rows)", async () => {
+    repo.getAgentOwner.mockResolvedValue("u1");
+    repo.listInstanceIdsByAgent.mockResolvedValue(["flow:a1", "flow:a1:s1"]);
+    okEngine([]);
+    await service.listRunsService(db, env, user, { agentId: "a1" });
+    const url = String(engineFetch.mock.calls[0][0]);
+    expect(url).toContain("agent_id=a1");
+    expect(url).toContain(`instance_ids=${encodeURIComponent("flow:a1,flow:a1:s1")}`);
+    expect(repo.listInstanceIdsByOwner).not.toHaveBeenCalled();
+  });
+
+  it("resolves a null agentId from the instance map", async () => {
+    okEngine([{ ...runRow, agentId: null, instanceId: "i9" }]);
+    repo.mapInstanceAgents.mockResolvedValue(new Map([["i9", "a1"]]));
+    const res = await service.listRunsService(db, env, user, {});
+    expect(res[0].agentId).toBe("a1");
+    expect(repo.mapInstanceAgents).toHaveBeenCalledWith(db, ["i9"]);
+  });
+
+  it("does not hit the instance map when every row already has an agentId", async () => {
+    okEngine([runRow]);
+    await service.listRunsService(db, env, user, {});
+    expect(repo.mapInstanceAgents).not.toHaveBeenCalled();
   });
 });

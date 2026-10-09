@@ -57,6 +57,17 @@ export async function listRunsService(
     if (!canAll && instanceOwner !== user.id) throw new HttpError(403, "Forbidden");
   }
 
+  // Instance allowlist — second proof of tenancy for rows whose owner_id /
+  // agent_id are NULL (written before the queue consumer stamped resumed turns
+  // with the owner/flow). Agent-scoped queries pass that flow's instances so
+  // null-agent rows of the same flow still match; plain queries pass all of
+  // the caller's instances. Admins pass neither and stay unfiltered.
+  const allowIds = query.agentId
+    ? ((await repo.listInstanceIdsByAgent(db, query.agentId)) ?? [])
+    : ownerId
+      ? ((await repo.listInstanceIdsByOwner(db, ownerId)) ?? [])
+      : [];
+
   if (!env.ENGINE) throw new HttpError(502, "Engine binding not configured");
   const headers: Record<string, string> = {};
   if (env.INTERNAL_TOKEN) headers["x-flenq-internal-token"] = env.INTERNAL_TOKEN;
@@ -64,6 +75,7 @@ export async function listRunsService(
   if (query.agentId) params.set("agent_id", query.agentId);
   if (query.instanceId) params.set("instance_id", query.instanceId);
   if (ownerId) params.set("owner_id", ownerId);
+  if (allowIds.length > 0) params.set("instance_ids", allowIds.join(","));
   if (query.status) params.set("status", query.status);
   params.set("limit", String(query.limit ?? 50));
   params.set("offset", String(query.offset ?? 0));
@@ -74,8 +86,16 @@ export async function listRunsService(
     throw new HttpError(502, `Engine runs read failed: ${res.status} ${text}`);
   }
   const rows = (await res.json()) as Array<RunRow & { ownerId?: string | null }>;
-  // Strip the engine's owner column — clients never see it.
-  return rows.map(({ ownerId: _owner, ...rest }) => rest);
+  // Historical rows with a null agentId: resolve it from the instance map (the
+  // two D1s are never joined; this is a keyed lookup, not a join). Then strip
+  // the engine's owner column — clients never see it.
+  const missing = rows.filter((r) => !r.agentId);
+  const agentByInstance =
+    missing.length > 0 ? await repo.mapInstanceAgents(db, [...new Set(missing.map((r) => r.instanceId))]) : null;
+  return rows.map(({ ownerId: _owner, ...rest }) => ({
+    ...rest,
+    agentId: rest.agentId ?? agentByInstance?.get(rest.instanceId) ?? null,
+  }));
 }
 
 /** An in-flight run, shaped like a RunRecord with live node state attached. */

@@ -18,6 +18,7 @@ import {
   InlineNotification,
   Tag,
   Checkbox,
+  Dropdown,
   Modal,
 } from "@carbon/react";
 import { ArrowRight, ArrowLeft } from "@carbon/icons-react";
@@ -27,6 +28,7 @@ import { AppHeader } from "~/components/AppHeader";
 import { DashboardNav } from "~/components/DashboardNav";
 import { ContentWithRail } from "~/components/RightRail";
 import { FlowRail } from "~/components/FlowRail";
+import { PageNav } from "~/components/PageNav";
 import { useAppTheme } from "~/lib/theme";
 import { isAuthenticated } from "~/lib/auth";
 
@@ -44,6 +46,9 @@ function fmtTime(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
+/** Server page size — fetched as size+1 so the extra row detects "has more". */
+const PAGE_SIZE = 50;
+
 const STATUS_TAG: Record<string, { label: string; kind: "green" | "red" | "teal" }> = {
   success: { label: "Success", kind: "green" },
   error: { label: "Error", kind: "red" },
@@ -55,13 +60,16 @@ export default function Runs() {
   const { theme, toggleTheme } = useAppTheme();
   const [searchParams] = useSearchParams();
   const agentId = searchParams.get("agent");
+  const instanceId = searchParams.get("instance");
 
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [running, setRunning] = useState<RunRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [failuresOnly, setFailuresOnly] = useState(true);
+  const [failuresOnly, setFailuresOnly] = useState(false);
   const [flowName, setFlowName] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
 
   // Timeline drawer (large modal): journals of the selected run's instance.
   const [selected, setSelected] = useState<RunRecord | null>(null);
@@ -73,15 +81,27 @@ export default function Runs() {
   const [railRuns, setRailRuns] = useState<RunRecord[]>([]);
   const [railAgents, setRailAgents] = useState<AgentRecord[]>([]);
 
+  // Rail runs: all statuses (independent of "Failures only") but scoped to the
+  // page's flow/instance filter — the rail reflects the view you're looking at.
   useEffect(() => {
     let alive = true;
-    Promise.all([listRuns({ limit: 200 }).catch(() => [] as RunRecord[]), listAgents().catch(() => [] as AgentRecord[])]).then(
-      ([railRows, agents]) => {
-        if (!alive) return;
-        setRailRuns(Array.isArray(railRows) ? railRows : []);
-        setRailAgents(Array.isArray(agents) ? agents : []);
-      },
-    );
+    listRuns({ agentId: agentId ?? undefined, instanceId: instanceId ?? undefined, limit: 200 })
+      .catch(() => [] as RunRecord[])
+      .then((railRows) => {
+        if (alive) setRailRuns(Array.isArray(railRows) ? railRows : []);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [agentId, instanceId]);
+
+  useEffect(() => {
+    let alive = true;
+    listAgents()
+      .catch(() => [] as AgentRecord[])
+      .then((agents) => {
+        if (alive) setRailAgents(Array.isArray(agents) ? agents : []);
+      });
     return () => {
       alive = false;
     };
@@ -90,29 +110,60 @@ export default function Runs() {
   const railNames = useMemo(() => new Map(railAgents.map((a) => [a.id, a.name])), [railAgents]);
   const rail = <FlowRail runs={railRuns} running={running} agentNames={railNames} />;
 
+  // Flow filter by name — URL-driven (?agent=) like the rest of the page.
+  const flowItems = useMemo(
+    () => [{ id: "all", text: "All flows" }, ...railAgents.map((a) => ({ id: a.id, text: a.name }))],
+    [railAgents],
+  );
+  const selectedFlow = flowItems.find((i) => i.id === (agentId ?? "all")) ?? flowItems[0];
+  const gotoFlow = useCallback(
+    (id: string) => {
+      navigate(id === "all" ? "/dashboard/runs" : `/dashboard/runs?agent=${encodeURIComponent(id)}`);
+    },
+    [navigate],
+  );
+
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (!opts?.silent) setLoading(true);
       setError(null);
       try {
+        // Running rows are unfiltered upstream — scope them to this page's
+        // filters (flow/instance/failures) before display.
+        const scoped = (rows: RunRecord[]) =>
+          rows.filter(
+            (r) =>
+              (!agentId || r.agentId === agentId) &&
+              (!instanceId || r.instanceId === instanceId) &&
+              (!failuresOnly || r.status === "error"),
+          );
         const [rows, runRows] = await Promise.all([
           listRuns({
             agentId: agentId ?? undefined,
+            instanceId: instanceId ?? undefined,
             status: failuresOnly ? "error" : undefined,
-            limit: 100,
+            limit: PAGE_SIZE + 1,
+            offset: page * PAGE_SIZE,
           }),
           listRunningRuns().catch(() => [] as RunRecord[]),
         ]);
-        setRuns(Array.isArray(rows) ? rows : []);
-        setRunning(Array.isArray(runRows) ? runRows : []);
+        const pageRows = Array.isArray(rows) ? rows : [];
+        setHasMore(pageRows.length > PAGE_SIZE);
+        setRuns(pageRows.slice(0, PAGE_SIZE));
+        setRunning(scoped(Array.isArray(runRows) ? runRows : []));
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to load runs");
       } finally {
         if (!opts?.silent) setLoading(false);
       }
     },
-    [agentId, failuresOnly],
+    [agentId, instanceId, failuresOnly, page],
   );
+
+  // Any filter change returns to the first page.
+  useEffect(() => {
+    setPage(0);
+  }, [agentId, instanceId, failuresOnly]);
 
   useEffect(() => {
     if (!isAuthenticated()) {
@@ -203,8 +254,8 @@ export default function Runs() {
     [],
   );
 
-  // In-flight runs pinned above finished ones.
-  const displayRows = useMemo(() => [...running, ...runs], [running, runs]);
+  // In-flight runs pinned above finished ones — page 1 only.
+  const displayRows = useMemo(() => (page === 0 ? [...running, ...runs] : runs), [running, runs, page]);
 
   return (
     <Theme theme={theme}>
@@ -218,12 +269,24 @@ export default function Runs() {
               <div>
                 <h1 style={{ fontFamily: "Geist", fontSize: "1.75rem", fontWeight: 700, margin: 0 }}>Runs</h1>
                 <p style={{ color: "var(--cds-text-secondary)", fontSize: "0.875rem", marginTop: "0.25rem" }}>
-                  {flowName ? `Recent runs of ${flowName}.` : "Recent runs across your flows."} Kept 30 days.
+                  {flowName
+                    ? `Recent runs of ${flowName}.`
+                    : instanceId
+                      ? `Recent runs of instance ${instanceId}.`
+                      : "Recent runs across your flows."}{" "}
+                  Kept 30 days.
                 </p>
               </div>
-              <Button kind="ghost" renderIcon={ArrowLeft} onClick={() => navigate("/dashboard")}>
-                Back to flows
-              </Button>
+              <div style={{ display: "flex", gap: "0.5rem" }}>
+                {(agentId || instanceId) && (
+                  <Button kind="ghost" onClick={() => navigate("/dashboard/runs")}>
+                    Show all runs
+                  </Button>
+                )}
+                <Button kind="ghost" renderIcon={ArrowLeft} onClick={() => navigate("/dashboard")}>
+                  Back to flows
+                </Button>
+              </div>
             </div>
 
             {error && (
@@ -240,6 +303,18 @@ export default function Runs() {
                   <TableContainer title="" description="">
                     <TableToolbar>
                       <TableToolbarContent style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
+                        <Dropdown
+                          id="runs-flow-filter"
+                          titleText=""
+                          label="All flows"
+                          size="sm"
+                          items={flowItems}
+                          itemToString={(i) => (i ? i.text : "")}
+                          selectedItem={selectedFlow}
+                          onChange={({ selectedItem }) => {
+                            if (selectedItem?.id) gotoFlow(String(selectedItem.id));
+                          }}
+                        />
                         <Checkbox
                           id="failures-only"
                           labelText="Failures only"
@@ -293,6 +368,7 @@ export default function Runs() {
                         {failuresOnly ? "No failures. Uncheck “Failures only” to see all runs." : "No runs yet — runs appear here once a flow executes."}
                       </div>
                     )}
+                    {(page > 0 || hasMore) && <PageNav page={page} hasPrev={page > 0} hasNext={hasMore} onPage={setPage} />}
                   </TableContainer>
                 )}
               </DataTable>

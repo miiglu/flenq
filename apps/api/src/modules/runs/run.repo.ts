@@ -20,6 +20,12 @@ export async function listInstanceIdsByOwner(db: ApiDb, ownerId: string): Promis
   return rows.map((r) => r.id);
 }
 
+/** All instance ids of one flow — tenant/scoping allowlist for runs reads. */
+export async function listInstanceIdsByAgent(db: ApiDb, agentId: string): Promise<string[]> {
+  const rows = await db.select({ id: instances.id }).from(instances).where(eq(instances.agentId, agentId));
+  return rows.map((r) => r.id);
+}
+
 /** instanceId → agentId, chunked (D1 caps bound params at 100 per query). */
 export async function mapInstanceAgents(db: ApiDb, ids: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();

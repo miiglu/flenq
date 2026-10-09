@@ -5,11 +5,12 @@
  */
 const ITEMS = [
   { label: "Flows", to: "/dashboard", id: "flows" as const },
+  { label: "Instances", to: "/instances", id: "instances" as const },
   { label: "Runs", to: "/dashboard/runs", id: "runs" as const },
   { label: "Database", to: "/database", id: "database" as const },
 ];
 
-export function DashboardNav({ current }: { current: "flows" | "runs" | "database" }) {
+export function DashboardNav({ current }: { current: "flows" | "instances" | "runs" | "database" }) {
   return (
     <nav
       aria-label="Dashboard"

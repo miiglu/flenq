@@ -10,6 +10,7 @@ export default [
   route("company", "routes/company.tsx"),
   route("security", "routes/security.tsx"),
   route("dashboard", "routes/dashboard.tsx"),
+  route("instances", "routes/instances.tsx"),
   route("dashboard/runs", "routes/runs.tsx"),
   route("database", "routes/database.tsx"),
   route("login", "routes/login.tsx"),

@@ -479,6 +479,27 @@ describe("queue() consumer", () => {
     });
   });
 
+  it("stamps ownerId/agentId from the deploy-params snapshot on resumed payloads", async () => {
+    const { env, resumes } = makeEnv();
+    // Resumed turns must keep the owner/flow stamp — the runs spine tenant
+    // filter reads it off the payload (rows with NULL owner are invisible).
+    await env.SESSION_STATE.put(
+      "instanceParams:inst-1",
+      JSON.stringify({ agentId: "a1", graph: { nodes: [] }, ownerId: "o1" }),
+    );
+    await queueMessages(
+      {
+        messages: [
+          { body: { event_id: "ev-own", instance_id: "inst-1", type: "message", channel: "web-chat", message: { session_id: "s", sender: "User", text: "hi" }, timestamp: "t" } },
+        ],
+      } as unknown as Parameters<typeof queueMessages>[0],
+      env,
+    );
+    expect(resumes).toHaveLength(1);
+    const resume = resumes[0].resume as { payload: Record<string, unknown> };
+    expect(resume.payload).toMatchObject({ ownerId: "o1", agentId: "a1" });
+  });
+
   it("skips a re-delivered event (dedup by instance_id + event_id)", async () => {
     const { env, resumes } = makeEnv();
     const body = { event_id: "dup", instance_id: "inst-2", type: "cron", payload: { at: 1 } };
