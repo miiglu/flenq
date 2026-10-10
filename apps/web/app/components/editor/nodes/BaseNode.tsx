@@ -29,6 +29,7 @@ import {
   Checkmark,
   Close,
   Renew,
+  WarningAlt,
 } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
 import { NodeMenuContext } from "../nodeMenu";
@@ -85,7 +86,15 @@ const groupColor: Record<string, string> = {
 
 export const BaseNode = memo(function BaseNode(props: NodeProps) {
   const type = props.type ?? "unknown";
-  const data = (props.data ?? {}) as { cases?: Array<{ name?: string }>; default?: string; fnKind?: string; execState?: "running" | "success" | "error"; agentFocus?: number };
+  const data = (props.data ?? {}) as {
+    cases?: Array<{ name?: string }>;
+    default?: string;
+    fnKind?: string;
+    execState?: "running" | "success" | "error";
+    agentFocus?: number;
+    /** Flow-audit findings for this block (editor merges them in render). */
+    audit?: { errors: number; warnings: number; title: string };
+  };
   // Function blocks reuse the palette logo: fx for a plain Function, Flow for a callable.
   const Icon =
     type === "custom"
@@ -157,6 +166,36 @@ export const BaseNode = memo(function BaseNode(props: NodeProps) {
         ...agentFocusStyle,
       }}
     >
+      {/* Flow-audit badge — corner count: red = errors, amber = warnings.
+          Hover lists the findings in plain language (docs/flow-audit-v1.md). */}
+      {data.audit && (data.audit.errors > 0 || data.audit.warnings > 0) && (
+        <div
+          style={{
+            position: "absolute",
+            top: -8,
+            left: -8,
+            minWidth: 22,
+            height: 22,
+            padding: data.audit.errors > 0 ? "0 4px" : 0,
+            borderRadius: 11,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: data.audit.errors > 0 ? "#da1e28" : "#f1c21b",
+            border: `2px solid ${data.audit.errors > 0 ? "#da1e28" : "#f1c21b"}`,
+            color: data.audit.errors > 0 ? "#ffffff" : "#000000",
+            boxShadow: "0 1px 4px rgba(0,0,0,0.25)",
+            zIndex: 3,
+          }}
+          title={data.audit.title}
+        >
+          {data.audit.errors > 0 ? (
+            <span style={{ fontSize: "0.7rem", fontWeight: 700, lineHeight: 1 }}>{data.audit.errors}</span>
+          ) : (
+            <WarningAlt size={14} />
+          )}
+        </div>
+      )}
       {/* Execution status badge — corner icon: ✓ success / ✕ error / ⏳ running */}
       {execState && (
         <div

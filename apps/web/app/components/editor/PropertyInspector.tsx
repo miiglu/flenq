@@ -1,7 +1,7 @@
 import { Button, InlineNotification, Stack, Tile, CodeSnippet, TextInput, NumberInput, Dropdown } from "@carbon/react";
 import { TrashCan, Close, Download as ExportIcon, ImportExport, TestTool } from "@carbon/icons-react";
 import { BLOCK_TYPES } from "@flenq/shared";
-import type { FlowNode } from "@flenq/shared";
+import type { FlowNode, AuditFinding } from "@flenq/shared";
 import { PropertyRenderer } from "./property-renderers";
 import { flowIdFromContext } from "./property-renderers/SecretPicker";
 import { DataStoreRenderer } from "./property-renderers/DataStoreRenderer";
@@ -215,6 +215,7 @@ export function PropertyInspector({
   onRefreshScripts,
   telegram,
   onConnectTelegram,
+  findings,
 }: {
   node: FlowNode | null;
   onChange: (patch: Partial<FlowNode>) => void;
@@ -233,6 +234,8 @@ export function PropertyInspector({
   /** Flow-level Telegram bot wiring (input/output blocks show connect state). */
   telegram?: { connected: boolean; botUsername: string | null } | null;
   onConnectTelegram?: () => void;
+  /** Flow-audit findings for THIS node — inline under matching fields. */
+  findings?: AuditFinding[];
 }) {
   if (!node) {
     return (
@@ -253,6 +256,19 @@ export function PropertyInspector({
     );
   }
   const previewSrc = imagePreviewFromOutput(lastOutput);
+
+  // ── Flow-audit findings (docs/flow-audit-v1.md) ────────────────────────
+  const nodeFindings = findings ?? [];
+  // Custom renderers own their layout (sql/code don't render in the generic
+  // property loop), so every finding for them surfaces in the top list.
+  const isCustomRenderer =
+    node.type === "data_store" || node.type === "trigger_data_change" || node.type === "custom" || node.type === "run_code";
+  const topLevelFindings = nodeFindings.filter((f) => !f.path || isCustomRenderer);
+  const fieldFindings = (path: string): AuditFinding[] =>
+    isCustomRenderer ? [] : nodeFindings.filter((f) => f.path === path);
+  const findingColor = (f: AuditFinding): string => (f.level === "error" ? "#da1e28" : "#8e6a00");
+  const findingLine = (f: AuditFinding): string =>
+    `${f.level === "error" ? "✕" : "⚠"} ${f.message}${f.fix ? ` · ${f.fix}` : ""}`;
 
   const outValue = (() => {
     if (typeof lastOutput === "string") {
@@ -320,6 +336,26 @@ export function PropertyInspector({
           )}
         </div>
       )}
+      {topLevelFindings.length > 0 && (
+        <div
+          style={{
+            padding: "0.5rem 1rem",
+            borderBottom: "1px solid var(--cds-border-subtle-01)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "0.3rem",
+            flexShrink: 0,
+            maxHeight: "30%",
+            overflowY: "auto",
+          }}
+        >
+          {topLevelFindings.map((f, i) => (
+            <p key={i} style={{ fontSize: "0.7rem", margin: 0, lineHeight: 1.35, color: findingColor(f) }}>
+              {findingLine(f)}
+            </p>
+          ))}
+        </div>
+      )}
       <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "0.75rem" }}>
         <Stack gap={4}>
           <TextInput
@@ -373,19 +409,29 @@ export function PropertyInspector({
                       />
                     );
                   }
+                  const inline = fieldFindings(prop.name);
                   return (
-                    <PropertyRenderer
-                      key={prop.name}
-                      prop={prop}
-                      value={node.config[prop.name]}
-                      onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
-                      nodeId={node.id}
-                      config={node.config}
-                      blockType={node.type}
-                      bindSources={bindSources}
-                      functionsRefreshKey={functionsRefreshKey}
-                      flowId={flowId ?? flowIdFromContext()}
-                    />
+                    <div key={prop.name}>
+                      <PropertyRenderer
+                        prop={prop}
+                        value={node.config[prop.name]}
+                        onChange={(v) => onChange({ config: { ...node.config, [prop.name]: v } })}
+                        nodeId={node.id}
+                        config={node.config}
+                        blockType={node.type}
+                        bindSources={bindSources}
+                        functionsRefreshKey={functionsRefreshKey}
+                        flowId={flowId ?? flowIdFromContext()}
+                      />
+                      {inline.map((f, i) => (
+                        <p
+                          key={i}
+                          style={{ fontSize: "0.7rem", margin: "0.15rem 0 0", lineHeight: 1.35, color: findingColor(f) }}
+                        >
+                          {findingLine(f)}
+                        </p>
+                      ))}
+                    </div>
                   );
                 })}
               {def.properties.filter((prop) => isPropertyVisible(node, prop.name)).length === 0 && (

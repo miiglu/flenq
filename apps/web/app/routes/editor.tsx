@@ -19,7 +19,7 @@ import type { JournalRecord, TelegramBotView, InstanceRecord } from "~/lib/api";
 import { currentUser, isAuthenticated } from "~/lib/auth";
 import { useAppTheme } from "~/lib/theme";
 import type { AgentRecord, FlowVersionMeta } from "~/lib/api";
-import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, toCallableTool, AGENT_TOOL_BLOCK_KEYS, type FunctionInputsSchema, type FlowNode, type FlowEdge } from "@flenq/shared";
+import { BLOCK_TYPES, parseFunctionInputs, TYPE_OPTIONS, getDeclaredFields, toCallableTool, AGENT_TOOL_BLOCK_KEYS, auditFlowGraph, type AuditFinding, type FunctionInputsSchema, type FlowNode, type FlowEdge } from "@flenq/shared";
 import { FunctionSchemaEditor } from "~/components/editor/FunctionSchemaEditor";
 import { useFunctionsList } from "~/components/editor/hooks/useFunctions";
 import type { Node, Edge } from "@xyflow/react";
@@ -45,6 +45,11 @@ export default function Editor() {
   const [rfNodes, setRfNodesRaw] = useState<Node[]>([]);
   const [rfEdges, setRfEdgesRaw] = useState<Edge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Flow-audit findings for the current canvas (debounced, pure client-side —
+  // docs/flow-audit-v1.md). Drives node badges, red dashed wires, the header
+  // strip, and the inspector's inline messages.
+  const [auditFindings, setAuditFindings] = useState<AuditFinding[]>([]);
+  const [auditPanelOpen, setAuditPanelOpen] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
@@ -424,6 +429,42 @@ export default function Editor() {
   );
 
   const voiceUserId = currentUser().id;
+  // Flow-audit: recompute on every canvas change, debounced so drags stay
+  // smooth (position changes don't affect findings anyway). Empty canvas →
+  // no findings: the editor stays quiet until there is something to audit.
+  useEffect(() => {
+    if (rfNodes.length === 0) {
+      setAuditFindings([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      const res = validateGraph(fromReactFlow(rfNodes as never, rfEdges as never));
+      setAuditFindings(res.ok ? auditFlowGraph(res.graph) : []);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [rfNodes, rfEdges]);
+
+  const auditByNode = useMemo(() => {
+    const m: Record<string, AuditFinding[]> = {};
+    for (const f of auditFindings) {
+      if (!f.nodeId) continue;
+      (m[f.nodeId] ??= []).push(f);
+    }
+    return m;
+  }, [auditFindings]);
+
+  const auditByEdge = useMemo(() => {
+    const m: Record<string, AuditFinding[]> = {};
+    for (const f of auditFindings) {
+      if (!f.edgeId) continue;
+      (m[f.edgeId] ??= []).push(f);
+    }
+    return m;
+  }, [auditFindings]);
+
+  const auditErrorCount = useMemo(() => auditFindings.filter((f) => f.level === "error").length, [auditFindings]);
+  const auditWarningCount = useMemo(() => auditFindings.length - auditErrorCount, [auditFindings, auditErrorCount]);
+
   const selectedIds = useMemo(() => rfNodes.filter((n) => n.selected).map((n) => n.id), [rfNodes]);
   const canGroup = selectedIds.length >= 2;
 
@@ -1969,6 +2010,85 @@ export default function Editor() {
                 Offline
               </Tag>
             )}
+            {/* Flow-audit strip — counts by severity; click for the findings
+                list (docs/flow-audit-v1.md). Each row jumps to the block. */}
+            {(auditErrorCount > 0 || auditWarningCount > 0) && (
+              <div style={{ position: "relative", display: "inline-flex" }}>
+                <Button
+                  kind="ghost"
+                  size="sm"
+                  onClick={() => setAuditPanelOpen((o) => !o)}
+                  style={{
+                    display: "flex",
+                    gap: "0.35rem",
+                    color: auditErrorCount > 0 ? "#da1e28" : "#8e6a00",
+                    fontWeight: 600,
+                  }}
+                >
+                  <span>
+                    {auditErrorCount > 0 ? `${auditErrorCount} ${auditErrorCount === 1 ? "error" : "errors"}` : `${auditWarningCount} ${auditWarningCount === 1 ? "warning" : "warnings"}`}
+                    {auditErrorCount > 0 && auditWarningCount > 0 ? ` · ${auditWarningCount} warn` : ""}
+                  </span>
+                </Button>
+                {auditPanelOpen && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: "100%",
+                      right: 0,
+                      marginTop: 4,
+                      zIndex: 40,
+                      width: 360,
+                      maxHeight: 340,
+                      overflowY: "auto",
+                      background: "var(--cds-layer-02)",
+                      border: "1px solid var(--cds-border-strong-01)",
+                      borderRadius: 6,
+                      boxShadow: "0 6px 20px rgba(0,0,0,0.25)",
+                      padding: "0.5rem",
+                    }}
+                  >
+                    {auditFindings.map((f, i) => {
+                      const targetId =
+                        f.nodeId ?? (f.edgeId ? (rfEdges.find((e) => e.id === f.edgeId)?.target ?? null) : null);
+                      return (
+                        <button
+                          key={`${f.code}-${f.nodeId ?? f.edgeId ?? i}-${i}`}
+                          onClick={() => {
+                            if (targetId) {
+                              setSelectedId(targetId);
+                              setInspectorCollapsed(false);
+                              setFocusRequest({ nodeId: targetId, nonce: Date.now() });
+                            }
+                            setAuditPanelOpen(false);
+                          }}
+                          style={{
+                            display: "block",
+                            width: "100%",
+                            textAlign: "left",
+                            background: "none",
+                            border: "none",
+                            borderBottom: i > 0 ? "1px solid var(--cds-border-subtle-01)" : "none",
+                            padding: "0.4rem 0.35rem",
+                            cursor: targetId ? "pointer" : "default",
+                            fontSize: "0.72rem",
+                            lineHeight: 1.35,
+                            color: f.level === "error" ? "#da1e28" : "#8e6a00",
+                          }}
+                        >
+                          {f.level === "error" ? "✕" : "⚠"} {f.message}
+                          {f.fix && (
+                            <span style={{ display: "block", marginTop: 2, color: "var(--cds-text-secondary)" }}>
+                              {f.fix}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
             {agentId && !editing && (
               <div style={{ position: "relative", display: "inline-flex" }} ref={versionsRef}>
                 <Button
@@ -2116,6 +2236,8 @@ export default function Editor() {
               nodes={rfNodes}
               edges={rfEdges}
               edgeExec={edgeExec}
+              auditByNode={auditByNode}
+              auditByEdge={auditByEdge}
               onNodesChange={setRfNodes}
               onEdgesChange={setRfEdges}
               onSelectionChange={setSelectedId}
@@ -2130,6 +2252,7 @@ export default function Editor() {
               locked={inspectorLocked}
               tab={inspectorTab}
               node={selectedNode}
+              findings={selectedId ? (auditByNode[selectedId] ?? []) : []}
               bindSources={bindSources}
               functionsRefreshKey={functionsRefreshKey}
               lastOutput={selectedId ? lastOutputs[selectedId] : undefined}

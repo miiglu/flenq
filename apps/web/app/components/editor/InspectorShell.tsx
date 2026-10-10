@@ -4,7 +4,7 @@ import { PropertyInspector } from "./PropertyInspector";
 import { ChatPanel } from "./ChatPanel";
 import { FunctionsPanel } from "./FunctionsPanel";
 import { ScriptsPanel } from "./ScriptsPanel";
-import type { FlowNode } from "@flenq/shared";
+import type { FlowNode, AuditFinding } from "@flenq/shared";
 import type { BindSource } from "./property-renderers/bindings";
 
 type Tab = "props" | "functions" | "scripts" | "chat";
@@ -36,6 +36,7 @@ export function InspectorShell({
   onRefreshScripts,
   telegram,
   onConnectTelegram,
+  findings,
 }: {
   collapsed: boolean;
   locked: boolean;
@@ -63,6 +64,8 @@ export function InspectorShell({
   onRefreshScripts?: () => void;
   telegram?: { connected: boolean; botUsername: string | null } | null;
   onConnectTelegram?: () => void;
+  /** Flow-audit findings for the selected node (docs/flow-audit-v1.md). */
+  findings?: AuditFinding[];
 }) {
   if (collapsed) {
     return (
@@ -162,6 +165,7 @@ export function InspectorShell({
               onRefreshScripts={onRefreshScripts}
               telegram={telegram}
               onConnectTelegram={onConnectTelegram}
+              findings={findings}
             />
           )}
         </div>

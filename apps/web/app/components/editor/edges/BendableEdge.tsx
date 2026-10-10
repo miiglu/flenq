@@ -3,7 +3,7 @@ import { BaseEdge, EdgeLabelRenderer, getBezierPath, useReactFlow, Position } fr
 import type { EdgeProps, XYPosition } from "@xyflow/react";
 
 export interface BendableEdgeProps extends EdgeProps {
-  data?: EdgeProps["data"] & { bend?: XYPosition | XYPosition[] };
+  data?: EdgeProps["data"] & { bend?: XYPosition | XYPosition[]; auditTitle?: string };
   onBendCommit?: (edgeId: string, bends: XYPosition[]) => void;
 }
 
@@ -139,6 +139,8 @@ export function BendableEdge(props: BendableEdgeProps) {
 
   return (
     <g onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+      {/* Audit finding on this wire — native SVG tooltip on hover. */}
+      {data?.auditTitle ? <title>{data.auditTitle}</title> : null}
       <BaseEdge path={path} markerStart={markerStart} markerEnd={markerEnd} style={style} interactionWidth={24} />
       {showHandles && (
         <EdgeLabelRenderer>

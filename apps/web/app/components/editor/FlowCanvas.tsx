@@ -21,7 +21,7 @@ import { Tile, ClickableTile, Button } from "@carbon/react";
 import { Plug, Calendar } from "@carbon/icons-react";
 import { BaseNode } from "./nodes/BaseNode";
 import { createNodeId } from "~/lib/graph";
-import { BLOCK_TYPES } from "@flenq/shared";
+import { BLOCK_TYPES, type AuditFinding } from "@flenq/shared";
 import { NodeMenuContext, type NodeMenuApi } from "./nodeMenu";
 
 // Every declared block renders through the generic BaseNode. Deriving from
@@ -80,6 +80,8 @@ export function FlowCanvas({
   edgeExec,
   onTestNode,
   focusRequest,
+  auditByNode,
+  auditByEdge,
 }: {
   nodes: Node[];
   edges: Edge[];
@@ -94,6 +96,9 @@ export function FlowCanvas({
   /** Voice-builder focus: pan/zoom to the node the agent just acted on. The
    *  nonce bumps on each action so re-focusing the same node still fires. */
   focusRequest?: { nodeId: string; nonce: number } | null;
+  /** Flow-audit findings by node/edge id — drives badges + red dashed wires. */
+  auditByNode?: Record<string, AuditFinding[]>;
+  auditByEdge?: Record<string, AuditFinding[]>;
 }) {
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => onNodesChange?.(applyNodeChanges(changes, nodes)),
@@ -242,12 +247,48 @@ export function FlowCanvas({
 
   const isEmpty = nodes.length === 0;
 
-  // Apply execution state to edges: an activated edge animates + glows along
-  // the actual path taken (fromEdge in the journal trace).
+  // Merge flow-audit findings into node data (BaseNode renders the corner
+  // badge + hover list from data.audit).
+  const auditNodes = useMemo(() => {
+    if (!auditByNode || Object.keys(auditByNode).length === 0) return nodes;
+    return (nodes as Node[]).map((n) => {
+      const fs = auditByNode[n.id];
+      if (!fs || fs.length === 0) return n;
+      const errors = fs.filter((f) => f.level === "error").length;
+      const title = fs
+        .map((f) => `${f.level === "error" ? "✕" : "⚠"} ${f.message}${f.fix ? `\n→ ${f.fix}` : ""}`)
+        .join("\n");
+      return {
+        ...n,
+        data: { ...n.data, audit: { errors, warnings: fs.length - errors, title } },
+      };
+    });
+  }, [nodes, auditByNode]);
+
+  // Edge presentation: audit findings WIN (a broken wire stays visibly broken
+  // even if it also carried a run), else an executing edge animates + glows
+  // along the actual path taken (fromEdge in the journal trace).
   const styledEdges = useMemo(() => {
-    if (!edgeExec) return edges;
-    return edges.map((e) => {
-      const st = edgeExec[e.id];
+    return (edges as Edge[]).map((e) => {
+      const auditFs = auditByEdge?.[e.id];
+      if (auditFs && auditFs.length > 0) {
+        const title = auditFs
+          .map((f) => `${f.level === "error" ? "✕" : "⚠"} ${f.message}${f.fix ? `\n→ ${f.fix}` : ""}`)
+          .join("\n");
+        return {
+          ...e,
+          animated: false,
+          style: {
+            ...(e.style ?? {}),
+            stroke: "#da1e28",
+            strokeWidth: 2,
+            strokeDasharray: "6 4",
+            filter: undefined,
+          },
+          data: { ...(e.data ?? {}), auditTitle: title },
+        };
+      }
+      const st = edgeExec?.[e.id];
       if (!st) return e;
       return {
         ...e,
@@ -260,7 +301,7 @@ export function FlowCanvas({
         },
       };
     });
-  }, [edges, edgeExec]);
+  }, [edges, edgeExec, auditByEdge]);
 
   // Only feed React Flow edges whose source AND target nodes are mounted. The
   // voice builder pushes a node and its connecting edge in the same batch; if
@@ -285,7 +326,7 @@ export function FlowCanvas({
     <div style={{ flex: 1, width: "100%", height: "100%", minWidth: 0, minHeight: 0, position: "relative" }} onClick={closeMenu}>
       <NodeMenuContext.Provider value={menuApi}>
         <ReactFlow
-          nodes={nodes}
+          nodes={auditNodes}
           edges={renderEdges}
           onNodesChange={handleNodesChange}
           onEdgesChange={handleEdgesChange}

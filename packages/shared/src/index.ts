@@ -15,6 +15,7 @@ export * from "./message/media";
 
 // Flow graph + binding resolution
 export * from "./flow/graph";
+export * from "./flow/audit";
 export * from "./flow/bindings";
 export * from "./flow/listen";
 export * from "./flow/functionInputs";
